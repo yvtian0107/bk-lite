@@ -13,16 +13,31 @@ const leftoverTransform = {
 };
 
 describe('transformConfigForSourceType', () => {
-  it('keeps python transform for REST and Excel', () => {
-    assert.equal(transformConfigForSourceType('rest_api', leftoverTransform).enabled, true);
-    assert.equal(transformConfigForSourceType('excel', leftoverTransform).enabled, true);
+  it('keeps a leftover enabled python script so REST and Excel can ask the user to switch', () => {
+    const rest = transformConfigForSourceType('rest_api', leftoverTransform);
+    const excel = transformConfigForSourceType('excel', leftoverTransform);
+    assert.equal(rest.enabled, true);
+    assert.equal(rest.query, '');
+    assert.equal(rest.script, leftoverTransform.script);
+    assert.equal(excel.script, leftoverTransform.script);
+  });
+
+  it('keeps a query and drops the python script', () => {
+    const config = transformConfigForSourceType('rest_api', {
+      enabled: true,
+      query: 'SELECT "姓名" FROM rows',
+      script: leftoverTransform.script,
+    });
+    assert.deepEqual(config, {
+      enabled: true,
+      query: 'SELECT "姓名" FROM rows',
+    });
   });
 
   it('disables leftover python transform for database and other types', () => {
     assert.deepEqual(transformConfigForSourceType('postgresql', leftoverTransform), {
       enabled: false,
-      language: 'python',
-      script: '',
+      query: '',
     });
     assert.equal(transformConfigForSourceType('mysql', leftoverTransform).enabled, false);
     assert.equal(transformConfigForSourceType('prometheus', leftoverTransform).enabled, false);
@@ -48,12 +63,11 @@ describe('buildConnectorPayload type-specific transform', () => {
     assert.equal(payload.source_type, 'postgresql');
     assert.deepEqual(payload.transform_config, {
       enabled: false,
-      language: 'python',
-      script: '',
+      query: '',
     });
   });
 
-  it('keeps enabled python transform when saving a REST source', () => {
+  it('does not invent a python template when saving a disabled REST transform', () => {
     const payload = buildConnectorPayload(
       {
         source_type: 'rest_api',
@@ -65,13 +79,38 @@ describe('buildConnectorPayload type-specific transform', () => {
           headersText: '{}',
         },
         query_config: { response_path: '', paramsText: '{}', bodyText: '{}' },
-        transform_config: leftoverTransform,
+        transform_config: { enabled: false, script: 'def transform(rows, params):\n    return rows\n' },
+      },
+      { t },
+    );
+    assert.deepEqual(payload.transform_config, { enabled: false, query: '' });
+  });
+
+  it('sends the query and not a python script when saving a REST source', () => {
+    const payload = buildConnectorPayload(
+      {
+        source_type: 'rest_api',
+        connection_mode: 'inline',
+        connection_config: {
+          url: 'https://example.com/orders',
+          method: 'GET',
+          timeout: 10,
+          headersText: '{}',
+        },
+        query_config: { response_path: '', paramsText: '{}', bodyText: '{}' },
+        transform_config: {
+          enabled: true,
+          query: 'SELECT "n" FROM rows',
+          script: leftoverTransform.script,
+        },
       },
       { t },
     );
     assert.equal(payload.source_type, 'rest_api');
-    assert.equal(payload.transform_config.enabled, true);
-    assert.equal(payload.transform_config.script, leftoverTransform.script);
+    assert.deepEqual(payload.transform_config, {
+      enabled: true,
+      query: 'SELECT "n" FROM rows',
+    });
   });
 
   it('clears leftover shared connection when saving excel/nats/prometheus', () => {

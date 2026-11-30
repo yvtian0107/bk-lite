@@ -132,33 +132,29 @@ export function normalizeTabularChartTypes(chartTypes?: string[]): string[] {
 
 export const PASSWORD_PLACEHOLDER = "******";
 
-export const DEFAULT_TRANSFORM_SCRIPT = `def transform(rows, params):
-    # rows: list[dict], params: {}
-    # return list[dict]; max 10000 rows / 5s
-    return rows
-`;
-
 export interface TransformConfig {
   enabled: boolean;
-  language: "python";
-  script: string;
+  query: string;
+  script?: string;
 }
 
 export function createDefaultTransformConfig(
   partial?: {
     enabled?: boolean;
-    language?: string;
+    query?: string;
     script?: string;
   } | null,
 ): TransformConfig {
-  return {
+  const query = typeof partial?.query === "string" ? partial.query : "";
+  const config: TransformConfig = {
     enabled: Boolean(partial?.enabled),
-    language: "python",
-    script:
-      typeof partial?.script === "string" && partial.script.trim()
-        ? partial.script
-        : DEFAULT_TRANSFORM_SCRIPT,
+    query,
   };
+  const script = typeof partial?.script === "string" ? partial.script : "";
+  if (config.enabled && !query.trim() && script.trim()) {
+    config.script = script;
+  }
+  return config;
 }
 
 export function normalizeTransformConfig(value: unknown): TransformConfig {
@@ -168,14 +164,14 @@ export function normalizeTransformConfig(value: unknown): TransformConfig {
       : {};
   return createDefaultTransformConfig({
     enabled: Boolean(config.enabled),
+    query: typeof config.query === "string" ? config.query : "",
     script: typeof config.script === "string" ? config.script : "",
   });
 }
 
 export const DISABLED_TRANSFORM_CONFIG: TransformConfig = {
   enabled: false,
-  language: "python",
-  script: "",
+  query: "",
 };
 
 export function transformConfigForSourceType(
