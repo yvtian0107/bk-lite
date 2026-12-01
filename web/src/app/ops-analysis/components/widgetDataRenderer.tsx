@@ -50,6 +50,12 @@ import { fetchCompareData, validateSingleOrGaugeData } from "@/app/ops-analysis/
 import { useDataSourceApi, withRuntimeSourceDataErrorSuppression } from "@/app/ops-analysis/api/dataSource";
 import { ChartDataTransformer } from "@/app/ops-analysis/utils/chartDataTransform";
 import { toLineBarFieldMapping } from "@/app/ops-analysis/utils/lineBarFieldMapping";
+import { COMPOSED_LINE_BAR_CHART_TYPE } from "@/app/ops-analysis/composedLineBar/config";
+import {
+  composedRenderStatus,
+  loadGroupedQuerySources,
+  readWidgetQuerySources,
+} from "@/app/ops-analysis/composedLineBar/querySources";
 import { getRequestErrorMessage, classifyWidgetQueryError } from "@/app/ops-analysis/utils/requestError";
 import { isTransportCanceled } from "@/utils/requestCancellation";
 import { buildWidgetRequestCacheKey } from "@/app/ops-analysis/utils/widgetRequestCache";
@@ -595,12 +601,22 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
     () => serializeTableQueryKey(tableQueryParams, dataSource?.params),
     [dataSource?.params, tableQueryParams],
   );
+  const querySources = useMemo(() => readWidgetQuerySources(config), [config]);
+  const composedChart = chartType === COMPOSED_LINE_BAR_CHART_TYPE;
   const normalizedDataSourceId = useMemo(() => {
     if (typeof config?.dataSource === "string") {
       return parseInt(config.dataSource, 10);
     }
     return config?.dataSource;
   }, [config?.dataSource]);
+  const composedSourcesReady = composedChart
+    && querySources.length === 2
+    && querySources.every((source) => {
+      const id = typeof source.dataSource === "string"
+        ? parseInt(source.dataSource, 10)
+        : source.dataSource;
+      return typeof id === "number" && Number.isFinite(id);
+    });
   const widgetDataSourceState = resolveWidgetDataSourceState({
     hasDataSourceId: Boolean(normalizedDataSourceId),
     hasResolvedDataSource: Boolean(dataSource),
@@ -649,12 +665,13 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
     optionState.status === "error" ? optionState.errorMessage : undefined;
   const isEmptyComponentSwitch =
     componentSwitchRequestGate === "blocked" && !switchOptionsLoadError;
-  const requestEnabled =
+  const requestEnabled = composedSourcesReady || (
     Boolean(normalizedDataSourceId) &&
     Boolean(dataSource) &&
     dataSource?.hasAuth !== false &&
     (!widgetUsesNamespace || effectiveNamespaceId !== undefined) &&
-    componentSwitchRequestGate === "ready";
+    componentSwitchRequestGate === "ready"
+  );
   const requestExtraParams = useMemo(
     () =>
       buildWidgetExtraParams({
@@ -811,7 +828,7 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
     variableColumns,
   ]);
 
-  const requestSignature = useMemo(() => {
+  const singleRequestSignature = useMemo(() => {
     if (isSceneWidget || !normalizedDataSourceId || !requestSignatureParams) {
       return null;
     }
@@ -827,6 +844,45 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
     normalizedDataSourceId,
     requestSignatureParams,
   ]);
+  const composedRequestSignature = useMemo(() => {
+    if (!composedChart || !composedSourcesReady) return null;
+    const parts = querySources.map((source) => {
+      const dataSourceId = typeof source.dataSource === "string"
+        ? parseInt(source.dataSource, 10)
+        : source.dataSource;
+      const requestParams = buildWidgetRequestSignatureParams({
+        config: {
+          chartType: source.chartType,
+          dataSource: source.dataSource,
+          dataSourceParams: source.dataSourceParams,
+          filterBindings: source.filterBindings,
+        },
+        extraParams: requestExtraParams,
+        unifiedFilterValues,
+        filterBindings: source.filterBindings,
+        filterDefinitions,
+        resolutionContext: dateRangeResolutionContext,
+        chartType: source.chartType,
+        dataVariableColumns: usesDataVariables ? variableColumns : undefined,
+        t,
+      });
+      return { dataSourceId, requestParams };
+    });
+    if (parts.some((part) => part.requestParams == null)) return null;
+    return JSON.stringify(parts);
+  }, [
+    composedChart,
+    composedSourcesReady,
+    dateRangeResolutionContext,
+    filterDefinitions,
+    querySources,
+    requestExtraParams,
+    t,
+    unifiedFilterValues,
+    usesDataVariables,
+    variableColumns,
+  ]);
+  const requestSignature = composedChart ? composedRequestSignature : singleRequestSignature;
 
   const hasEnabledFilterBindings = useMemo(() => {
     const bindings = config?.filterBindings;
@@ -1042,6 +1098,76 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
           setLoading(true);
         }
         setDataValidation(null);
+      }
+
+      if (composedChart && querySources.length === 2) {
+        const signed = querySources.map((source) => {
+          const dataSourceId = typeof source.dataSource === "string"
+            ? parseInt(source.dataSource, 10)
+            : source.dataSource;
+          const requestParams = buildWidgetRequestSignatureParams({
+            config: {
+              chartType: source.chartType,
+              dataSource: source.dataSource,
+              dataSourceParams: source.dataSourceParams,
+              filterBindings: source.filterBindings,
+            },
+            extraParams: requestExtraParams,
+            unifiedFilterValues,
+            filterBindings: source.filterBindings,
+            filterDefinitions,
+            resolutionContext: dateRangeResolutionContext,
+            chartType: source.chartType,
+            dataVariableColumns: usesDataVariables ? variableColumns : undefined,
+            t,
+          });
+          return {
+            source,
+            requestSignature: JSON.stringify({ dataSourceId, requestParams }),
+          };
+        });
+        const loaded = await loadGroupedQuerySources(signed, async (source) => {
+          const dataSourceId = typeof source.dataSource === "string"
+            ? parseInt(source.dataSource, 10)
+            : source.dataSource;
+          if (typeof dataSourceId !== "number" || !Number.isFinite(dataSourceId)) {
+            throw new Error("missing data source");
+          }
+          const sourceConfig = {
+            chartType: source.chartType,
+            dataSource: source.dataSource,
+            dataSourceParams: source.dataSourceParams,
+            filterBindings: source.filterBindings,
+          };
+          const result = await fetchCompareData({
+            dataSourceId,
+            getSourceDataByApiId: scheduledSourceData,
+            config: sourceConfig,
+            extraParams: requestExtraParams,
+            unifiedFilterValues,
+            filterBindings: source.filterBindings,
+            filterDefinitions,
+            resolutionContext: dateRangeResolutionContext,
+            chartType: source.chartType,
+            dataVariableColumns: usesDataVariables ? variableColumns : undefined,
+          });
+          return result.currentData;
+        }, (error) => (
+          error instanceof RuntimeRequestCancelledError || isTransportCanceled(error)
+        ));
+        if (!mountedRef.current || currentFetchId !== fetchIdRef.current) return;
+        const payloads = ([0, 1] as const).map((slot) => {
+          const result = loaded.bySlot.get(slot);
+          if (!result || result.failed) return { failed: true as const };
+          return { rows: result.data, failed: false as const };
+        });
+        setRawData({ payloads });
+        setBaselineData(null);
+        const status = composedRenderStatus(widgetId, loaded.groups);
+        setDataValidation(status.status === "failed"
+          ? { isValid: false, message: t("dashboard.dataFetchFailed") }
+          : { isValid: true });
+        return;
       }
 
       const data = await fetchCompareData({

@@ -9,6 +9,13 @@ export {
   composeLineBarOption,
 } from './option';
 
+export {
+  applyQuerySourcePatch,
+  composedRenderStatus,
+  groupQuerySourcesBySignature,
+  readWidgetQuerySources,
+} from './querySources';
+
 export type {
   ComposedGeometry,
   ComposedHiddenSeries,

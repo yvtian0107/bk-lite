@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import ReactEcharts from 'echarts-for-react';
 import { Spin } from 'antd';
 import { randomColorForLegend } from '@/app/ops-analysis/utils/randomColorForChart';
@@ -17,12 +17,14 @@ interface ComposedLineBarProps {
   rawData?: unknown;
   loading?: boolean;
   config?: ValueConfig;
+  onReady?: (ready?: boolean) => void;
 }
 
 const ComposedLineBar: React.FC<ComposedLineBarProps> = ({
   rawData,
   loading = false,
   config,
+  onReady,
 }) => {
   const { t } = useTranslation();
   const [legendSelected, setLegendSelected] = useState<Record<string, boolean>>({});
@@ -41,6 +43,11 @@ const ComposedLineBar: React.FC<ComposedLineBarProps> = ({
       legendSelected,
     });
   }, [legendSelected, palette, parsed, runtime, t]);
+
+  useEffect(() => {
+    if (loading) return;
+    onReady?.(draw?.kind === 'chart');
+  }, [draw?.kind, loading, onReady]);
 
   if (loading) {
     return (
