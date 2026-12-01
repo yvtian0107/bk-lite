@@ -6,6 +6,7 @@ import { QuestionCircleOutlined } from "@ant-design/icons";
 import CodeEditor from "@/components/code-editor";
 import { useTranslation } from "@/utils/i18n";
 import ConfigBlock from "@/app/ops-analysis/components/ops-analysis-config-block";
+import { transformQueryValidationMessageKey } from "@/app/ops-analysis/(pages)/settings/dataSource/operateModalUtils";
 
 interface TransformQueryPanelProps {
   enabled: boolean;
@@ -50,6 +51,7 @@ const TransformQueryPanel: React.FC<TransformQueryPanelProps> = ({
   onQueryChange,
 }) => {
   const { t } = useTranslation();
+  const form = Form.useFormInstance();
 
   return (
     <ConfigBlock
@@ -93,10 +95,13 @@ const TransformQueryPanel: React.FC<TransformQueryPanelProps> = ({
           rules={[
             {
               validator: async (_, value) => {
-                if (!enabled) return;
-                if (typeof value !== "string" || !value.trim()) {
-                  throw new Error(t("dataSource.transform.queryRequired"));
-                }
+                const messageKey = transformQueryValidationMessageKey({
+                  enabled,
+                  query: value,
+                  script: form.getFieldValue(["transform_config", "script"]),
+                });
+                if (!messageKey) return;
+                throw new Error(t(messageKey));
               },
             },
           ]}

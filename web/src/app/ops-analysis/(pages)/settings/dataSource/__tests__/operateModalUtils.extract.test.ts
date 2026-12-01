@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 import {
   buildConnectorPayload,
+  isLegacyEnabledPython,
   shouldCreateLibraryConnectionFromForm,
   transformConfigForSourceType,
+  transformQueryValidationMessageKey,
 } from '../operateModalUtils';
 
 const leftoverTransform = {
@@ -11,6 +13,45 @@ const leftoverTransform = {
   language: 'python' as const,
   script: 'def transform(rows, params): return rows',
 };
+
+describe('legacy python query validation', () => {
+  const script = '  def transform(rows, params):\n    return rows\n  ';
+
+  it('asks to switch when an enabled saved script has no query', () => {
+    assert.equal(isLegacyEnabledPython({ enabled: true, script, query: '  ' }), true);
+    assert.equal(
+      transformQueryValidationMessageKey({ enabled: true, script, query: '' }),
+      'dataSource.transform.switchToQuery',
+    );
+  });
+
+  it('stops treating it as leftover once a query is entered, and returns when the query is cleared', () => {
+    assert.equal(
+      transformQueryValidationMessageKey({
+        enabled: true,
+        script,
+        query: 'SELECT city FROM rows',
+      }),
+      null,
+    );
+    assert.equal(
+      transformQueryValidationMessageKey({ enabled: true, script, query: '   ' }),
+      'dataSource.transform.switchToQuery',
+    );
+  });
+
+  it('uses the empty-query message for a new transform and stays quiet when the switch is off', () => {
+    assert.equal(isLegacyEnabledPython({ enabled: false, script }), false);
+    assert.equal(
+      transformQueryValidationMessageKey({ enabled: true, query: '', script: '' }),
+      'dataSource.transform.queryRequired',
+    );
+    assert.equal(
+      transformQueryValidationMessageKey({ enabled: false, script, query: '' }),
+      null,
+    );
+  });
+});
 
 describe('transformConfigForSourceType', () => {
   it('keeps a leftover enabled python script so REST and Excel can ask the user to switch', () => {

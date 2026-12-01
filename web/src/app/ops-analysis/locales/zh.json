@@ -325,6 +325,7 @@
       "disabled": "关闭",
       "queryLabel": "查询",
       "queryRequired": "启用转换时请填写一条查询",
+      "switchToQuery": "请改为一条查询。已保存的 Python 转换不再执行。",
       "helpTitle": "这条查询怎么用",
       "helpOneQuery": "写一条查询。结果列会成为新的整张表。",
       "helpTable": "临时表名是 rows。列名是这一批数据的字段名，请用双引号括起来。字段名可以是中文、包含空格，或以数字开头。",

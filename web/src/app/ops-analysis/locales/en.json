@@ -325,6 +325,7 @@
       "disabled": "Off",
       "queryLabel": "Query",
       "queryRequired": "Enter one query when transform is on",
+      "switchToQuery": "Switch this transform to a query. The saved Python transform no longer runs.",
       "helpTitle": "How this query works",
       "helpOneQuery": "Write one query. Its result columns become the new table.",
       "helpTable": "The temporary table is named rows. Columns are this batch's field names — quote them. Names may be Chinese, contain spaces, or start with a digit.",
