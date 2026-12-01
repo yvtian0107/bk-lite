@@ -83,6 +83,42 @@ def test_rejects_write_attach_and_file_functions():
     assert _authorizer(sqlite3.SQLITE_ATTACH, None, None, "main", None) == sqlite3.SQLITE_DENY
 
 
+def test_fts3_tokenizer_cannot_read_or_swap_pointers():
+    statements = (
+        "SELECT hex(fts3_tokenizer('simple')) AS ptr FROM rows",
+        "SELECT fts3_tokenizer('simple', fts3_tokenizer('porter')) AS replaced FROM rows",
+    )
+    for sql in statements:
+        with pytest.raises(TransformError) as exc:
+            run_readonly_row_query([{"n": 1}], sql)
+        assert exc.value.code in {"transform_query_forbidden", "transform_query_failed"}
+        assert "20850" not in exc.value.message
+        assert "ptr" not in exc.value.message.lower()
+
+    kept = run_readonly_row_query([{"n": 1}], "SELECT 'fts3_tokenizer' AS name FROM rows")
+    assert kept == [{"name": "fts3_tokenizer"}]
+
+
+def test_query_output_over_size_limit_fails_without_returning_source_rows():
+    from apps.operation_analysis.services.datasource_preview.excel import MAX_EXCEL_BYTES
+    from apps.operation_analysis.services.datasource_preview.rest_api import MAX_RESPONSE_BYTES
+
+    assert MAX_RESPONSE_BYTES == MAX_EXCEL_BYTES == 2 * 1024 * 1024
+    source = [{"secret": "wide-table"}]
+    with pytest.raises(TransformError) as exc:
+        run_readonly_row_query(source, "SELECT length(hex(zeroblob(2000000))) AS n FROM rows")
+    assert exc.value.code == "transform_output_too_large"
+    assert "体积上限" in exc.value.message
+    assert "wide-table" not in exc.value.message
+
+    with pytest.raises(ConnectorError) as wrapped:
+        maybe_apply_transform(
+            source,
+            {"enabled": True, "query": "SELECT hex(zeroblob(1000000)) AS a, hex(zeroblob(1000000)) AS b FROM rows"},
+        )
+    assert wrapped.value.code == "transform_output_too_large"
+
+
 def test_rejects_a_second_statement_and_allows_a_semicolon_inside_text():
     with pytest.raises(TransformError) as exc:
         run_readonly_row_query([{"a": 1}], "SELECT 1; SELECT 2")

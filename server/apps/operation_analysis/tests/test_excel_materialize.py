@@ -860,8 +860,7 @@ def test_saved_transform_enqueue_failure_stays_recoverable(monkeypatch, django_c
     ds.refresh_from_db()
     ds.transform_config = {
         "enabled": True,
-        "language": "python",
-        "script": "def transform(rows, params):\n    return rows[:1]\n",
+        "query": 'SELECT "name", "value" FROM rows',
     }
     ds.save(update_fields=["transform_config", "updated_at"])
 
@@ -1062,9 +1061,11 @@ def test_legacy_python_retry_does_not_replace_last_excel_success():
         submit_excel_candidate_from_saved_source(ds, transform_config=ds.transform_config, schedule=False)
 
     ds.refresh_from_db()
-    runtime = load_excel_runtime(ds, limit=10)
-    assert runtime["items"] == [{"name": "a", "value": 1}]
     assert ds.excel_success_slot_id == slot.id
+    with pytest.raises(ConnectorError) as exc:
+        load_excel_runtime(ds, limit=10)
+    assert exc.value.code == "transform_legacy_python"
+    assert exc.value.message == "请改用查询语句。已保存的 Python 转换不再执行。"
 
 
 @pytest.mark.django_db

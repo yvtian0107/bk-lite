@@ -27,7 +27,8 @@ from apps.operation_analysis.services.user_messages import oa_message
 
 MAX_ROWS = 10_000
 QUERY_TIMEOUT_SECONDS = 5
-_DENIED_FUNCTIONS = {"load_extension", "writefile", "readfile", "edit"}
+_PROGRESS_INSTRUCTIONS = 1_000
+_DENIED_FUNCTIONS = {"load_extension", "writefile", "readfile", "edit", "fts3_tokenizer"}
 _SQLITE_INT_MIN = -(2**63)
 _SQLITE_INT_MAX = 2**63 - 1
 
@@ -79,6 +80,65 @@ def _authorizer(action: int, arg1: str | None, arg2: str | None, db_name: str | 
     if db_name not in {None, "", "main"}:
         return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
+
+
+def _output_byte_limit() -> int:
+    """复用 REST 响应体与 Excel 文件已有的 2MiB 上限，不另起一个数字。"""
+    from apps.operation_analysis.services.datasource_preview.excel import MAX_EXCEL_BYTES
+    from apps.operation_analysis.services.datasource_preview.rest_api import MAX_RESPONSE_BYTES
+
+    return min(MAX_RESPONSE_BYTES, MAX_EXCEL_BYTES)
+
+
+def _disable_fts3_tokenizer(connection: sqlite3.Connection) -> None:
+    """关掉 fts3_tokenizer。授权器拦不住它读出代码指针，必须在连接上禁用。"""
+    option = getattr(sqlite3, "SQLITE_DBCONFIG_ENABLE_FTS3_TOKENIZER", None)
+    if option is None or not hasattr(connection, "setconfig"):
+        return
+    try:
+        connection.setconfig(option, False)
+    except (sqlite3.Error, TypeError, ValueError):
+        return
+
+
+def _references_fts3_tokenizer(sql: str) -> bool:
+    """语句里出现 fts3_tokenizer 标识符。字符串和注释里的同名文本不算。"""
+    index = 0
+    length = len(sql)
+    while index < length:
+        nxt = _skip_comment(sql, index)
+        if nxt != index:
+            index = nxt
+            continue
+        char = sql[index]
+        if char in {"'", '"', "`"}:
+            index = _skip_quoted(sql, index, char)
+            continue
+        if char == "[":
+            end = sql.find("]", index + 1)
+            if end < 0:
+                return False
+            if sql[index + 1 : end].lower() == "fts3_tokenizer":
+                return True
+            index = end + 1
+            continue
+        if char.isalpha() or char == "_":
+            end = index + 1
+            while end < length and (sql[end].isalnum() or sql[end] == "_"):
+                end += 1
+            if sql[index:end].lower() == "fts3_tokenizer":
+                return True
+            index = end
+            continue
+        index += 1
+    return False
+
+
+def _encoded_row_size(row: dict[str, Any]) -> int:
+    safe: dict[str, Any] = {}
+    for key, value in row.items():
+        safe[key] = value.hex() if isinstance(value, bytes) else value
+    return len(json.dumps(safe, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
 def quote_ident(name: str) -> str:
@@ -218,6 +278,11 @@ def _require_one_select(sql: str) -> None:
             "transform_query_invalid",
             oa_message("messages.transform_query_one_select", "只能执行一条以 SELECT 或 WITH 开头的查询"),
         )
+    if _references_fts3_tokenizer(sql):
+        raise _fail(
+            "transform_query_forbidden",
+            oa_message("messages.transform_query_readonly", "查询只能读取当前这批数据"),
+        )
 
 
 def _fail(code: str, message: str, *, status_code: int = 400) -> TransformError:
@@ -231,9 +296,17 @@ def _map_sqlite_error(error: sqlite3.Error) -> TransformError:
         code = "transform_timeout"
         message = oa_message("messages.transform_timeout", "转换执行超时")
         status_code = 504
-    elif "authorized" in text:
+    elif "authorized" in text or "fts3tokenize" in text:
         code = "transform_query_forbidden"
         message = oa_message("messages.transform_query_readonly", "查询只能读取当前这批数据")
+        status_code = 400
+    elif "too big" in text:
+        code = "transform_output_too_large"
+        message = oa_message(
+            "messages.transform_output_too_large",
+            "查询结果超过体积上限（{limit} 字节）",
+            limit=_output_byte_limit(),
+        )
         status_code = 400
     elif isinstance(error, sqlite3.ProgrammingError):
         code = "transform_query_invalid"
@@ -284,6 +357,9 @@ def run_readonly_row_query(
                 connection.enable_load_extension(False)
             except sqlite3.Error:
                 pass
+        _disable_fts3_tokenizer(connection)
+        if hasattr(connection, "setlimit") and hasattr(sqlite3, "SQLITE_LIMIT_LENGTH"):
+            connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _output_byte_limit())
         columns = _column_names(rows)
         if columns:
             definitions = ", ".join(f"{quote_ident(name)} BLOB" for name in columns)
@@ -303,7 +379,7 @@ def run_readonly_row_query(
         def progress() -> int:
             return 1 if time.monotonic() >= deadline else 0
 
-        connection.set_progress_handler(progress, 10_000)
+        connection.set_progress_handler(progress, _PROGRESS_INSTRUCTIONS)
         try:
             cursor = connection.execute(query)
         except sqlite3.Error as exc:
@@ -311,8 +387,23 @@ def run_readonly_row_query(
         description = cursor.description or ()
         output_columns = [item[0] for item in description]
         output: list[dict[str, Any]] = []
+        byte_limit = _output_byte_limit()
+        used_bytes = 2
         for record in cursor:
-            output.append(dict(zip(output_columns, record, strict=True)))
+            row = dict(zip(output_columns, record, strict=True))
+            piece = _encoded_row_size(row)
+            next_bytes = used_bytes + piece + (1 if output else 0)
+            if next_bytes > byte_limit:
+                raise _fail(
+                    "transform_output_too_large",
+                    oa_message(
+                        "messages.transform_output_too_large",
+                        "查询结果超过体积上限（{limit} 字节）",
+                        limit=byte_limit,
+                    ),
+                )
+            used_bytes = next_bytes
+            output.append(row)
             if len(output) > MAX_ROWS:
                 raise _fail(
                     "rows_too_many",

@@ -200,6 +200,7 @@ messages:
   transform_query_readonly: "The query can only read this batch of rows"
   transform_query_failed: "The query failed"
   transform_output_too_many: "The query result exceeds {limit} rows"
+  transform_output_too_large: "The query result exceeds the size limit ({limit} bytes)"
   transform_column_invalid: "A field name cannot contain a null character"
   transform_temp_unavailable: "The query temporary directory is not writable"
   preview_rest_url_required: "REST API URL cannot be empty"

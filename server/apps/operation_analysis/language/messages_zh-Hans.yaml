@@ -200,6 +200,7 @@ messages:
   transform_query_readonly: "查询只能读取当前这批数据"
   transform_query_failed: "查询执行失败"
   transform_output_too_many: "查询结果超过 {limit} 行"
+  transform_output_too_large: "查询结果超过体积上限（{limit} 字节）"
   transform_column_invalid: "字段名不能包含空字符"
   transform_temp_unavailable: "查询临时目录不可写"
   preview_rest_url_required: "REST API URL 不能为空"
