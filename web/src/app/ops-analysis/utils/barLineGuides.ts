@@ -4,7 +4,7 @@ import { referenceLineColor, type ChartDisplay } from '@/app/ops-analysis/utils/
 /** Stable id of the silent series that carries reference and threshold marks. */
 export const REFERENCE_GUIDE_SERIES_ID = 'ops-reference-guide';
 
-const isReferenceGuideSeriesId = (id: string | undefined): boolean =>
+export const isReferenceGuideSeriesId = (id: string | undefined): boolean =>
   id === REFERENCE_GUIDE_SERIES_ID
   || (typeof id === 'string' && id.startsWith(`${REFERENCE_GUIDE_SERIES_ID}:`));
 

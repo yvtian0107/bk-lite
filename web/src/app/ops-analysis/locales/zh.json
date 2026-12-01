@@ -1283,6 +1283,7 @@
     "configPreviewCollapse": "收起预览",
     "configPreviewSaveAsDataVariable": "保存为数据变量",
     "unknownComponentType": "未知的组件类型",
+    "composedSourceFailed": "{name} 没有画出来",
     "chartTypeLabel": "图表类型",
     "chartThemeMode": "图表主题",
     "chartThemeModeDefault": "默认",

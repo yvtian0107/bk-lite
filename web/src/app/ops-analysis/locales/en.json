@@ -1283,6 +1283,7 @@
     "configPreviewCollapse": "Collapse preview",
     "configPreviewSaveAsDataVariable": "Save as data variable",
     "unknownComponentType": "Unknown component type",
+    "composedSourceFailed": "{name} was not drawn",
     "chartTypeLabel": "Chart Type",
     "chartThemeMode": "Chart Theme",
     "chartThemeModeDefault": "Default",

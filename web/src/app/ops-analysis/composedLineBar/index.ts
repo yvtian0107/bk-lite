@@ -4,6 +4,11 @@ export {
   toComposedValueConfig,
 } from './config';
 
+export {
+  buildComposedLineBarCsv,
+  composeLineBarOption,
+} from './option';
+
 export type {
   ComposedGeometry,
   ComposedHiddenSeries,

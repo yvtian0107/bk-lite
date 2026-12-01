@@ -45,6 +45,29 @@ describe('ops-analysis ChartLegend long labels', () => {
     expect(column.style.maxWidth).toBe('360px');
   });
 
+  it('draws a line or a bar mark and keeps a square when mark is absent', () => {
+    const { container } = render(
+      <ChartLegend
+        data={[
+          { name: 'bars', mark: 'bar' },
+          { name: 'lines', mark: 'line' },
+          { name: 'plain' },
+        ]}
+        colors={['#111111', '#222222', '#333333']}
+      />,
+    );
+    const marks = container.querySelectorAll('span.inline-block');
+    expect(marks[0]?.className).toMatch(/rounded-sm/);
+    expect((marks[0] as HTMLElement).style.width).toBe('6px');
+    expect((marks[0] as HTMLElement).style.height).toBe('10px');
+    expect(marks[1]?.className).toMatch(/rounded-full/);
+    expect((marks[1] as HTMLElement).style.width).toBe('14px');
+    expect((marks[1] as HTMLElement).style.height).toBe('2px');
+    expect(marks[2]?.className).toMatch(/rounded-sm/);
+    expect((marks[2] as HTMLElement).style.width).toBe('10px');
+    expect((marks[2] as HTMLElement).style.height).toBe('10px');
+  });
+
   it('scrolls the vertical legend when there are more dimensions than the chart height', () => {
     const { getByTestId } = render(
       <ChartLegend
