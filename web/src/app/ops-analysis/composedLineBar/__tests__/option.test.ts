@@ -115,7 +115,8 @@ describe('composeLineBarOption', () => {
       { name: 'disk', mark: 'line' },
     ]);
     expect(draw.colors[0]).toBe('#111111');
-    expect(draw.colors[1]).not.toBe('#111111');
+    expect(draw.colors[1]).toBe('#333333');
+    expect(draw.colors[2]).toBe('#444444');
     const text = draw.option.tooltip.formatter([
       { seriesName: 'cpu', seriesIndex: 0, value: 2, axisValueLabel: 'a' },
       { seriesName: 'cpu (流量)', seriesIndex: 1, value: null, axisValueLabel: 'a' },

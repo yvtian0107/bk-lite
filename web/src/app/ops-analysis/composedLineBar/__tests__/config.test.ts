@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  buildWidgetSubmitConfig,
   dashboardWidgetValueConfigPatch,
   mergeSanitizedWidgetValueConfig,
 } from '@/app/ops-analysis/components/widgetConfig/utils/submitConfig';
@@ -280,5 +281,34 @@ describe('composed line/bar config', () => {
     expect(asBar).not.toHaveProperty('seriesVisibility');
     expect(planLineBarMapping(asBar).kind).toBe('wide');
     expect(asBar.stackBars).toBe(true);
+  });
+
+  it('keeps both sources when the composed form is submitted', () => {
+    const submitted = buildWidgetSubmitConfig({
+      values: {
+        name: '合成',
+        chartType: COMPOSED_LINE_BAR_CHART_TYPE,
+        sources: [lineSource, barSource],
+        seriesVisibility: { hidden: [{ slot: 1, seriesKey: 'out' }] },
+      },
+      chartType: COMPOSED_LINE_BAR_CHART_TYPE,
+      showChartThemeMode: false,
+      showTableFilterFields: false,
+      selectedFields: [],
+      thresholdColors: [],
+      filterBindings: {},
+      displayColumns: [],
+      filterFields: [],
+    });
+    expect(submitted.error).toBeUndefined();
+    expect(submitted.config?.sources).toEqual([lineSource, barSource]);
+    expect(submitted.config?.seriesVisibility).toEqual({
+      hidden: [{ slot: 1, seriesKey: 'out' }],
+    });
+    const saved = toComposedValueConfig(submitted.config || {});
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) return;
+    expect(saved.valueConfig.sources[0].dataSource).toBe(11);
+    expect(saved.valueConfig.sources[1].chartType).toBe('bar');
   });
 });

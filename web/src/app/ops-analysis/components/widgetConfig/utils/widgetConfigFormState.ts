@@ -362,7 +362,13 @@ export function applyOpenedValueConfigToFormValues(
 ): WidgetConfigFormValues {
   const composed = parseComposedLineBarConfig(valueConfig);
   if (composed) {
-    formValues.sources = composed.sources.map((source) => ({ ...source }));
+    formValues.sources = composed.sources.map((source) => {
+      const params: Record<string, unknown> = {};
+      (source.dataSourceParams || []).forEach((param) => {
+        if (param?.name) params[param.name] = param.value;
+      });
+      return { ...source, params };
+    });
     formValues.seriesVisibility = composed.seriesVisibility
       ? { hidden: composed.seriesVisibility.hidden.map((item) => ({ ...item })) }
       : undefined;

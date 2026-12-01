@@ -333,6 +333,7 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
 
   const [filterBindings, setFilterBindings] = useState<FilterBindings>({});
   const [dataSourceSelectorVisible, setDataSourceSelectorVisible] = useState(false);
+  const [composedPickSlot, setComposedPickSlot] = useState<0 | 1 | null>(null);
   const [editingInputConfigParam, setEditingInputConfigParam] = useState<ParamItem | null>(null);
   const [widgetParamOverrides, setWidgetParamOverrides] = useState<ParamItem[]>([]);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -382,6 +383,8 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
   const {
     selectedDataSource,
     setSelectedDataSource,
+    dataSources,
+    findDataSource,
     ensureDataSource,
     setDefaultParamValues,
     restoreUserParamValues,
@@ -523,6 +526,31 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
   const handleDataSourceChangeFromSelector = useCallback(
     async (item: DatasourceItem) => {
       const requestId = nextConfigRequestId();
+      if (composedPickSlot !== null && !isSceneWidgetSelection(item)) {
+        const slot = composedPickSlot;
+        setComposedPickSlot(null);
+        setDataSourceSelectorVisible(false);
+        const fullItem = normalizeDatasourceItemParams(
+          ((await ensureDataSource(item.id)) || item) as DatasourceItem,
+        );
+        if (!isCurrentConfigRequest(requestId)) return;
+        const current = (form.getFieldValue('sources') || []) as Array<Record<string, unknown>>;
+        const params: Record<string, unknown> = {};
+        setDefaultParamValues(fullItem.params || [], params);
+        const next = [...current];
+        next[slot] = {
+          ...(next[slot] || {}),
+          dataSource: fullItem.id,
+          params,
+          dataSourceParams: fullItem.params || [],
+          dimensionField: undefined,
+          valueField: undefined,
+          valueFields: undefined,
+          seriesField: undefined,
+        };
+        form.setFieldValue('sources', next);
+        return;
+      }
       resolvedParamOptionsRef.current.clear();
       setDataSourceSelectorVisible(false);
       abandonInteractionSample(readWidgetId(widgetItem));
@@ -619,6 +647,7 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
     },
     [
       form,
+      composedPickSlot,
       ensureDataSource,
       setSelectedDataSource,
       setDefaultParamValues,
@@ -1347,6 +1376,31 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
       const persistReconcile = options?.persistReconcile !== false;
       const next: WidgetConfigFormValues = { ...values };
 
+      if (next.chartType === 'composedLineBar' && Array.isArray(next.sources)) {
+        const storedSources = form.getFieldValue('sources');
+        next.sources = next.sources.map((source, index) => {
+          const stored = Array.isArray(storedSources) ? storedSources[index] : undefined;
+          if (!source || typeof source !== 'object') return source;
+          const record = {
+            ...(stored && typeof stored === 'object' ? stored as Record<string, unknown> : {}),
+            ...(source as Record<string, unknown>),
+          };
+          const formParams = record.params && typeof record.params === 'object'
+            ? record.params as Record<string, unknown>
+            : {};
+          const datasource = findDataSource(record.dataSource as string | number | undefined);
+          const processed = datasource?.params?.length
+            ? processFormParamsForSubmit(
+              formParams as Parameters<typeof processFormParamsForSubmit>[0],
+              datasource.params,
+            )
+            : record.dataSourceParams;
+          const rest = { ...record };
+          delete rest.params;
+          return processed ? { ...rest, dataSourceParams: processed } : rest;
+        });
+      }
+
       if (
         !isSceneWidgetType(next.sceneWidgetType) &&
         effectiveDataSource?.params?.length
@@ -1399,6 +1453,7 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
     [
       chartType,
       effectiveDataSource,
+      findDataSource,
       form,
       processFormParamsForSubmit,
       widgetItem?.valueConfig?.networkStatusTopology,
@@ -2007,7 +2062,17 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
             )}
 
             {chartType === 'composedLineBar' && (
-              <ComposedLineBarFields t={t} />
+              <ComposedLineBarFields
+                t={t}
+                dataSources={dataSources}
+                filterDefinitions={filterDefinitions}
+                globalFilterValues={unifiedFilterValues}
+                ensureDataSource={ensureDataSource}
+                onPickDataSource={(slot) => {
+                  setComposedPickSlot(slot);
+                  setDataSourceSelectorVisible(true);
+                }}
+              />
             )}
 
             {chartRoleFields.length > 0 && (

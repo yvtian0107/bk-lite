@@ -856,6 +856,15 @@ export const buildWidgetSubmitConfig = ({
     applyValueFormatFields(result, values);
   }
 
+  if (chartType === 'composedLineBar') {
+    if (Array.isArray(values.sources)) {
+      result.sources = values.sources;
+    }
+    if (values.seriesVisibility) {
+      result.seriesVisibility = values.seriesVisibility;
+    }
+  }
+
   if (chartType === 'line' || chartType === 'bar') {
     const persisted = persistLineBarFormFields(values, forPreview);
     if ('error' in persisted) {

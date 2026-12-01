@@ -196,23 +196,24 @@ const assignColors = (
   palette: readonly string[],
 ): [string[], string[]] => {
   const initiator = Array.from({ length: initiatorCount }, (_, index) => paletteAt(palette, index));
-  const used = new Set(initiator);
-  const partner: string[] = [];
-  for (let index = 0; index < partnerCount; index += 1) {
+  const initiatorUsed = new Set(initiator);
+  const partnerSolo = Array.from({ length: partnerCount }, (_, index) => paletteAt(palette, index));
+  const used = new Set<string>(initiator);
+  partnerSolo.forEach((color) => {
+    if (!initiatorUsed.has(color)) used.add(color);
+  });
+  const partner = partnerSolo.map((color, index) => {
+    if (!initiatorUsed.has(color)) return color;
     const start = index % Math.max(palette.length, 1);
-    let color = paletteAt(palette, start);
-    if (used.has(color) && palette.length > 0) {
-      for (let step = 1; step <= palette.length; step += 1) {
-        const next = paletteAt(palette, start + step);
-        if (!used.has(next)) {
-          color = next;
-          break;
-        }
+    for (let step = 1; step <= palette.length; step += 1) {
+      const next = paletteAt(palette, start + step);
+      if (!used.has(next)) {
+        used.add(next);
+        return next;
       }
     }
-    used.add(color);
-    partner.push(color);
-  }
+    return color;
+  });
   return [initiator, partner];
 };
 
