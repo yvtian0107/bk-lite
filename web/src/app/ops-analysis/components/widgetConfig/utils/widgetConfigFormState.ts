@@ -14,6 +14,7 @@ import {
 import { isSceneWidgetType } from '@/app/ops-analysis/types/sceneWidgetCapability';
 import { resolveApplication3DWallConfig } from '@/app/ops-analysis/utils/application3DWallConfig';
 import { hydrateRoom3DConfig } from '@/app/ops-analysis/utils/room3DConfig';
+import { parseComposedLineBarConfig } from '@/app/ops-analysis/composedLineBar/config';
 import type { OpsAnalysisWidgetSurface } from '@/app/ops-analysis/utils/chartTypeSurface';
 import { canEnableCompare } from '@/app/ops-analysis/utils/compareQuery';
 import {
@@ -359,6 +360,13 @@ export function applyOpenedValueConfigToFormValues(
   valueConfig: ValueConfig | undefined,
   targetDataSource: DatasourceItem | undefined,
 ): WidgetConfigFormValues {
+  const composed = parseComposedLineBarConfig(valueConfig);
+  if (composed) {
+    formValues.sources = composed.sources.map((source) => ({ ...source }));
+    formValues.seriesVisibility = composed.seriesVisibility
+      ? { hidden: composed.seriesVisibility.hidden.map((item) => ({ ...item })) }
+      : undefined;
+  }
   if (valueConfig?.selectedFields) {
     formValues.selectedFields = valueConfig.selectedFields;
   } else {

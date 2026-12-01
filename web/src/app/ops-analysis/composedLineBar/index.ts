@@ -16,6 +16,15 @@ export {
   readWidgetQuerySources,
 } from './querySources';
 
+export {
+  assessMerge,
+  commitMerge,
+  commitRecordedMerge,
+  isMergeableLineBarConfig,
+  splitComposedChart,
+  splitRecordedChart,
+} from './merge';
+
 export type {
   ComposedGeometry,
   ComposedHiddenSeries,

@@ -127,6 +127,8 @@ export interface WidgetConfigFormValues {
     openMode: 'sameTab' | 'newTab';
   };
   appearance?: ValueConfig['appearance'];
+  sources?: Array<Record<string, unknown>>;
+  seriesVisibility?: { hidden?: Array<{ slot?: number; seriesKey?: string }> };
 }
 
 type SubmitDisplayColumn = TableColumnConfigItem & {

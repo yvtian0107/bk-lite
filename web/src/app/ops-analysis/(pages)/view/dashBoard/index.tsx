@@ -20,6 +20,17 @@ import {
   dashboardWidgetValueConfigPatch,
   mergeSanitizedWidgetValueConfig,
 } from '@/app/ops-analysis/components/widgetConfig/utils/submitConfig';
+import {
+  COMPOSED_LINE_BAR_CHART_TYPE,
+  toComposedValueConfig,
+} from '@/app/ops-analysis/composedLineBar';
+import {
+  assessMerge,
+  commitRecordedMerge,
+  splitRecordedChart,
+} from '@/app/ops-analysis/composedLineBar/merge';
+import { fetchCompareData } from '@/app/ops-analysis/utils/compareQuery';
+import { useDataSourceApi } from '@/app/ops-analysis/api/dataSource';
 import DashboardCanvas from './components/dashboardCanvas';
 import ModuleLicenseCanvasEmpty from './components/moduleLicenseCanvasEmpty';
 import DashboardToolbar from './components/dashboardToolbar';
@@ -276,6 +287,8 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       string | null
     >(null);
     const [configDrawerVisible, setConfigDrawerVisible] = useState(false);
+    const [mergeInitiatorId, setMergeInitiatorId] = useState<string | null>(null);
+    const dataSourceApi = useDataSourceApi();
     const [currentConfigItem, setCurrentConfigItem] = useState<LayoutItem>();
     const [isNewComponentConfig, setIsNewComponentConfig] = useState(false);
     const [dashboardReloadVersion, setDashboardReloadVersion] = useState(0);
@@ -1127,6 +1140,15 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       setRedoStack([]);
     };
 
+    useEffect(() => {
+      if (!mergeInitiatorId) return undefined;
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') setMergeInitiatorId(null);
+      };
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+    }, [mergeInitiatorId]);
+
     const applyProposalRef = useRef({
       isEditMode,
       shareMode,
@@ -1919,15 +1941,23 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           if (item.i === editedWidgetId && isDashboardWidgetItem(item)) {
             const nextChartType =
               values.chartType || item.valueConfig?.chartType || '';
+            const composedSaved = nextChartType === COMPOSED_LINE_BAR_CHART_TYPE
+              ? toComposedValueConfig(values)
+              : null;
+            if (composedSaved && !composedSaved.ok) {
+              return item;
+            }
             return {
               ...item,
               name: values.name,
               description: values.description,
-              valueConfig: mergeSanitizedWidgetValueConfig(
-                item.valueConfig,
-                dashboardWidgetValueConfigPatch(values),
-                nextChartType,
-              ),
+              valueConfig: composedSaved?.ok
+                ? composedSaved.valueConfig
+                : mergeSanitizedWidgetValueConfig(
+                  item.valueConfig,
+                  dashboardWidgetValueConfigPatch(values),
+                  nextChartType,
+                ),
             };
           }
           return item;
@@ -2079,6 +2109,104 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       });
     }, [removeWidget]);
 
+    const handleStartMerge = useCallback((id: string) => {
+      setMergeInitiatorId(id);
+      message.info(t('dashboard.mergePickTarget'));
+    }, [t]);
+
+    const handleSplitWidget = useCallback((id: string) => {
+      setLayout((current) => splitRecordedChart(current, id, () => recordUndoRef.current(), uuidv4));
+    }, []);
+
+    const handlePickMergeTarget = useCallback(async (targetId: string) => {
+      const initiatorId = mergeInitiatorId;
+      if (!initiatorId) return;
+      if (targetId === initiatorId) {
+        setMergeInitiatorId(null);
+        return;
+      }
+      const initiator = layout.find((item) => item.i === initiatorId && item.itemType !== 'group');
+      const partner = layout.find((item) => item.i === targetId && item.itemType !== 'group');
+      if (!initiator || !partner || !('valueConfig' in initiator) || !('valueConfig' in partner)) {
+        setMergeInitiatorId(null);
+        message.warning(t('dashboard.mergeNotConfigured'));
+        return;
+      }
+      const loadRows = async (widget: typeof initiator) => {
+        const rawId = widget.valueConfig?.dataSource;
+        const dataSourceId = typeof rawId === 'string' ? parseInt(rawId, 10) : rawId;
+        if (typeof dataSourceId !== 'number' || !Number.isFinite(dataSourceId)) {
+          return { failed: true as const };
+        }
+        try {
+          const result = await fetchCompareData({
+            dataSourceId,
+            getSourceDataByApiId: dataSourceApi.getSourceDataByApiId,
+            config: widget.valueConfig,
+            dataSource: dataSourceManager.dataSources.find((source) => source.id === dataSourceId),
+            unifiedFilterValues: appliedFilterValues,
+            filterBindings: widget.valueConfig?.filterBindings,
+            filterDefinitions: appliedFilterDefinitions,
+            chartType: widget.valueConfig?.chartType,
+          });
+          return { rows: result.currentData };
+        } catch {
+          return { failed: true as const };
+        }
+      };
+      const assessment = assessMerge({
+        layout,
+        initiatorId,
+        partnerId: targetId,
+        payloads: {
+          initiator: await loadRows(initiator),
+          partner: await loadRows(partner),
+        },
+      });
+      setMergeInitiatorId(null);
+      if (assessment.kind === 'refuse') {
+        const reasonKey = assessment.reason === 'no-overlap'
+          ? 'dashboard.mergeNoOverlap'
+          : assessment.reason === 'query-failed'
+            ? 'dashboard.mergeQueryFailed'
+            : assessment.reason === 'already-composed'
+              ? 'dashboard.mergeAlreadyComposed'
+              : 'dashboard.mergeNotConfigured';
+        message.warning(t(reasonKey));
+        return;
+      }
+      const apply = () => {
+        setLayout((current) => commitRecordedMerge(
+          current,
+          assessment.committed,
+          () => recordUndoRef.current(),
+        ));
+      };
+      if (assessment.kind === 'confirm') {
+        Modal.confirm({
+          title: t('dashboard.mergeWithChart'),
+          content: assessment.reasons.map((reason) => t(
+            reason === 'partial-overlap'
+              ? 'dashboard.mergePartialOverlap'
+              : 'dashboard.mergeDifferentUnits',
+          )).join(' '),
+          okText: t('common.confirm'),
+          cancelText: t('common.cancel'),
+          onOk: apply,
+        });
+        return;
+      }
+      apply();
+    }, [
+      appliedFilterDefinitions,
+      appliedFilterValues,
+      dataSourceApi.getSourceDataByApiId,
+      dataSourceManager.dataSources,
+      layout,
+      mergeInitiatorId,
+      t,
+    ]);
+
     const handleShare = () => {
       void openShare(selectedDashboard?.data_id);
     };
@@ -2219,6 +2347,10 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           onEditWidget={handleEdit}
           onCopyWidget={handleCopy}
           onDeleteWidget={handleDelete}
+          onMergeWidget={isEditMode && !shareMode ? handleStartMerge : undefined}
+          onSplitWidget={isEditMode && !shareMode ? handleSplitWidget : undefined}
+          onPickMergeTarget={mergeInitiatorId ? handlePickMergeTarget : undefined}
+          mergeInitiatorId={mergeInitiatorId}
           onTopologyLayoutChange={
             isEditMode && !shareMode ? handleTopologyLayoutChange : undefined
           }

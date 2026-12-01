@@ -101,6 +101,7 @@ import {
 } from './widgetConfig/utils/columnProbing';
 import { buildRoleFieldOptions } from './widgetConfig/utils/chartFieldOptions';
 import { ChartRoleFieldsSection, buildChartRoleFields } from './widgetConfig/sections/chartRoleFieldsSection';
+import { ComposedLineBarFields } from './widgetConfig/sections/composedLineBarFields';
 import { PieScalarFieldsSection } from './widgetConfig/sections/pieScalarFieldsSection';
 import {
   buildDisplayColumnFieldOptions,
@@ -1773,7 +1774,7 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
           surface={surface}
           filterTemplateTokens={filterTemplateTokens}
         >
-          {!isSceneWidget && (
+          {!isSceneWidget && chartType !== 'composedLineBar' && (
             <WidgetDatasourceChartTypeFields
               t={t}
               selectedDataSource={selectedDataSource}
@@ -2003,6 +2004,10 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
                 loadingFields={loadingRoleFields}
                 onRefreshFields={fetchRoleFields}
               />
+            )}
+
+            {chartType === 'composedLineBar' && (
+              <ComposedLineBarFields t={t} />
             )}
 
             {chartRoleFields.length > 0 && (

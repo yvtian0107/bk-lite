@@ -135,6 +135,10 @@ interface DashboardWidgetCardProps {
   onEditWidget: (id: string) => void;
   onCopyWidget?: (id: string) => void;
   onDeleteWidget: (id: string) => void;
+  onMergeWidget?: (id: string) => void;
+  onSplitWidget?: (id: string) => void;
+  onPickMergeTarget?: (id: string) => void;
+  mergeInitiatorId?: string | null;
   onTopologyLayoutChange?: DashboardCanvasProps['onTopologyLayoutChange'];
   onWidgetRenderStatus?: DashboardCanvasProps['onWidgetRenderStatus'];
   renderMode?: boolean;
@@ -164,6 +168,10 @@ const DashboardWidgetCard = React.memo(function DashboardWidgetCard({
   onEditWidget,
   onCopyWidget,
   onDeleteWidget,
+  onMergeWidget,
+  onSplitWidget,
+  onPickMergeTarget,
+  mergeInitiatorId,
   onTopologyLayoutChange,
   onWidgetRenderStatus,
   renderMode = false,
@@ -187,6 +195,7 @@ const DashboardWidgetCard = React.memo(function DashboardWidgetCard({
     chartType,
     sceneWidgetType: item.valueConfig?.sceneWidgetType,
     rawData: exportRawData,
+    valueConfig: item.valueConfig,
   });
   const showHoverExport = !csvExportHidden && resolveWidgetCsvExportEntry({
     surface: 'dashboard',
@@ -209,6 +218,8 @@ const DashboardWidgetCard = React.memo(function DashboardWidgetCard({
     onCopy: () => onCopyWidget?.(item.i),
     onDelete: () => onDeleteWidget(item.i),
     onExportCsv: exportCsv,
+    onMerge: () => onMergeWidget?.(item.i),
+    onSplit: () => onSplitWidget?.(item.i),
   });
 
   return (
@@ -216,6 +227,9 @@ const DashboardWidgetCard = React.memo(function DashboardWidgetCard({
       {(runtimeSlotRef) => (
         <div
           className="widget group relative rounded-lg overflow-hidden p-3 flex h-full flex-col"
+          onClick={() => {
+            if (mergeInitiatorId) onPickMergeTarget?.(item.i);
+          }}
           style={{
             backgroundColor: chartTheme.panelBg,
             border: `1px solid ${chartTheme.panelBorderColor}`,
@@ -332,6 +346,10 @@ interface DashboardCanvasProps {
   onEditWidget: (id: string) => void;
   onCopyWidget?: (id: string) => void;
   onDeleteWidget: (id: string) => void;
+  onMergeWidget?: (id: string) => void;
+  onSplitWidget?: (id: string) => void;
+  onPickMergeTarget?: (id: string) => void;
+  mergeInitiatorId?: string | null;
   onTopologyLayoutChange?: (
     widgetId: string,
     next: NonNullable<
@@ -377,6 +395,10 @@ const DashboardCanvas: React.FC<DashboardCanvasProps> = ({
   onEditWidget,
   onCopyWidget,
   onDeleteWidget,
+  onMergeWidget,
+  onSplitWidget,
+  onPickMergeTarget,
+  mergeInitiatorId,
   onTopologyLayoutChange,
   renderMode = false,
   pdfExportPreparing = false,
@@ -1391,6 +1413,10 @@ const DashboardCanvas: React.FC<DashboardCanvasProps> = ({
         onEditWidget={onEditWidget}
         onCopyWidget={onCopyWidget}
         onDeleteWidget={onDeleteWidget}
+        onMergeWidget={onMergeWidget}
+        onSplitWidget={onSplitWidget}
+        onPickMergeTarget={onPickMergeTarget}
+        mergeInitiatorId={mergeInitiatorId}
         onTopologyLayoutChange={onTopologyLayoutChange}
         onWidgetRenderStatus={onWidgetRenderStatus}
         renderMode={renderMode}
