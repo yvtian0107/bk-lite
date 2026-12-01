@@ -211,7 +211,7 @@ def _require_one_select(sql: str) -> None:
     if not isinstance(sql, str) or not sql.strip():
         raise _fail(
             "transform_query_required",
-            oa_message("messages.transform_query_required", "启用转换时请填写一条查询"),
+            oa_message("messages.transform_query_required", "请输入查询语句"),
         )
     if not _starts_with_select(sql) or _has_extra_statement(sql):
         raise _fail(

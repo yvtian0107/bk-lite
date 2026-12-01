@@ -184,7 +184,7 @@ ERROR_MESSAGES = {
     ImportExportErrorCode.IMPORT_UPDATE_NAME_TAKEN: "目标名称已被占用",
     ImportExportErrorCode.IMPORT_UPDATE_BUILTIN: "内置画布不允许导入更新",
     ImportExportErrorCode.IMPORT_UPDATE_TARGET_MISSING: "目标画布不存在",
-    ImportExportErrorCode.IMPORT_TRANSFORM_REJECTED: "数据源转换配置不再接受 Python，请改为一条查询",
+    ImportExportErrorCode.IMPORT_TRANSFORM_REJECTED: "数据源转换配置不再接受 Python，请改用查询语句",
 }
 
 

@@ -40,12 +40,12 @@ def is_legacy_enabled_python(config: Any) -> bool:
 def legacy_python_message() -> str:
     return oa_message(
         "messages.transform_switch_to_query",
-        "请改为一条查询。已保存的 Python 转换不再执行。",
+        "请改用查询语句。已保存的 Python 转换不再执行。",
     )
 
 
 def query_required_message() -> str:
-    return oa_message("messages.transform_query_required", "启用转换时请填写一条查询")
+    return oa_message("messages.transform_query_required", "请输入查询语句")
 
 
 def prepare_transform_config(value: Any, source_type: str | None) -> dict[str, Any]:

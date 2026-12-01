@@ -15,35 +15,6 @@ interface TransformQueryPanelProps {
   onQueryChange?: () => void;
 }
 
-function QueryHelp({ label }: { label: string }) {
-  const { t } = useTranslation();
-  return (
-    <Tooltip
-      placement="top"
-      overlayStyle={{ maxWidth: 420 }}
-      overlayInnerStyle={{ maxWidth: 420 }}
-      title={
-        <div>
-          <div className="mb-1 font-medium">{t("dataSource.transform.helpTitle")}</div>
-          <ul className="mb-0 list-disc pl-4 text-[12px] leading-5">
-            <li>{t("dataSource.transform.helpOneQuery")}</li>
-            <li>{t("dataSource.transform.helpTable")}</li>
-            <li>{t("dataSource.transform.helpCapabilities")}</li>
-            <li>{t("dataSource.transform.helpWont")}</li>
-            <li>{t("dataSource.transform.helpLimits")}</li>
-            <li>{t("dataSource.transform.helpParams")}</li>
-          </ul>
-        </div>
-      }
-    >
-      <QuestionCircleOutlined
-        aria-label={label}
-        className="cursor-help text-[14px] text-[var(--color-text-3)]"
-      />
-    </Tooltip>
-  );
-}
-
 const TransformQueryPanel: React.FC<TransformQueryPanelProps> = ({
   enabled,
   readOnly = false,
@@ -59,7 +30,23 @@ const TransformQueryPanel: React.FC<TransformQueryPanelProps> = ({
       title={
         <>
           <span>{t("dataSource.transform.title")}</span>
-          <QueryHelp label={t("dataSource.transform.helpTitle")} />
+          <Tooltip
+            placement="top"
+            overlayStyle={{ maxWidth: 420 }}
+            overlayInnerStyle={{ maxWidth: 420 }}
+            title={
+              <ul className="mb-0 list-disc pl-4 text-[12px] leading-5">
+                <li>{t("dataSource.transform.helpBatch")}</li>
+                <li>{t("dataSource.transform.helpStatement")}</li>
+                <li>{t("dataSource.transform.helpQuote")}</li>
+              </ul>
+            }
+          >
+            <QuestionCircleOutlined
+              aria-label={t("dataSource.transform.title")}
+              className="cursor-help text-[14px] text-[var(--color-text-3)]"
+            />
+          </Tooltip>
           <Form.Item
             name={["transform_config", "enabled"]}
             valuePropName="checked"
@@ -78,16 +65,18 @@ const TransformQueryPanel: React.FC<TransformQueryPanelProps> = ({
         </>
       }
     >
+      <style>{`
+        .ops-transform-query-editor .ace_placeholder.ace_comment {
+          color: #c6c6b0;
+          opacity: 1;
+          white-space: pre;
+          pointer-events: none;
+        }
+      `}</style>
       {enabled ? (
         <Form.Item
           name={["transform_config", "query"]}
           preserve
-          label={
-            <span className="inline-flex items-center gap-1">
-              <span>{t("dataSource.transform.queryLabel")}</span>
-              <QueryHelp label={t("dataSource.transform.queryLabel")} />
-            </span>
-          }
           getValueFromEvent={(value: string) => {
             onQueryChange?.();
             return value;
@@ -113,6 +102,8 @@ const TransformQueryPanel: React.FC<TransformQueryPanelProps> = ({
             width="100%"
             height="220px"
             readOnly={readOnly}
+            placeholder={t("dataSource.transform.placeholder")}
+            className="ops-transform-query-editor"
             headerOptions={{ copy: true, fullscreen: true }}
             setOptions={{ showPrintMargin: false, useWorker: false }}
           />

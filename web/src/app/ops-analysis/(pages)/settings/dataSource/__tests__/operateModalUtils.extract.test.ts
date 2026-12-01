@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
+import zh from '../../../../locales/zh.json';
+import en from '../../../../locales/en.json';
 import {
   buildConnectorPayload,
+  createDefaultTransformConfig,
   isLegacyEnabledPython,
   shouldCreateLibraryConnectionFromForm,
   transformConfigForSourceType,
@@ -50,6 +53,43 @@ describe('legacy python query validation', () => {
       transformQueryValidationMessageKey({ enabled: false, script, query: '' }),
       null,
     );
+  });
+});
+
+describe('query transform copy', () => {
+  it('does not prefill SELECT * FROM rows into the saved query', () => {
+    assert.equal(createDefaultTransformConfig({ enabled: true }).query, '');
+  });
+
+  it('uses the confirmed editor and placeholder wording', () => {
+    assert.equal(zh.dataSource.transform.queryRequired, '请输入查询语句');
+    assert.equal(en.dataSource.transform.queryRequired, 'Enter a query');
+    assert.equal(
+      zh.dataSource.transform.switchToQuery,
+      '请改用查询语句。已保存的 Python 转换不再执行。',
+    );
+    assert.equal(
+      en.dataSource.transform.switchToQuery,
+      'Switch to a query. The saved Python transform no longer runs.',
+    );
+    assert.equal(
+      zh.dataSource.transform.helpBatch,
+      '对当前这批数据写 SQL，临时表名是 rows。查询结果会替换原来的表。',
+    );
+    assert.equal(
+      en.dataSource.transform.helpBatch,
+      'Write SQL against this batch of data. The temporary table is named rows. The query result replaces the original table.',
+    );
+    assert.equal(
+      zh.dataSource.transform.placeholder,
+      '-- 临时表：rows\n-- 查询结果会替换原来的表；最多 10000 行 / 5 秒\nSELECT * FROM rows',
+    );
+    assert.equal(
+      en.dataSource.transform.placeholder,
+      '-- Temporary table: rows\n-- The result replaces the original table; 10,000 rows max / 5s\nSELECT * FROM rows',
+    );
+    assert.equal('queryLabel' in zh.dataSource.transform, false);
+    assert.equal('helpTitle' in en.dataSource.transform, false);
   });
 });
 
