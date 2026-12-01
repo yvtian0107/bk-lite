@@ -531,6 +531,11 @@ export const omitForeignChartTypeFields = <T extends object>(
       delete next.valueMappings;
     }
   }
+  // 折线/柱状保存按字段合并，未列出的键会留下来。切回单图时删掉合成图的一对来源。
+  if (chartType === 'line' || chartType === 'bar') {
+    delete next.sources;
+    delete next.seriesVisibility;
+  }
   return stripUnsetOptionalNumericDisplayFields(next);
 };
 
