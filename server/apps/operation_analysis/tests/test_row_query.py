@@ -240,5 +240,95 @@ def test_excel_preview_transforms_before_declared_param_filter(monkeypatch):
         resolved_params={"region": "east"},
     )
     assert result.transform_error is None
+    assert result.filter_error is None
     assert result.items == [{"region": "east", "total": 3, "grand": 13}]
     assert result.raw_items == rows
+
+
+def test_excel_preview_keeps_transformed_rows_when_filter_field_is_missing(monkeypatch):
+    source = [{"city": "shanghai", "status": "paid", "amount": 10, "created_at": "2026-07-01"}]
+    monkeypatch.setattr(
+        "apps.operation_analysis.services.excel_materialize.row_probe.read_excel_rows_for_materialize",
+        lambda *args, **kwargs: source,
+    )
+    result = ExcelConnectorExecutor().preview(
+        {"file": object()},
+        {},
+        limit=10,
+        transform_config={
+            "enabled": True,
+            "query": 'SELECT "city", "status", "amount" FROM rows WHERE "status" = \'paid\' ORDER BY "amount" DESC',
+        },
+        param_specs=[
+            {"name": "city", "type": "string"},
+            {"name": "created_at", "type": "timeRange"},
+        ],
+        resolved_params={
+            "city": "shanghai",
+            "created_at": ["2026-07-01T00:00:00Z", "2026-07-08T00:00:00Z"],
+        },
+    )
+    payload = result.as_dict()
+
+    assert result.transform_error is None
+    assert "transform_error" not in payload
+    assert payload["filter_error"] == {
+        "code": "excel_filter_field_missing",
+        "message": "转换结果里没有这些筛选字段：created_at",
+    }
+    assert payload["items"] == [{"city": "shanghai", "status": "paid", "amount": 10}]
+    assert payload["raw_items"] == source
+
+
+def test_excel_preview_without_transform_still_rejects_missing_filter_field(monkeypatch):
+    monkeypatch.setattr(
+        "apps.operation_analysis.services.excel_materialize.row_probe.read_excel_rows_for_materialize",
+        lambda *args, **kwargs: [{"city": "shanghai", "status": "paid", "amount": 10}],
+    )
+    with pytest.raises(ConnectorError) as caught:
+        ExcelConnectorExecutor().preview(
+            {"file": object()},
+            {},
+            limit=10,
+            transform_config={"enabled": False},
+            param_specs=[{"name": "created_at", "type": "timeRange"}],
+            resolved_params={"created_at": ["2026-07-01T00:00:00Z", "2026-07-08T00:00:00Z"]},
+        )
+
+    assert caught.value.code == "excel_filter_field_missing"
+    assert caught.value.message == "数据里没有这些筛选字段：created_at"
+
+
+def test_excel_runtime_rejects_missing_filter_field(monkeypatch):
+    from types import SimpleNamespace
+
+    from apps.operation_analysis.models.excel_materialization_models import ExcelMaterializationSlot
+    from apps.operation_analysis.services.excel_materialize.runtime import load_excel_runtime
+
+    slot = SimpleNamespace(
+        status=ExcelMaterializationSlot.STATUS_SUCCEEDED,
+        transform_enabled=True,
+        field_schema=[],
+    )
+    datasource = SimpleNamespace(
+        excel_success_slot=slot,
+        excel_candidate_slot=None,
+        excel_resubmit_pending=False,
+        query_config={},
+    )
+    monkeypatch.setattr(
+        "apps.operation_analysis.services.excel_materialize.runtime.load_slot_result_rows",
+        lambda _slot: [{"city": "shanghai", "status": "paid", "amount": 10}],
+    )
+    specs = [{"name": "created_at", "type": "timeRange"}]
+    resolved = {"created_at": ["2026-07-01T00:00:00Z", "2026-07-08T00:00:00Z"]}
+
+    with pytest.raises(ConnectorError) as transformed:
+        load_excel_runtime(datasource, param_specs=specs, resolved_params=resolved)
+    assert transformed.value.code == "excel_filter_field_missing"
+    assert transformed.value.message == "转换结果里没有这些筛选字段：created_at"
+
+    slot.transform_enabled = False
+    with pytest.raises(ConnectorError) as plain:
+        load_excel_runtime(datasource, param_specs=specs, resolved_params=resolved)
+    assert plain.value.message == "数据里没有这些筛选字段：created_at"

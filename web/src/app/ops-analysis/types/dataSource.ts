@@ -116,6 +116,7 @@ export interface DataSourcePreviewResult {
   raw_count?: number;
   raw_fields?: ResponseFieldDefinition[];
   transform_error?: { code?: string; message?: string } | null;
+  filter_error?: { code?: string; message?: string } | null;
 }
 
 export interface OperateModalProps {

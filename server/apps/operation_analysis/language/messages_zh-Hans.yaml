@@ -86,6 +86,8 @@ messages:
   param_range_invalid: "参数 {name} 不是可用的时间范围"
   param_value_missing: "参数 {name} 没有值"
   param_placeholder_missing: "查询没有引用这些参数：{names}"
+  excel_filter_field_missing: "数据里没有这些筛选字段：{names}"
+  excel_filter_field_missing_after_transform: "转换结果里没有这些筛选字段：{names}"
   param_condition_unsupported: "该数据源不支持条件过滤参数"
   param_name_identifier: "参数名 {name} 只能使用英文字母、数字和下划线，且不能以数字开头"
   param_single_range: "只能配置一个时间范围或日期范围参数"

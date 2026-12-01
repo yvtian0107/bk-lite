@@ -38,9 +38,11 @@ def load_excel_runtime(datasource, *, limit: int = 1000, param_specs=None, resol
 
     rows: list[dict[str, Any]] = []
     fields: list[dict[str, str]] | None = None
+    transform_enabled = False
 
     if success and getattr(success, "status", None) == ExcelMaterializationSlot.STATUS_SUCCEEDED:
         rows = load_slot_result_rows(success)
+        transform_enabled = bool(getattr(success, "transform_enabled", False))
         fields = success.field_schema if isinstance(success.field_schema, list) else None
         if status == "processing":
             warnings.append(oa_message("messages.excel_updating_previous", "Excel 正在更新，当前使用上次成功结果"))
@@ -73,7 +75,7 @@ def load_excel_runtime(datasource, *, limit: int = 1000, param_specs=None, resol
     if param_specs and resolved_params:
         from apps.operation_analysis.services.datasource_params.binding import filter_excel_rows
 
-        rows = filter_excel_rows(rows, param_specs, resolved_params)
+        rows = filter_excel_rows(rows, param_specs, resolved_params, transform_enabled=transform_enabled)
 
     if not isinstance(fields, list) or not fields:
         fields = infer_fields(rows[:safe_limit])

@@ -76,7 +76,7 @@ def _preview_with_optional_transform(
     raw_fields = imported_fields if isinstance(imported_fields, list) and imported_fields else infer_fields(raw_limited)
     enabled = bool(isinstance(transform_config, dict) and transform_config.get("enabled"))
     if not enabled:
-        filtered = filter_excel_rows(items, param_specs, resolved_params)
+        filtered = filter_excel_rows(items, param_specs, resolved_params, transform_enabled=False)
         limited = filtered[:safe_limit]
         fields = imported_fields if isinstance(imported_fields, list) and imported_fields else infer_fields(limited)
         return PreviewResult(items=limited, count=len(filtered), fields=fields)
@@ -94,7 +94,23 @@ def _preview_with_optional_transform(
             transform_error={"code": exc.code, "message": exc.message},
         )
 
-    filtered = filter_excel_rows(transformed, param_specs, resolved_params)
+    try:
+        filtered = filter_excel_rows(transformed, param_specs, resolved_params, transform_enabled=True)
+    except ConnectorError as exc:
+        if exc.code != "excel_filter_field_missing":
+            raise
+        # 查询已经成功。缺筛选列只说明参数套不上去，转换结果仍要留给预览。
+        limited_rows = transformed[:safe_limit]
+        return PreviewResult(
+            items=limited_rows,
+            count=len(transformed),
+            fields=infer_fields(limited_rows),
+            raw_items=raw_limited,
+            raw_count=len(items),
+            raw_fields=raw_fields,
+            filter_error={"code": exc.code, "message": exc.message},
+        )
+
     limited_rows = filtered[:safe_limit]
     return PreviewResult(
         items=limited_rows,

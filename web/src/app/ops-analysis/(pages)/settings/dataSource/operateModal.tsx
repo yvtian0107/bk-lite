@@ -125,6 +125,9 @@ const OperateModal: React.FC<OperateModalProps> = ({
   const [transformPreviewError, setTransformPreviewError] = React.useState<
     string | null
   >(null);
+  const [filterPreviewError, setFilterPreviewError] = React.useState<
+    string | null
+  >(null);
   const [sourceInlineError, setSourceInlineError] = React.useState<string | null>(
     null,
   );
@@ -221,6 +224,7 @@ const OperateModal: React.FC<OperateModalProps> = ({
     setPreviewData(null);
     setRawPreviewData(null);
     setTransformPreviewError(null);
+    setFilterPreviewError(null);
     setPreviewInlineError(null);
   }, []);
 
@@ -770,6 +774,7 @@ const OperateModal: React.FC<OperateModalProps> = ({
     try {
       setPreviewLoading(true);
       setTransformPreviewError(null);
+      setFilterPreviewError(null);
       const previewFields = getPreviewFieldNames({
         sourceType,
         useSharedConnection,
@@ -794,6 +799,7 @@ const OperateModal: React.FC<OperateModalProps> = ({
         } else {
           setRawPreviewData(null);
         }
+        setFilterPreviewError(result.filter_error?.message || null);
         if (result.transform_error?.message) {
           setTransformPreviewError(result.transform_error.message);
           setPreviewData({
@@ -1530,6 +1536,7 @@ const OperateModal: React.FC<OperateModalProps> = ({
               previewData={previewData}
               rawPreviewData={rawPreviewData}
               transformPreviewError={transformPreviewError}
+              filterPreviewError={filterPreviewError}
               previewActionError={previewInlineError}
               showTransformTabs={supportsTransform && transformEnabled}
             />

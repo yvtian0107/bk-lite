@@ -86,6 +86,8 @@ messages:
   param_range_invalid: "Parameter {name} is not a usable time range"
   param_value_missing: "Parameter {name} has no value"
   param_placeholder_missing: "The query does not reference these parameters: {names}"
+  excel_filter_field_missing: "The data does not include these filter fields: {names}"
+  excel_filter_field_missing_after_transform: "The transformed result does not include these filter fields: {names}"
   param_condition_unsupported: "This data source does not support condition filters"
   param_name_identifier: "Parameter name {name} can use only letters, digits, and underscores, and cannot start with a digit"
   param_single_range: "Only one time range or date range parameter is allowed"
