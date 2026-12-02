@@ -27,8 +27,13 @@ import {
 import {
   assessMerge,
   commitRecordedMerge,
+  listMergeCandidates,
   splitRecordedChart,
+  type MergeRefuseReason,
 } from '@/app/ops-analysis/composedLineBar/merge';
+import MergeChartPicker, {
+  type MergePickerAssessment,
+} from './components/mergeChartPicker';
 import { fetchCompareData } from '@/app/ops-analysis/utils/compareQuery';
 import { useDataSourceApi } from '@/app/ops-analysis/api/dataSource';
 import DashboardCanvas from './components/dashboardCanvas';
@@ -2103,13 +2108,44 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       setLayout((current) => splitRecordedChart(current, id, () => recordUndoRef.current(), uuidv4));
     }, []);
 
-    const handleMergeWith = useCallback(async (initiatorId: string, targetId: string) => {
-      if (targetId === initiatorId) return;
+    const [mergePickerId, setMergePickerId] = useState<string | null>(null);
+    const [mergeHighlightId, setMergeHighlightId] = useState<string | null>(null);
+    useEffect(() => {
+      if (isEditMode && !shareMode) return;
+      setMergePickerId(null);
+      setMergeHighlightId(null);
+    }, [isEditMode, shareMode]);
+    const closeMergePicker = useCallback(() => {
+      setMergePickerId(null);
+      setMergeHighlightId(null);
+    }, []);
+    const mergePickerCandidates = useMemo(
+      () => (mergePickerId ? listMergeCandidates(layout, mergePickerId) : []),
+      [layout, mergePickerId],
+    );
+    const mergeInitiatorTitle = useMemo(() => {
+      const initiator = layout.find((item) => item.i === mergePickerId);
+      if (!initiator || !('name' in initiator)) return '';
+      return initiator.name?.trim() || initiator.i;
+    }, [layout, mergePickerId]);
+
+    const assessMergeTarget = useCallback(async (partnerId: string): Promise<MergePickerAssessment> => {
+      const initiatorId = mergePickerId;
+      const refuse = (reason: MergeRefuseReason): MergePickerAssessment => ({
+        kind: 'refuse',
+        message: t(reason === 'no-overlap'
+          ? 'dashboard.mergeNoOverlap'
+          : reason === 'query-failed'
+            ? 'dashboard.mergeQueryFailed'
+            : reason === 'already-composed'
+              ? 'dashboard.mergeAlreadyComposed'
+              : 'dashboard.mergeNotConfigured'),
+      });
+      if (!initiatorId || partnerId === initiatorId) return refuse('missing');
       const initiator = layout.find((item) => item.i === initiatorId && item.itemType !== 'group');
-      const partner = layout.find((item) => item.i === targetId && item.itemType !== 'group');
+      const partner = layout.find((item) => item.i === partnerId && item.itemType !== 'group');
       if (!initiator || !partner || !('valueConfig' in initiator) || !('valueConfig' in partner)) {
-        message.warning(t('dashboard.mergeNotConfigured'));
-        return;
+        return refuse('not-configured');
       }
       const loadRows = async (widget: typeof initiator) => {
         const rawId = widget.valueConfig?.dataSource;
@@ -2136,54 +2172,44 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       const assessment = assessMerge({
         layout,
         initiatorId,
-        partnerId: targetId,
+        partnerId,
         payloads: {
           initiator: await loadRows(initiator),
           partner: await loadRows(partner),
         },
       });
-      if (assessment.kind === 'refuse') {
-        const reasonKey = assessment.reason === 'no-overlap'
-          ? 'dashboard.mergeNoOverlap'
-          : assessment.reason === 'query-failed'
-            ? 'dashboard.mergeQueryFailed'
-            : assessment.reason === 'already-composed'
-              ? 'dashboard.mergeAlreadyComposed'
-              : 'dashboard.mergeNotConfigured';
-        message.warning(t(reasonKey));
-        return;
-      }
-      const apply = () => {
-        setLayout((current) => commitRecordedMerge(
-          current,
-          assessment.committed,
-          () => recordUndoRef.current(),
-        ));
-      };
+      if (assessment.kind === 'refuse') return refuse(assessment.reason);
       if (assessment.kind === 'confirm') {
-        Modal.confirm({
-          title: t('dashboard.mergeWithChart'),
-          content: assessment.reasons.map((reason) => t(
+        return {
+          kind: 'confirm',
+          messages: assessment.reasons.map((reason) => t(
             reason === 'partial-overlap'
               ? 'dashboard.mergePartialOverlap'
               : 'dashboard.mergeDifferentUnits',
-          )).join(' '),
-          okText: t('common.confirm'),
-          cancelText: t('common.cancel'),
-          centered: true,
-          onOk: apply,
-        });
-        return;
+          )),
+          committed: assessment.committed,
+        };
       }
-      apply();
+      return { kind: 'ready', committed: assessment.committed };
     }, [
       appliedFilterDefinitions,
       appliedFilterValues,
       dataSourceApi.getSourceDataByApiId,
       dataSourceManager.dataSources,
       layout,
+      mergePickerId,
       t,
     ]);
+
+    const commitMergeTarget = useCallback((committed: Parameters<typeof commitRecordedMerge>[1]) => {
+      setLayout((current) => commitRecordedMerge(
+        current,
+        committed,
+        () => recordUndoRef.current(),
+      ));
+      setMergePickerId(null);
+      setMergeHighlightId(null);
+    }, []);
 
     const handleShare = () => {
       void openShare(selectedDashboard?.data_id);
@@ -2325,7 +2351,8 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           onEditWidget={handleEdit}
           onCopyWidget={handleCopy}
           onDeleteWidget={handleDelete}
-          onMergeWith={isEditMode && !shareMode ? handleMergeWith : undefined}
+          onOpenMerge={isEditMode && !shareMode ? setMergePickerId : undefined}
+          mergeHighlightId={mergeHighlightId}
           onSplitWidget={isEditMode && !shareMode ? handleSplitWidget : undefined}
           onTopologyLayoutChange={
             isEditMode && !shareMode ? handleTopologyLayoutChange : undefined
@@ -2335,6 +2362,18 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           scrollRootRef={canvasScrollRef}
           onWidgetRenderStatus={handleWidgetRenderStatus}
         />
+        {isEditMode && !shareMode && (
+          <MergeChartPicker
+            key={mergePickerId ?? 'closed'}
+            open={mergePickerId != null}
+            initiatorTitle={mergeInitiatorTitle}
+            candidates={mergePickerCandidates}
+            onAssess={assessMergeTarget}
+            onCommit={commitMergeTarget}
+            onLocate={setMergeHighlightId}
+            onClose={closeMergePicker}
+          />
+        )}
         </DashboardViewAuthProvider>
         )}
       </div>

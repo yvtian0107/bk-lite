@@ -131,7 +131,6 @@ export interface AnalysisWidgetMenuItem {
   danger?: boolean;
   disabled?: boolean;
   onClick?: () => void;
-  children?: AnalysisWidgetMenuItem[];
 }
 
 export const buildAnalysisWidgetMenuItems = ({
@@ -141,8 +140,7 @@ export const buildAnalysisWidgetMenuItems = ({
   onCopy,
   onDelete,
   onExportCsv,
-  onMergeCandidate,
-  mergeCandidates = [],
+  onMerge,
   onSplit,
 }: {
   keys: DashboardWidgetMenuKey[];
@@ -151,8 +149,7 @@ export const buildAnalysisWidgetMenuItems = ({
   onCopy?: () => void;
   onDelete: () => void;
   onExportCsv: () => void;
-  onMergeCandidate?: (id: string) => void;
-  mergeCandidates?: { id: string; title: string; chartType: 'line' | 'bar' }[];
+  onMerge?: () => void;
   onSplit?: () => void;
 }): AnalysisWidgetMenuItem[] => keys.map((key) => {
   if (key === 'edit') {
@@ -165,18 +162,7 @@ export const buildAnalysisWidgetMenuItems = ({
     return { key, label: t('dashboard.exportCsv'), onClick: onExportCsv };
   }
   if (key === 'merge') {
-    const children = mergeCandidates.length > 0
-      ? mergeCandidates.map((candidate) => ({
-        key: `merge-${candidate.id}`,
-        label: `${candidate.title}（${t(candidate.chartType === 'bar' ? 'dashboard.mergeChartBar' : 'dashboard.mergeChartLine')}）`,
-        onClick: () => onMergeCandidate?.(candidate.id),
-      }))
-      : [{
-        key: 'merge-none',
-        label: t('dashboard.mergeNoEligible'),
-        disabled: true,
-      }];
-    return { key, label: t('dashboard.mergeWithChart'), children };
+    return { key, label: t('dashboard.mergeWithChart'), onClick: () => onMerge?.() };
   }
   if (key === 'split') {
     return { key, label: t('dashboard.splitChart'), onClick: () => onSplit?.() };

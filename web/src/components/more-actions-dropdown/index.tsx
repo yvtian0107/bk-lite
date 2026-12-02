@@ -12,7 +12,6 @@ export interface MoreActionsDropdownItem {
   disabled?: boolean;
   danger?: boolean;
   icon?: React.ReactNode;
-  children?: MoreActionsDropdownItem[];
   confirm?: {
     title: React.ReactNode;
     content?: React.ReactNode;
@@ -73,7 +72,6 @@ const MoreActionsDropdown: React.FC<MoreActionsDropdownProps> = ({
     label: React.ReactNode;
     disabled?: boolean;
     danger?: boolean;
-    children?: ReturnType<typeof toMenuItem>[];
     onClick?: (info: { domEvent: React.MouseEvent | React.KeyboardEvent }) => void;
   } => {
     const requiredPermissions = item.permission
@@ -104,13 +102,10 @@ const MoreActionsDropdown: React.FC<MoreActionsDropdownProps> = ({
       ),
       disabled: item.disabled,
       danger: item.danger,
-      children: item.children?.map(toMenuItem),
-      onClick: item.children?.length
-        ? undefined
-        : ({ domEvent }) => {
-          if (stopPropagation) domEvent.stopPropagation();
-          runItem(item);
-        },
+      onClick: ({ domEvent }) => {
+        if (stopPropagation) domEvent.stopPropagation();
+        runItem(item);
+      },
     };
   };
 

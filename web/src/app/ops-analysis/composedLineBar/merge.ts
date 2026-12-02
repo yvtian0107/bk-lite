@@ -63,29 +63,13 @@ export interface MergeCandidate {
   id: string;
   title: string;
   chartType: 'line' | 'bar';
+  /** 与发起方单位不同时带上这一张图自己的单位。 */
+  unit?: string;
 }
 
-export const listMergeCandidates = (
-  layout: readonly DashboardLayoutItem[],
-  initiatorId: string,
-): MergeCandidate[] => layout.flatMap((item) => {
-  if (!isDashboardWidgetItem(item) || item.i === initiatorId) return [];
-  const chartType = item.valueConfig?.chartType;
-  if (chartType !== 'line' && chartType !== 'bar') return [];
-  if (!isMergeableLineBarConfig(item.valueConfig)) return [];
-  return [{
-    id: item.i,
-    title: item.name?.trim() || item.i,
-    chartType,
-  }];
-});
-
-export const isMergeableLineBarConfig = (valueConfig: unknown): boolean => {
-  if (!isRecord(valueConfig)) return false;
-  if (valueConfig.chartType !== 'line' && valueConfig.chartType !== 'bar') return false;
-  const plan = planLineBarMapping(valueConfig);
-  return plan.kind !== 'incomplete' && plan.kind !== 'conflict';
-};
+const unitText = (config?: { unit?: string; unitId?: string }) => (
+  config?.unit?.trim() || config?.unitId?.trim() || ''
+);
 
 const unitsDiffer = (
   left: { unit?: string; unitId?: string },
@@ -96,6 +80,39 @@ const unitsDiffer = (
   if (leftId && rightId) return leftId !== rightId;
   if (leftId || rightId) return true;
   return (left.unit?.trim() || '') !== (right.unit?.trim() || '');
+};
+
+export const listMergeCandidates = (
+  layout: readonly DashboardLayoutItem[],
+  initiatorId: string,
+): MergeCandidate[] => {
+  const initiator = layout.find((item) => item.i === initiatorId && isDashboardWidgetItem(item));
+  const initiatorConfig = initiator && isDashboardWidgetItem(initiator) ? initiator.valueConfig : undefined;
+  return layout.flatMap((item) => {
+    if (!isDashboardWidgetItem(item) || item.i === initiatorId) return [];
+    const chartType = item.valueConfig?.chartType;
+    if (chartType !== 'line' && chartType !== 'bar') return [];
+    if (!isMergeableLineBarConfig(item.valueConfig)) return [];
+    const unit = unitText(item.valueConfig);
+    const showUnit = Boolean(
+      initiatorConfig
+      && unitsDiffer(initiatorConfig, item.valueConfig ?? {})
+      && unit,
+    );
+    return [{
+      id: item.i,
+      title: item.name?.trim() || item.i,
+      chartType,
+      ...(showUnit ? { unit } : {}),
+    }];
+  });
+};
+
+export const isMergeableLineBarConfig = (valueConfig: unknown): boolean => {
+  if (!isRecord(valueConfig)) return false;
+  if (valueConfig.chartType !== 'line' && valueConfig.chartType !== 'bar') return false;
+  const plan = planLineBarMapping(valueConfig);
+  return plan.kind !== 'incomplete' && plan.kind !== 'conflict';
 };
 
 const sameGroup = (

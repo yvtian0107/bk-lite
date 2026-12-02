@@ -150,26 +150,31 @@ describe('listMergeCandidates', () => {
     expect(listMergeCandidates(layout, 'a')).toEqual([
       { id: 'b', title: '闭环', chartType: 'bar' },
     ]);
+    const onMerge = vi.fn();
     const items = buildAnalysisWidgetMenuItems({
       keys: ['merge'],
       t: (id) => id,
       onEdit: () => undefined,
       onDelete: () => undefined,
       onExportCsv: () => undefined,
-      mergeCandidates: listMergeCandidates(layout, 'a'),
-      onMergeCandidate: () => undefined,
+      onMerge,
     });
-    expect(items[0]?.children?.map((child) => child.label)).toEqual([
-      '闭环（dashboard.mergeChartBar）',
+    expect(items[0]?.children).toBeUndefined();
+    expect(items[0]?.label).toBe('dashboard.mergeWithChart');
+    items[0]?.onClick?.();
+    expect(onMerge).toHaveBeenCalledTimes(1);
+  });
+
+  it('includes the partner unit only when it differs from the initiator', () => {
+    const layout = [
+      line('a', { name: '新建', valueConfig: { unit: '单' } }),
+      line('b', { name: '闭环', valueConfig: { chartType: 'bar', unit: '次' } }),
+      line('c', { name: '同样', valueConfig: { unit: '单' } }),
+    ];
+    expect(listMergeCandidates(layout, 'a')).toEqual([
+      { id: 'b', title: '闭环', chartType: 'bar', unit: '次' },
+      { id: 'c', title: '同样', chartType: 'line' },
     ]);
-    expect(buildAnalysisWidgetMenuItems({
-      keys: ['merge'],
-      t: (id) => id,
-      onEdit: () => undefined,
-      onDelete: () => undefined,
-      onExportCsv: () => undefined,
-      mergeCandidates: [],
-    })[0]?.children?.[0]?.label).toBe('dashboard.mergeNoEligible');
   });
 });
 
