@@ -78,6 +78,13 @@ export const MergeChartPicker: React.FC<{
     : candidates;
   const canMerge = !checking && (assessment?.kind === 'ready' || assessment?.kind === 'confirm');
 
+  const clearSelection = () => {
+    requestRef.current += 1;
+    setSelectedId(null);
+    setChecking(false);
+    setAssessment(null);
+  };
+
   const selectCandidate = (id: string) => {
     const request = requestRef.current + 1;
     requestRef.current = request;
@@ -92,6 +99,14 @@ export const MergeChartPicker: React.FC<{
       setAssessment({ kind: 'refuse', message: t('dashboard.mergeQueryFailed') });
       setChecking(false);
     });
+  };
+
+  const toggleCandidate = (id: string) => {
+    if (selectedId === id) {
+      clearSelection();
+      return;
+    }
+    selectCandidate(id);
   };
 
   const commit = () => {
@@ -145,11 +160,11 @@ export const MergeChartPicker: React.FC<{
                   <div
                     key={candidate.id}
                     tabIndex={0}
-                    onClick={() => selectCandidate(candidate.id)}
+                    onClick={() => toggleCandidate(candidate.id)}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter' || event.key === ' ') {
                         event.preventDefault();
-                        selectCandidate(candidate.id);
+                        toggleCandidate(candidate.id);
                       }
                     }}
                     className={
@@ -162,8 +177,11 @@ export const MergeChartPicker: React.FC<{
                       checked={selected}
                       aria-label={candidate.title}
                       tabIndex={-1}
-                      onClick={(event) => event.stopPropagation()}
-                      onChange={() => selectCandidate(candidate.id)}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        toggleCandidate(candidate.id);
+                      }}
                     />
                     <EllipsisWithTooltip
                       text={candidate.title}

@@ -1877,7 +1877,7 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
 
         {variant === 'drawer' ? (
           <Tabs
-            className="-mt-3 [&_.ant-tabs-content-holder]:hidden [&_.ant-tabs-nav]:mb-4 [&_.ant-tabs-nav::before]:border-(--color-border-1) [&_.ant-tabs-tab-btn]:text-sm [&_.ant-tabs-tab-active_.ant-tabs-tab-btn]:text-(--color-primary) [&_.ant-tabs-ink-bar]:h-0.5 [&_.ant-tabs-ink-bar]:bg-(--color-primary)"
+            className={`${chartType === 'composedLineBar' ? '' : '-mt-3 '}[&_.ant-tabs-content-holder]:hidden [&_.ant-tabs-nav]:mb-4 [&_.ant-tabs-nav::before]:border-(--color-border-1) [&_.ant-tabs-tab-btn]:text-sm [&_.ant-tabs-tab-active_.ant-tabs-tab-btn]:text-(--color-primary) [&_.ant-tabs-ink-bar]:h-0.5 [&_.ant-tabs-ink-bar]:bg-(--color-primary)`}
             activeKey={activeSection}
             onChange={(key) => setDrawerSection(key as 'data' | 'interaction' | 'singleStyle')}
             items={[

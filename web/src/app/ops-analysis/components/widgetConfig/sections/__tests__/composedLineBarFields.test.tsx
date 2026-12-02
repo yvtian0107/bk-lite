@@ -113,6 +113,7 @@ describe('ComposedLineBarFields', () => {
     const user = (await import('@testing-library/user-event')).default.setup();
     render(<Harness />);
     expect(screen.queryByText('dashboard.seriesToShow')).toBeNull();
+    expect(screen.getByTestId('composed-source-switch').className).toContain('mb-3');
     expect(await screen.findByText('验收·工单新建与处理')).toBeTruthy();
     expect(screen.getByText('柱状')).toBeTruthy();
     expect(screen.getByDisplayValue('工单')).toBeTruthy();

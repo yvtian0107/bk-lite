@@ -162,6 +162,41 @@ describe('MergeChartPicker', () => {
     expect(screen.queryByRole('radio', { name: '图0' })).toBeNull();
   });
 
+  it('deselects the selected chart when that row is clicked again', async () => {
+    const user = userEvent.setup();
+    const warning = '两个图表的单位不同，数值会分到左右两个轴。';
+    const { onAssess, onCommit } = renderPicker({
+      candidates: [candidate('b', '闭环', 'bar'), candidate('c', '流量', 'line')],
+      onAssess: vi.fn(async () => ({
+        kind: 'confirm',
+        messages: [warning],
+        committed,
+      })),
+    });
+    await user.click(screen.getByText('闭环'));
+    expect(screen.getByRole('radio', { name: '闭环' })).toHaveProperty('checked', true);
+    expect(await screen.findByText(warning)).toBeTruthy();
+    expect(mergeButton()).toHaveProperty('disabled', false);
+    expect(onAssess).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByText('闭环'));
+    expect(screen.getByRole('radio', { name: '闭环' })).toHaveProperty('checked', false);
+    expect(screen.getByRole('radio', { name: '流量' })).toHaveProperty('checked', false);
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.queryByText(/请先选择/)).toBeNull();
+    expect(mergeButton()).toHaveProperty('disabled', true);
+    expect(onAssess).toHaveBeenCalledTimes(1);
+    expect(onCommit).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('radio', { name: '闭环' }));
+    expect(screen.getByRole('radio', { name: '闭环' })).toHaveProperty('checked', true);
+    await user.click(screen.getByRole('radio', { name: '闭环' }));
+    expect(screen.getByRole('radio', { name: '闭环' })).toHaveProperty('checked', false);
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.queryByText(/请先选择/)).toBeNull();
+    expect(mergeButton()).toHaveProperty('disabled', true);
+  });
+
   it('shows a unit warning in the same dialog and still allows merge', async () => {
     const user = userEvent.setup();
     const warning = '两个图表的单位不同，数值会分到左右两个轴。';

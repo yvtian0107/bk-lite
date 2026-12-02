@@ -42,7 +42,7 @@ export const ComposedSourceSwitch: React.FC<{
   }> | undefined;
   const sources = watched ?? form.getFieldValue('sources') as typeof watched;
   return (
-    <>
+    <div className="mb-3" data-testid="composed-source-switch">
       {([0, 1] as const).map((index) => (
         <React.Fragment key={index}>
           <Form.Item name={['sources', index, 'mergeTitle']} hidden><Input /></Form.Item>
@@ -50,31 +50,31 @@ export const ComposedSourceSwitch: React.FC<{
           <Form.Item name={['sources', index, 'chartType']} hidden><Input /></Form.Item>
         </React.Fragment>
       ))}
-    <Segmented
-      block
-      value={slot}
-      onChange={(value) => onChange(value === 1 ? 1 : 0)}
-      options={([0, 1] as const).map((index) => {
-        const source = sources?.[index];
-        const title = source?.mergeTitle?.trim() || t('dashboard.configPreviewUntitled');
-        const bar = source?.chartType === 'bar';
-        return {
-          value: index,
-          label: (
-            <span className="inline-flex max-w-full items-center gap-1">
-              <EllipsisWithTooltip
-                text={title}
-                className="max-w-[9rem] truncate text-left"
-              />
-              <Tag className="m-0 shrink-0">
-                {t(bar ? 'dashboard.composedGeometryBar' : 'dashboard.composedGeometryLine')}
-              </Tag>
-            </span>
-          ),
-        };
-      })}
-    />
-    </>
+      <Segmented
+        block
+        value={slot}
+        onChange={(value) => onChange(value === 1 ? 1 : 0)}
+        options={([0, 1] as const).map((index) => {
+          const source = sources?.[index];
+          const title = source?.mergeTitle?.trim() || t('dashboard.configPreviewUntitled');
+          const bar = source?.chartType === 'bar';
+          return {
+            value: index,
+            label: (
+              <span className="inline-flex max-w-full items-center gap-1">
+                <EllipsisWithTooltip
+                  text={title}
+                  className="max-w-[9rem] truncate text-left"
+                />
+                <Tag className="m-0 shrink-0">
+                  {t(bar ? 'dashboard.composedGeometryBar' : 'dashboard.composedGeometryLine')}
+                </Tag>
+              </span>
+            ),
+          };
+        })}
+      />
+    </div>
   );
 };
 
