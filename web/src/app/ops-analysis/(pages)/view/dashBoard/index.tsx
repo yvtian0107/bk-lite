@@ -1927,21 +1927,24 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       setConfigDrawerVisible(true);
     };
 
-    const handleConfigConfirm = (values: WidgetConfig) => {
+    const handleConfigConfirm = (values: WidgetConfig): void | false => {
       if (isNewComponentConfig && currentConfigItem) {
         handleAddComponent(values, currentConfigItem);
       } else {
         const editedWidgetId = currentConfigItem?.i;
+        const editedItem = layout.find((item) => item.i === editedWidgetId && isDashboardWidgetItem(item));
+        const nextChartType = values.chartType
+          || (editedItem && isDashboardWidgetItem(editedItem) ? editedItem.valueConfig?.chartType : '')
+          || '';
+        const composedSaved = nextChartType === COMPOSED_LINE_BAR_CHART_TYPE
+          ? toComposedValueConfig(values)
+          : null;
+        if (composedSaved && !composedSaved.ok) {
+          message.error(t('dashboard.composedConfigInvalid'));
+          return false;
+        }
         const nextLayout = layout.map((item) => {
           if (item.i === editedWidgetId && isDashboardWidgetItem(item)) {
-            const nextChartType =
-              values.chartType || item.valueConfig?.chartType || '';
-            const composedSaved = nextChartType === COMPOSED_LINE_BAR_CHART_TYPE
-              ? toComposedValueConfig(values)
-              : null;
-            if (composedSaved && !composedSaved.ok) {
-              return item;
-            }
             return {
               ...item,
               name: values.name,

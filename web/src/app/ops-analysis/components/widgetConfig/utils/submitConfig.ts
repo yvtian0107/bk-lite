@@ -40,6 +40,7 @@ import {
   type Application3DWallConfig,
 } from '@/app/ops-analysis/utils/application3DWallConfig';
 import { applyChartDisplay } from '@/app/ops-analysis/utils/chartDisplay';
+import { toComposedValueConfig } from '@/app/ops-analysis/composedLineBar/config';
 import { persistLineBarFormFields } from '@/app/ops-analysis/utils/lineBarFieldMapping';
 import {
   persistSingleValueStyle,
@@ -157,7 +158,8 @@ export type WidgetSubmitError =
   | 'relatedTopologyModelIdRequired'
   | 'applicationTopologyInstUuidRequired'
   | 'applicationTopologyModelIdRequired'
-  | 'applicationTopologyModelUnsupported';
+  | 'applicationTopologyModelUnsupported'
+  | 'composedLineBarInvalid';
 
 export interface BuildWidgetSubmitConfigInput {
   values: WidgetConfigFormValues;
@@ -857,12 +859,28 @@ export const buildWidgetSubmitConfig = ({
   }
 
   if (chartType === 'composedLineBar') {
-    if (Array.isArray(values.sources)) {
-      result.sources = values.sources;
+    const saved = toComposedValueConfig({
+      interaction: values.interaction,
+      seriesVisibility: values.seriesVisibility,
+      sources: values.sources,
+    });
+    if (!saved.ok) {
+      return { error: 'composedLineBarInvalid' };
     }
-    if (values.seriesVisibility) {
-      result.seriesVisibility = values.seriesVisibility;
+    result.chartType = saved.valueConfig.chartType;
+    result.sources = saved.valueConfig.sources;
+    if (saved.valueConfig.seriesVisibility) {
+      result.seriesVisibility = saved.valueConfig.seriesVisibility;
+    } else {
+      delete result.seriesVisibility;
     }
+    if (saved.valueConfig.interaction) {
+      result.interaction = saved.valueConfig.interaction;
+    } else {
+      delete result.interaction;
+    }
+    delete result.dataSource;
+    delete result.dataSourceParams;
   }
 
   if (chartType === 'line' || chartType === 'bar') {

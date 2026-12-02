@@ -41,6 +41,7 @@ import {
 import type { ResponseFieldDefinition } from '@/app/ops-analysis/types/dataSource';
 
 import { alignComposedCategories } from './alignment';
+import { composedDrawSeriesKey } from './seriesKeys';
 import { resolveComposedLinePointMark } from './lineSymbol';
 import { assignComposedSeriesColors } from './seriesColor';
 import type {
@@ -193,7 +194,7 @@ const seriesFromTransform = (
   if (data.series?.length) {
     return data.series.map((item, index) => ({
       slot,
-      seriesKey: plan.kind === 'wide' ? (plan.valueFields[index] ?? item.name) : item.name,
+      seriesKey: composedDrawSeriesKey(plan, index, item.name),
       name: item.name,
       role: source.chartType,
       data: item.data.map(finiteOrNull),
@@ -202,7 +203,7 @@ const seriesFromTransform = (
   }
   return [{
     slot,
-    seriesKey: 'value',
+    seriesKey: composedDrawSeriesKey(plan, 0, 'value'),
     name: singleSeriesName,
     role: source.chartType,
     data: (data.values ?? []).map(finiteOrNull),

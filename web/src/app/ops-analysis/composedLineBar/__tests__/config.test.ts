@@ -301,14 +301,48 @@ describe('composed line/bar config', () => {
       filterFields: [],
     });
     expect(submitted.error).toBeUndefined();
-    expect(submitted.config?.sources).toEqual([lineSource, barSource]);
-    expect(submitted.config?.seriesVisibility).toEqual({
-      hidden: [{ slot: 1, seriesKey: 'out' }],
-    });
     const saved = toComposedValueConfig(submitted.config || {});
     expect(saved.ok).toBe(true);
     if (!saved.ok) return;
-    expect(saved.valueConfig.sources[0].dataSource).toBe(11);
-    expect(saved.valueConfig.sources[1].chartType).toBe('bar');
+    expect(saved.valueConfig.sources[0]).toMatchObject({
+      dataSource: 11,
+      x: 0,
+      y: 1,
+      w: 8,
+      h: 6,
+    });
+    expect(saved.valueConfig.sources[1]).toMatchObject({
+      chartType: 'bar',
+      x: 8,
+      y: 2,
+      w: 10,
+      h: 5,
+    });
+    expect(saved.valueConfig.seriesVisibility).toEqual({
+      hidden: [{ slot: 1, seriesKey: 'out' }],
+    });
+  });
+
+  it('rejects a composed confirm that lost source geometry instead of saving a partial draft', () => {
+    const withoutCell = Object.fromEntries(
+      Object.entries(lineSource).filter(([key]) => key !== 'x' && key !== 'y' && key !== 'w' && key !== 'h'),
+    );
+    const submitted = buildWidgetSubmitConfig({
+      values: {
+        name: '合成',
+        chartType: COMPOSED_LINE_BAR_CHART_TYPE,
+        sources: [withoutCell, barSource],
+      },
+      chartType: COMPOSED_LINE_BAR_CHART_TYPE,
+      showChartThemeMode: false,
+      showTableFilterFields: false,
+      selectedFields: [],
+      thresholdColors: [],
+      filterBindings: {},
+      displayColumns: [],
+      filterFields: [],
+    });
+    expect(submitted.error).toBe('composedLineBarInvalid');
+    expect(submitted.config).toBeUndefined();
   });
 });

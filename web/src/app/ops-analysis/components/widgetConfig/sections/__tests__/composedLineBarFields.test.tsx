@@ -74,5 +74,42 @@ describe('ComposedLineBarFields', () => {
     expect(screen.getAllByText('dashboard.dataSource')).toHaveLength(2);
     expect(screen.getAllByDisplayValue('工单').length).toBe(2);
     expect(await screen.findByText('dashboard.stackBars')).toBeTruthy();
+    expect(screen.getAllByText('cpu').length).toBeGreaterThan(0);
+  });
+
+  it('lists long-table series from preview rows', async () => {
+    render(
+      <IntlProvider locale="zh" messages={{}}>
+        <Form initialValues={{
+          sources: [
+            {
+              chartType: 'line',
+              dataSource: 11,
+              dimensionField: 'day',
+              valueFields: ['n'],
+              seriesField: 'kind',
+            },
+            sources[1],
+          ],
+        }}
+        >
+          <ComposedLineBarFields
+            t={(key) => key}
+            dataSources={[dataSource]}
+            filterDefinitions={[]}
+            previewData={{
+              payloads: [
+                { rows: [{ day: 'd1', n: 1, kind: '甲' }, { day: 'd2', n: 2, kind: '乙' }] },
+                { rows: [] },
+              ],
+            }}
+            ensureDataSource={vi.fn(async () => dataSource)}
+            onPickDataSource={() => undefined}
+          />
+        </Form>
+      </IntlProvider>,
+    );
+    expect(await screen.findByText('甲')).toBeTruthy();
+    expect(screen.getByText('乙')).toBeTruthy();
   });
 });

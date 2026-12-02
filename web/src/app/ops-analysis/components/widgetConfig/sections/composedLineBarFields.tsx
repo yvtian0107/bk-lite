@@ -17,6 +17,10 @@ import { computePreviewDefinitions } from '@/app/ops-analysis/components/widgetC
 import { ChartRoleLabel } from './chartRoleLabel';
 import { ChartDisplayFields } from './chartDisplayFields';
 import {
+  composedSlotRows,
+  listComposedSeriesKeys,
+} from '@/app/ops-analysis/composedLineBar/seriesKeys';
+import {
   ChartRoleFieldsSection,
   buildChartRoleFields,
 } from './chartRoleFieldsSection';
@@ -30,22 +34,12 @@ const sourceId = (value: unknown): number | undefined => {
   return undefined;
 };
 
-const sourceKeys = (source: {
-  valueFields?: string[];
-  valueField?: string;
-  seriesField?: string;
-} | undefined): string[] => {
-  const listed = (source?.valueFields || []).map((field) => field.trim()).filter(Boolean);
-  if (listed.length >= 2) return listed;
-  if (source?.seriesField?.trim()) return [];
-  return ['value'];
-};
-
 export const ComposedLineBarFields: React.FC<{
   t: (key: string) => string;
   dataSources: DatasourceItem[];
   filterDefinitions: UnifiedFilterDefinition[];
   globalFilterValues?: Record<string, FilterValue>;
+  previewData?: unknown;
   ensureDataSource: (id: number) => Promise<DatasourceItem | undefined>;
   onPickDataSource: (slot: 0 | 1) => void;
 }> = ({
@@ -53,6 +47,7 @@ export const ComposedLineBarFields: React.FC<{
   dataSources,
   filterDefinitions,
   globalFilterValues,
+  previewData,
   ensureDataSource,
   onPickDataSource,
 }) => {
@@ -60,6 +55,7 @@ export const ComposedLineBarFields: React.FC<{
   const sources = Form.useWatch('sources', form) as Array<{
     chartType?: string;
     dataSource?: string | number;
+    dimensionField?: string;
     valueFields?: string[];
     valueField?: string;
     seriesField?: string;
@@ -103,10 +99,10 @@ export const ComposedLineBarFields: React.FC<{
   }, [sourceKey]);
 
   const options = ([0, 1] as const).flatMap((slot) => (
-    sourceKeys(sources?.[slot]).map((seriesKey) => ({
+    listComposedSeriesKeys(sources?.[slot], composedSlotRows(previewData, slot)).map((seriesKey) => ({
       slot,
       seriesKey,
-      label: seriesKey === 'value' ? t('topology.treeValueTitle') : seriesKey,
+      label: seriesKey,
     }))
   ));
   const checked = options

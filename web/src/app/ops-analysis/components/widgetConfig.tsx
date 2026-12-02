@@ -124,6 +124,8 @@ import {
 import {
   NETWORK_STATUS_TOPOLOGY,
   applyOpenedValueConfigToFormValues,
+  completeComposedDraft,
+  rewriteComposedSourceParams,
   buildDataFetchSignature,
   buildDatasourceSwitchResetValues,
   buildOpenedSceneWidgetTopology,
@@ -1376,28 +1378,25 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
       const persistReconcile = options?.persistReconcile !== false;
       const next: WidgetConfigFormValues = { ...values };
 
-      if (next.chartType === 'composedLineBar' && Array.isArray(next.sources)) {
-        const storedSources = form.getFieldValue('sources');
-        next.sources = next.sources.map((source, index) => {
-          const stored = Array.isArray(storedSources) ? storedSources[index] : undefined;
+      if (chartType === 'composedLineBar' || next.chartType === 'composedLineBar') {
+        const drafted = completeComposedDraft(next, 'composedLineBar', {
+          sources: form.getFieldValue('sources'),
+          seriesVisibility: form.getFieldValue('seriesVisibility'),
+        });
+        next.chartType = drafted.chartType;
+        next.sources = drafted.sources;
+        next.seriesVisibility = drafted.seriesVisibility;
+        next.sources = (next.sources || []).map((source) => {
           if (!source || typeof source !== 'object') return source;
-          const record = {
-            ...(stored && typeof stored === 'object' ? stored as Record<string, unknown> : {}),
-            ...(source as Record<string, unknown>),
-          };
-          const formParams = record.params && typeof record.params === 'object'
-            ? record.params as Record<string, unknown>
-            : {};
-          const datasource = findDataSource(record.dataSource as string | number | undefined);
-          const processed = datasource?.params?.length
-            ? processFormParamsForSubmit(
-              formParams as Parameters<typeof processFormParamsForSubmit>[0],
-              datasource.params,
-            )
-            : record.dataSourceParams;
-          const rest = { ...record };
-          delete rest.params;
-          return processed ? { ...rest, dataSourceParams: processed } : rest;
+          return rewriteComposedSourceParams(source as Record<string, unknown>, (dataSource, formParams) => {
+            const datasource = findDataSource(dataSource as string | number | undefined);
+            return datasource?.params?.length
+              ? processFormParamsForSubmit(
+                formParams as Parameters<typeof processFormParamsForSubmit>[0],
+                datasource.params,
+              )
+              : undefined;
+          });
         });
       }
 
@@ -1561,13 +1560,26 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
     : formDrawerWidth;
 
   const handlePreview = useCallback(() => {
-    if (!isSceneWidget && !effectiveDataSource) {
+    const storedSources = form.getFieldValue('sources');
+    const composedSourcesReady = chartType === 'composedLineBar'
+      && Array.isArray(storedSources)
+      && storedSources.length >= 2
+      && storedSources.slice(0, 2).every((source) => {
+        if (!source || typeof source !== 'object') return false;
+        const id = (source as { dataSource?: unknown }).dataSource;
+        return id != null && id !== '';
+      });
+    if (!isSceneWidget && !effectiveDataSource && !composedSourcesReady) {
       message.warning(t('dashboard.configPreviewNeedDataSource'));
       return;
     }
     const draft = buildCurrentDraftConfig(true);
     if (!draft) {
-      message.warning(t('dashboard.configPreviewNeedDataSource'));
+      message.warning(t(
+        chartType === 'composedLineBar'
+          ? 'dashboard.composedConfigInvalid'
+          : 'dashboard.configPreviewNeedDataSource',
+      ));
       return;
     }
     setPreviewLoading(true);
@@ -1580,8 +1592,10 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
     setPreviewOpen(true);
   }, [
     buildCurrentDraftConfig,
+    chartType,
     effectiveDataSource,
     effectiveNamespaceId,
+    form,
     isSceneWidget,
     previewFilterDefinitions,
     t,
@@ -1668,6 +1682,11 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
         }
         if (submitResult.error === 'lineBarSeriesFieldConflict') {
           message.error(t('dashboard.lineBarSeriesFieldConflict'));
+          return;
+        }
+        if (submitResult.error === 'composedLineBarInvalid') {
+          message.error(t('dashboard.composedConfigInvalid'));
+          revealConfigSection('data');
           return;
         }
         if (submitResult.error === 'relatedTopologyModelIdRequired') {
@@ -2067,6 +2086,7 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
                 dataSources={dataSources}
                 filterDefinitions={filterDefinitions}
                 globalFilterValues={unifiedFilterValues}
+                previewData={previewRawData}
                 ensureDataSource={ensureDataSource}
                 onPickDataSource={(slot) => {
                   setComposedPickSlot(slot);
