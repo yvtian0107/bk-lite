@@ -97,7 +97,11 @@ describe('composeLineBarOption', () => {
     if (draw.kind !== 'chart' || !draw.option) return;
     expect(draw.option.xAxis.data).toEqual(['a', 'b', 'c']);
     expect(draw.option.legend.show).toBe(false);
+    expect(draw.option.grid).toMatchObject({ containLabel: true, right: 40 });
     expect(Array.isArray(draw.option.yAxis)).toBe(true);
+    const axes = draw.option.yAxis as Array<{ minInterval?: number; splitLine?: { show?: boolean } }>;
+    expect(axes[0]?.minInterval).toBe(1);
+    expect(axes[1]?.splitLine?.show).toBe(false);
     const drawn = draw.option.series.filter((series) => !isReferenceGuideSeriesId(series.id));
     expect(drawn.map((series) => series.name)).toEqual(['cpu', 'cpu (流量)', 'disk']);
     expect(drawn.map((series) => series.type)).toEqual(['bar', 'line', 'line']);

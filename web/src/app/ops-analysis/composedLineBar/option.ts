@@ -15,6 +15,21 @@ import {
   type ChartValueFormatConfig,
 } from '@/app/ops-analysis/utils/chartValueFormat';
 import {
+  getOpsChartTheme,
+  type OpsChartTheme,
+} from '@/app/ops-analysis/utils/chartTheme';
+import {
+  AXIS_TOOLTIP_FONT_PX,
+  AXIS_TOOLTIP_HEADER_GAP_PX,
+  AXIS_TOOLTIP_MARKER_PX,
+  AXIS_TOOLTIP_PADDING_Y_PX,
+  AXIS_TOOLTIP_ROW_GAP_PX,
+  ECHARTS_AXIS_TOOLTIP_BODY_ATTR,
+  ECHARTS_AXIS_TOOLTIP_HEADER_ATTR,
+  ECHARTS_AXIS_TOOLTIP_SERIES_ATTR,
+  axisTooltipSeriesColorStyle,
+} from '@/components/echarts-tooltip-card';
+import {
   planLineBarMapping,
   toLineBarFieldMapping,
 } from '@/app/ops-analysis/utils/lineBarFieldMapping';
@@ -60,6 +75,7 @@ export interface ComposeLineBarOptionInput {
   schemas?: [ResponseFieldDefinition[] | undefined, ResponseFieldDefinition[] | undefined];
   style?: LineBarSeriesStyle;
   legendSelected?: Record<string, boolean>;
+  chrome?: ComposedChartChrome;
 }
 
 export interface ComposedLegendItem {
@@ -72,14 +88,27 @@ export interface ComposedSourceError {
   name: string;
 }
 
+export interface ComposedChartChrome {
+  scale: (designPx: number) => number;
+  scaleFloat: (designPx: number) => number;
+  theme: OpsChartTheme;
+}
+
 export interface ComposedChartOption {
   color: string[];
+  animation: false;
   legend: { show: false; selected?: Record<string, boolean> };
-  tooltip: {
-    trigger: 'axis';
+  tooltip: Record<string, unknown> & {
     formatter: (params: unknown) => string;
   };
-  xAxis: { type: 'category'; data: string[] };
+  grid: {
+    top: number;
+    left: number;
+    right: number;
+    bottom: number;
+    containLabel: true;
+  };
+  xAxis: Record<string, unknown> & { type: 'category'; data: string[] };
   yAxis: Record<string, unknown> | Array<Record<string, unknown>>;
   series: BuiltLineBarSeries[];
 }
@@ -258,16 +287,63 @@ const paintSeries = (
   return next;
 });
 
-const valueAxis = (source: ComposedLineBarSource, split: boolean): Record<string, unknown> => ({
+const defaultChrome = (): ComposedChartChrome => ({
+  scale: identity,
+  scaleFloat: identity,
+  theme: getOpsChartTheme('light'),
+});
+
+const valueAxis = (
+  source: ComposedLineBarSource,
+  chrome: ComposedChartChrome,
+  splitLine: 'dashed' | 'solid' | 'hidden',
+): Record<string, unknown> => ({
   type: 'value',
   name: getLineBarYAxisName(unitConfig(source)),
-  axisLabel: {
-    color: 'var(--color-text-3)',
-    formatter: (value: number) => formatLineBarAxisTick(value, unitConfig(source)),
+  nameGap: 6,
+  nameTextStyle: {
+    color: chrome.theme.axisLabelColor,
+    fontSize: chrome.scale(11),
   },
-  splitLine: split ? { show: false } : {
+  minInterval: 1,
+  axisTick: { show: false },
+  axisLine: { show: false },
+  axisLabel: {
+    formatter: (value: number) => formatLineBarAxisTick(value, unitConfig(source)),
+    textStyle: {
+      color: chrome.theme.axisLabelColor,
+      fontSize: chrome.scale(11),
+    },
+  },
+  splitLine: splitLine === 'hidden' ? { show: false } : {
     show: true,
-    lineStyle: { color: 'var(--color-border-1)', type: 'dashed' },
+    lineStyle: { color: chrome.theme.splitLineColor, type: splitLine },
+  },
+});
+
+const categoryAxis = (
+  categories: string[],
+  chrome: ComposedChartChrome,
+): ComposedChartOption['xAxis'] => ({
+  type: 'category',
+  data: categories,
+  nameRotate: -90,
+  axisLabel: {
+    margin: chrome.scale(15),
+    textStyle: {
+      color: chrome.theme.axisLabelColor,
+      fontSize: chrome.scale(11),
+    },
+    rotate: 0,
+    interval: 'auto',
+  },
+  axisLine: {
+    lineStyle: { color: chrome.theme.axisLineColor },
+  },
+  axisTick: { show: false },
+  splitLine: {
+    show: false,
+    lineStyle: { color: chrome.theme.splitLineColor },
   },
 });
 
@@ -283,6 +359,8 @@ const tooltipValue = (value: unknown): number | string | null => {
 export const formatComposedTooltip = (
   params: unknown,
   units: readonly ChartValueFormatConfig[],
+  roles: readonly Array<'line' | 'bar' | undefined>,
+  chrome: ComposedChartChrome,
 ): string => {
   const list = Array.isArray(params) ? params : params == null ? [] : [params];
   const rows: string[] = [];
@@ -295,15 +373,26 @@ export const formatComposedTooltip = (
       seriesIndex?: number;
       value?: unknown;
       axisValueLabel?: string;
+      color?: string;
     };
     if (!header && row.axisValueLabel) header = String(row.axisValueLabel);
     if (isReferenceGuideSeriesId(row.seriesId)) return;
     const value = tooltipValue(row.value);
     if (value == null) return;
     const unit = units[row.seriesIndex ?? -1];
-    rows.push(`${row.seriesName ?? ''}: ${formatVisibleChartValue(value, unit)}`);
+    const role = roles[row.seriesIndex ?? -1];
+    const markerSize = chrome.scale(AXIS_TOOLTIP_MARKER_PX);
+    const markerGap = chrome.scale(6);
+    const radius = role === 'bar' ? chrome.scale(2) : '50%';
+    rows.push(
+      `<div ${ECHARTS_AXIS_TOOLTIP_SERIES_ATTR}="${Number.isInteger(row.seriesIndex) ? row.seriesIndex : ''}" style="${axisTooltipSeriesColorStyle(row.color)}display: flex; align-items: center; margin-bottom: ${chrome.scale(AXIS_TOOLTIP_ROW_GAP_PX)}px;"><span style="display: inline-block; width: ${markerSize}px; height: ${markerSize}px; background-color: ${row.color ?? ''}; border-radius: ${radius}; margin-right: ${markerGap}px;"></span><span>${row.seriesName ?? ''}: ${formatVisibleChartValue(value, unit)}</span></div>`,
+    );
   });
-  return [header, ...rows].filter((line) => line !== '').join('\n');
+  if (!header && rows.length === 0) return '';
+  const padY = chrome.scale(AXIS_TOOLTIP_PADDING_Y_PX);
+  const padX = chrome.scale(8);
+  const gap = chrome.scale(AXIS_TOOLTIP_HEADER_GAP_PX);
+  return `<div ${ECHARTS_AXIS_TOOLTIP_HEADER_ATTR} style="padding: ${padY}px ${padX}px 0; font-weight: bold;">${header}</div><div ${ECHARTS_AXIS_TOOLTIP_BODY_ATTR} style="padding: ${gap}px ${padX}px ${padY}px;">${rows.join('')}</div>`;
 };
 
 const loadSource = (
@@ -337,6 +426,7 @@ const drawChart = (
   style: LineBarSeriesStyle,
   legendSelected: Record<string, boolean> | undefined,
   splitAxis: boolean,
+  chrome: ComposedChartChrome,
 ): ComposedChartOption => {
   const painted = paintSeries(
     series,
@@ -364,17 +454,58 @@ const drawChart = (
       thresholdColors: thresholds,
     }];
   });
+  const hasLine = series.some((item) => item.role === 'line');
+  const primarySplit = hasLine ? 'dashed' : 'solid';
   const yAxes = splitAxis
-    ? [valueAxis(sources[0], false), valueAxis(sources[1], true)]
-    : [valueAxis(sources[series[0]?.slot ?? 0], false)];
+    ? [
+      valueAxis(sources[0], chrome, primarySplit),
+      valueAxis(sources[1], chrome, 'hidden'),
+    ]
+    : [valueAxis(sources[series[0]?.slot ?? 0], chrome, primarySplit)];
+  const axisName = yAxes.some((axis) => Boolean(axis.name));
   const option: ComposedChartOption = {
     color: series.map((item) => item.color),
+    animation: false,
     legend: { show: false, ...(legendSelected ? { selected: legendSelected } : {}) },
     tooltip: {
       trigger: 'axis',
-      formatter: (params) => formatComposedTooltip(params, series.map((item) => item.unit)),
+      axisPointer: hasLine
+        ? {
+          type: 'line',
+          lineStyle: {
+            color: chrome.theme.axisPointerColor,
+            type: 'dashed',
+            width: chrome.scaleFloat(1),
+          },
+        }
+        : { type: 'shadow' },
+      enterable: true,
+      confine: true,
+      hideDelay: 300,
+      transitionDuration: 0,
+      backgroundColor: chrome.theme.tooltipBackgroundColor,
+      borderWidth: 1,
+      borderColor: chrome.theme.tooltipBorderColor,
+      extraCssText: `box-shadow: ${chrome.theme.tooltipShadow};`,
+      textStyle: {
+        fontSize: chrome.scale(AXIS_TOOLTIP_FONT_PX),
+        color: chrome.theme.tooltipTextColor,
+      },
+      formatter: (params) => formatComposedTooltip(
+        params,
+        series.map((item) => item.unit),
+        series.map((item) => item.role),
+        chrome,
+      ),
     },
-    xAxis: { type: 'category', data: categories },
+    grid: {
+      top: chrome.scale(hasLine ? (axisName ? 28 : 18) : (axisName ? 24 : 8)),
+      left: chrome.scale(16),
+      right: chrome.scale(splitAxis ? 40 : 16),
+      bottom: chrome.scale(8),
+      containLabel: true,
+    },
+    xAxis: categoryAxis(categories, chrome),
     yAxis: yAxes.length === 1 ? yAxes[0] : yAxes,
     series: painted,
   };
@@ -396,6 +527,7 @@ const drawChart = (
 
 export const composeLineBarOption = (input: ComposeLineBarOptionInput): ComposedDraw => {
   const style = input.style ?? defaultStyle();
+  const chrome = input.chrome ?? defaultChrome();
   const otherName = input.otherName ?? '';
   const hidden = new Set((input.hidden ?? input.config.seriesVisibility?.hidden ?? [])
     .map((item) => hiddenId(item.slot, item.seriesKey)));
@@ -458,6 +590,7 @@ export const composeLineBarOption = (input: ComposeLineBarOptionInput): Composed
       style,
       input.legendSelected,
       false,
+      chrome,
     );
     return {
       kind: 'chart',
@@ -525,6 +658,7 @@ export const composeLineBarOption = (input: ComposeLineBarOptionInput): Composed
     style,
     input.legendSelected,
     splitAxis,
+    chrome,
   );
   return {
     kind: 'chart',
