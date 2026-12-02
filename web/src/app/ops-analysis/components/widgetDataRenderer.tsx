@@ -623,10 +623,26 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
     lookupStatus: canvasDataSourceLookupStatus,
   });
   const isTableLikeChart = chartType === "table" || chartType === "eventTable";
+  const composedFetchReady = composedChart && composedSourcesReady;
+  const sourceRecord = (source: { dataSource?: string | number }) => {
+    const id = typeof source.dataSource === "string"
+      ? parseInt(source.dataSource, 10)
+      : source.dataSource;
+    if (typeof id !== "number" || !Number.isFinite(id)) return undefined;
+    return dataSources.find((item) => item.id === id);
+  };
+  const namespaceForSource = (source: { dataSource?: string | number }) => {
+    const record = sourceRecord(source);
+    const usesNamespace = Array.isArray(record?.namespaces) && record.namespaces.length > 0;
+    if (!usesNamespace) return undefined;
+    if (builtinNamespaceId !== undefined) return builtinNamespaceId;
+    return record?.namespaces?.[0];
+  };
   const widgetUsesNamespace = useMemo(
-    () =>
-      Array.isArray(dataSource?.namespaces) && dataSource.namespaces.length > 0,
-    [dataSource?.namespaces],
+    () => composedChart
+      ? querySources.some((source) => namespaceForSource(source) !== undefined)
+      : Array.isArray(dataSource?.namespaces) && dataSource.namespaces.length > 0,
+    [composedChart, dataSource?.namespaces, querySources, dataSources, builtinNamespaceId],
   );
   const effectiveNamespaceId = useMemo(() => {
     if (builtinNamespaceId !== undefined) {
@@ -857,7 +873,13 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
           dataSourceParams: source.dataSourceParams,
           filterBindings: source.filterBindings,
         },
-        extraParams: requestExtraParams,
+        extraParams: buildWidgetExtraParams({
+          namespaceId: namespaceForSource(source),
+          isTableLikeChart: false,
+          tableQueryParams: {},
+          runtimeParams: {},
+          dataSourceParams: source.dataSourceParams,
+        }),
         unifiedFilterValues,
         filterBindings: source.filterBindings,
         filterDefinitions,
@@ -876,7 +898,8 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
     dateRangeResolutionContext,
     filterDefinitions,
     querySources,
-    requestExtraParams,
+    dataSources,
+    builtinNamespaceId,
     t,
     unifiedFilterValues,
     usesDataVariables,
@@ -885,11 +908,13 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
   const requestSignature = composedChart ? composedRequestSignature : singleRequestSignature;
 
   const hasEnabledFilterBindings = useMemo(() => {
-    const bindings = config?.filterBindings;
-    return Boolean(
-      bindings && Object.values(bindings).some((enabled) => enabled),
-    );
-  }, [config?.filterBindings]);
+    const groups = composedChart
+      ? querySources.map((source) => source.filterBindings)
+      : [config?.filterBindings];
+    return groups.some((bindings) => (
+      Boolean(bindings && Object.values(bindings).some((enabled) => enabled))
+    ));
+  }, [composedChart, config?.filterBindings, querySources]);
 
   const requestVersionKey = useMemo(
     () =>
@@ -1037,7 +1062,7 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
     (key: string, cause: CanvasRuntimeRefreshCause) => Promise<void>
       >(undefined!);
   fetchDataRef.current = async (requestKey: string, cause: CanvasRuntimeRefreshCause) => {
-    if (!normalizedDataSourceId) {
+    if (!normalizedDataSourceId && !composedFetchReady) {
       return;
     }
 
@@ -1112,7 +1137,13 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
               dataSourceParams: source.dataSourceParams,
               filterBindings: source.filterBindings,
             },
-            extraParams: requestExtraParams,
+            extraParams: buildWidgetExtraParams({
+              namespaceId: namespaceForSource(source),
+              isTableLikeChart: false,
+              tableQueryParams: {},
+              runtimeParams: {},
+              dataSourceParams: source.dataSourceParams,
+            }),
             unifiedFilterValues,
             filterBindings: source.filterBindings,
             filterDefinitions,
@@ -1143,7 +1174,13 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
             dataSourceId,
             getSourceDataByApiId: scheduledSourceData,
             config: sourceConfig,
-            extraParams: requestExtraParams,
+            extraParams: buildWidgetExtraParams({
+              namespaceId: namespaceForSource(source),
+              isTableLikeChart: false,
+              tableQueryParams: {},
+              runtimeParams: {},
+              dataSourceParams: source.dataSourceParams,
+            }),
             unifiedFilterValues,
             filterBindings: source.filterBindings,
             filterDefinitions,
@@ -1310,7 +1347,7 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
       return;
     }
 
-    if (!normalizedDataSourceId) {
+    if (!normalizedDataSourceId && !composedFetchReady) {
       setRawData(null);
       setLoading(false);
       setTableLoading(false);
@@ -1318,7 +1355,7 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
       return;
     }
 
-    if (!dataSource) {
+    if (!dataSource && !composedFetchReady) {
       setRawData(null);
       setLoading(widgetDataSourceState === "loading");
       setTableLoading(false);
@@ -1394,6 +1431,7 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
   }, [
     isSceneWidget,
     normalizedDataSourceId,
+    composedFetchReady,
     dataSource,
     dataSource?.hasAuth,
     widgetDataSourceState,
@@ -1534,8 +1572,8 @@ const WidgetWrapper: React.FC<WidgetWrapperProps> = ({
   const isWaitingForInitialData = variablePending || (!variableBlocked && shouldWaitForInitialWidgetData({
     isSceneWidget,
     isTableLikeChart,
-    hasDataSourceId: Boolean(normalizedDataSourceId),
-    hasResolvedDataSource: Boolean(dataSource),
+    hasDataSourceId: Boolean(normalizedDataSourceId) || composedFetchReady,
+    hasResolvedDataSource: Boolean(dataSource) || composedFetchReady,
     dataSourceLookupLoading: widgetDataSourceState === "loading",
     hasRawPayload,
     hasDataValidation: Boolean(dataValidation),
