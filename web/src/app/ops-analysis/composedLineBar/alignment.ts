@@ -146,6 +146,15 @@ const projectSource = (
           (index) => series.data[index],
           kept,
         )),
+        ...(series.points
+          ? {
+            points: categories.map((label) => {
+              const index = indexes.get(label);
+              if (index === undefined || (kept && !kept.has(index))) return {};
+              return series.points?.[index] ?? {};
+            }),
+          }
+          : {}),
       };
       return aligned;
     });

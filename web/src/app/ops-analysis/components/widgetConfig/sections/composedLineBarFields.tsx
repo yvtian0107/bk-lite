@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Checkbox, Form, Input } from 'antd';
+import { Form, Input, Segmented, Tag } from 'antd';
 import { SwapOutlined } from '@ant-design/icons';
+import EllipsisWithTooltip from '@/components/ellipsis-with-tooltip';
 import type { NamePath } from 'antd/es/form/interface';
 import DataSourceParamsConfig from '@/app/ops-analysis/components/paramsConfig';
 import { ValueFormatConfigSection } from '@/app/ops-analysis/components/ops-analysis-config-sections';
@@ -14,12 +15,7 @@ import type { DatasourceItem, ResponseFieldDefinition } from '@/app/ops-analysis
 import { buildRoleFieldOptions } from '@/app/ops-analysis/components/widgetConfig/utils/chartFieldOptions';
 import { buildLineBarValueFieldOptions } from '@/app/ops-analysis/utils/lineBarFieldMapping';
 import { computePreviewDefinitions } from '@/app/ops-analysis/components/widgetConfig/utils/widgetConfigFormState';
-import { ChartRoleLabel } from './chartRoleLabel';
 import { ChartDisplayFields } from './chartDisplayFields';
-import {
-  composedSlotRows,
-  listComposedSeriesKeys,
-} from '@/app/ops-analysis/composedLineBar/seriesKeys';
 import {
   ChartRoleFieldsSection,
   buildChartRoleFields,
@@ -34,20 +30,68 @@ const sourceId = (value: unknown): number | undefined => {
   return undefined;
 };
 
+export const ComposedSourceSwitch: React.FC<{
+  t: (key: string) => string;
+  slot: 0 | 1;
+  onChange: (slot: 0 | 1) => void;
+}> = ({ t, slot, onChange }) => {
+  const form = Form.useFormInstance();
+  const watched = Form.useWatch('sources', form) as Array<{
+    chartType?: string;
+    mergeTitle?: string;
+  }> | undefined;
+  const sources = watched ?? form.getFieldValue('sources') as typeof watched;
+  return (
+    <>
+      {([0, 1] as const).map((index) => (
+        <React.Fragment key={index}>
+          <Form.Item name={['sources', index, 'mergeTitle']} hidden><Input /></Form.Item>
+          <Form.Item name={['sources', index, 'mergeDescription']} hidden><Input /></Form.Item>
+          <Form.Item name={['sources', index, 'chartType']} hidden><Input /></Form.Item>
+        </React.Fragment>
+      ))}
+    <Segmented
+      block
+      value={slot}
+      onChange={(value) => onChange(value === 1 ? 1 : 0)}
+      options={([0, 1] as const).map((index) => {
+        const source = sources?.[index];
+        const title = source?.mergeTitle?.trim() || t('dashboard.configPreviewUntitled');
+        const bar = source?.chartType === 'bar';
+        return {
+          value: index,
+          label: (
+            <span className="inline-flex max-w-full items-center gap-1">
+              <EllipsisWithTooltip
+                text={title}
+                className="max-w-[9rem] truncate text-left"
+              />
+              <Tag className="m-0 shrink-0">
+                {t(bar ? 'dashboard.composedGeometryBar' : 'dashboard.composedGeometryLine')}
+              </Tag>
+            </span>
+          ),
+        };
+      })}
+    />
+    </>
+  );
+};
+
 export const ComposedLineBarFields: React.FC<{
   t: (key: string) => string;
+  slot: 0 | 1;
   dataSources: DatasourceItem[];
   filterDefinitions: UnifiedFilterDefinition[];
   globalFilterValues?: Record<string, FilterValue>;
-  previewData?: unknown;
   ensureDataSource: (id: number) => Promise<DatasourceItem | undefined>;
   onPickDataSource: (slot: 0 | 1) => void;
 }> = ({
   t,
+  slot,
   dataSources,
   filterDefinitions,
   globalFilterValues,
-  previewData,
   ensureDataSource,
   onPickDataSource,
 }) => {
@@ -62,10 +106,6 @@ export const ComposedLineBarFields: React.FC<{
     filterBindings?: FilterBindings;
     params?: Record<string, unknown>;
   }> | undefined;
-  const hidden = (Form.useWatch(['seriesVisibility', 'hidden'], form) || []) as Array<{
-    slot: 0 | 1;
-    seriesKey: string;
-  }>;
   const [schemas, setSchemas] = useState<Record<number, ResponseFieldDefinition[]>>({});
 
   const sourceKey = (sources || [])
@@ -98,66 +138,24 @@ export const ComposedLineBarFields: React.FC<{
     };
   }, [sourceKey]);
 
-  const options = ([0, 1] as const).flatMap((slot) => (
-    listComposedSeriesKeys(sources?.[slot], composedSlotRows(previewData, slot)).map((seriesKey) => ({
-      slot,
-      seriesKey,
-      label: seriesKey,
-    }))
-  ));
-  const checked = options
-    .filter((option) => !hidden.some((item) => item.slot === option.slot && item.seriesKey === option.seriesKey))
-    .map((option) => `${option.slot}:${option.seriesKey}`);
+  const source = sources?.[slot];
+  const chartType = source?.chartType === 'bar' ? 'bar' : 'line';
+  const prefix: NamePath = ['sources', slot];
+  const id = sourceId(source?.dataSource);
+  const dataSource = id == null
+    ? undefined
+    : dataSources.find((item) => item.id === id);
+  const schema = id == null ? [] : (schemas[id] || dataSource?.field_schema || []);
+  const fieldOptions = buildRoleFieldOptions(schema);
+  const valueOptions = buildLineBarValueFieldOptions(schema, fieldOptions);
+  const definitions = computePreviewDefinitions(filterDefinitions, dataSource);
+  const bindings = source?.filterBindings || {};
+  const sourceLabel = dataSource
+    ? `${dataSource.name}${dataSource.rest_api ? `（${dataSource.rest_api}）` : ''}`
+    : '';
 
   return (
-    <div className="space-y-6">
-      <Form.Item
-        label={(
-          <ChartRoleLabel
-            text={t('dashboard.seriesToShow')}
-            tip={t('dashboard.seriesToShowTip')}
-          />
-        )}
-      >
-        <Checkbox.Group
-          className="flex flex-col gap-2"
-          value={checked}
-          options={options.map((option) => ({
-            label: option.label,
-            value: `${option.slot}:${option.seriesKey}`,
-          }))}
-          onChange={(value) => {
-            const selected = new Set(value.map(String));
-            form.setFieldValue(
-              ['seriesVisibility', 'hidden'],
-              options
-                .filter((option) => !selected.has(`${option.slot}:${option.seriesKey}`))
-                .map((option) => ({ slot: option.slot, seriesKey: option.seriesKey })),
-            );
-          }}
-        />
-      </Form.Item>
-      {([0, 1] as const).map((slot) => {
-        const source = sources?.[slot];
-        const chartType = source?.chartType === 'bar' ? 'bar' : 'line';
-        const prefix: NamePath = ['sources', slot];
-        const id = sourceId(source?.dataSource);
-        const dataSource = id == null
-          ? undefined
-          : dataSources.find((item) => item.id === id);
-        const schema = id == null ? [] : (schemas[id] || dataSource?.field_schema || []);
-        const fieldOptions = buildRoleFieldOptions(schema);
-        const valueOptions = buildLineBarValueFieldOptions(schema, fieldOptions);
-        const definitions = computePreviewDefinitions(filterDefinitions, dataSource);
-        const bindings = source?.filterBindings || {};
-        const sourceLabel = dataSource
-          ? `${dataSource.name}${dataSource.rest_api ? `（${dataSource.rest_api}）` : ''}`
-          : '';
-        return (
-          <section key={slot} className="space-y-4">
-            <h3 className="text-sm font-medium text-(--color-text-2)">
-              {t(slot === 0 ? 'dashboard.originalChart' : 'dashboard.mergedInChart')}
-            </h3>
+    <div className="space-y-4">
             <Form.Item name={[...prefix, 'chartType']} hidden>
               <Input />
             </Form.Item>
@@ -219,9 +217,6 @@ export const ComposedLineBarFields: React.FC<{
             />
             <ValueFormatConfigSection t={t} namePrefix={prefix} />
             <ChartDisplayFields t={t} chartType={chartType} namePrefix={prefix} />
-          </section>
-        );
-      })}
     </div>
   );
 };

@@ -134,13 +134,9 @@ describe('composed line/bar config', () => {
     expect(saved.valueConfig).not.toHaveProperty('valueField');
     expect(saved.valueConfig).not.toHaveProperty('valueFields');
     expect(saved.valueConfig).not.toHaveProperty('seriesField');
-    expect(saved.valueConfig.interaction).toEqual(draft.interaction);
-    expect(saved.valueConfig.seriesVisibility).toEqual({
-      hidden: [
-        { slot: 0, seriesKey: 'cpu' },
-        { slot: 1, seriesKey: 'kind-a' },
-      ],
-    });
+    expect(saved.valueConfig).not.toHaveProperty('interaction');
+    expect(saved.valueConfig).not.toHaveProperty('seriesVisibility');
+    expect(saved.valueConfig.sources[0].interaction).toEqual(draft.interaction);
 
     const [initiator, partner] = saved.valueConfig.sources;
     expect(initiator.chartType).toBe('line');
@@ -161,7 +157,7 @@ describe('composed line/bar config', () => {
     expect(initiator.decimalPlaces).toBe(2);
     expect(initiator.mergeTitle).toBe('延迟');
     expect(initiator.mergeDescription).toBe('发起侧说明');
-    expect(initiator).not.toHaveProperty('interaction');
+    expect(initiator.interaction).toEqual(draft.interaction);
     expect(initiator).toMatchObject({ x: 0, y: 1, w: 8, h: 6, groupId: 'group-a' });
 
     expect(partner.chartType).toBe('bar');
@@ -222,7 +218,7 @@ describe('composed line/bar config', () => {
       chartType: COMPOSED_LINE_BAR_CHART_TYPE,
       sources: [lineSource, barSource],
       seriesVisibility: { hidden: [{ slot: 2, seriesKey: 'cpu' }] },
-    })).toBeNull();
+    })?.chartType).toBe(COMPOSED_LINE_BAR_CHART_TYPE);
     expect(toComposedValueConfig({
       sources: [
         { ...lineSource, dimensionField: 'day', valueFields: undefined, valueField: undefined },
@@ -318,9 +314,7 @@ describe('composed line/bar config', () => {
       w: 10,
       h: 5,
     });
-    expect(saved.valueConfig.seriesVisibility).toEqual({
-      hidden: [{ slot: 1, seriesKey: 'out' }],
-    });
+    expect(saved.valueConfig).not.toHaveProperty('seriesVisibility');
   });
 
   it('rejects a composed confirm that lost source geometry instead of saving a partial draft', () => {

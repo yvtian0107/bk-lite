@@ -88,7 +88,7 @@ describe('completeComposedDraft', () => {
       dataSourceParams: [{ name: 'org', value: 'new' }],
     });
     expect(saved.valueConfig.sources[1]).toMatchObject({ x: 10, y: 0, w: 6, h: 4 });
-    expect(saved.valueConfig.seriesVisibility?.hidden).toEqual([{ slot: 0, seriesKey: 'mem' }]);
+    expect(saved.valueConfig.seriesVisibility).toBeUndefined();
   });
 
   it('leaves an ordinary line draft unchanged', () => {

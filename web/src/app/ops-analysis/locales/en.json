@@ -1275,6 +1275,8 @@
     "configPreviewEmpty": "Click Preview to render the chart for the current draft",
     "configPreviewNeedDataSource": "Select a data source first",
     "composedConfigInvalid": "The merged chart was not saved. Check both charts' data sources, fields, and parameters.",
+    "composedGeometryLine": "Line",
+    "composedGeometryBar": "Bar",
     "configPreviewStale": "Configuration changed. Preview again to refresh.",
     "configPreviewChart": "Chart",
     "configPreviewRawJson": "Raw data",

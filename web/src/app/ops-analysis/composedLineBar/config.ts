@@ -176,27 +176,6 @@ const mappingInputOf = (fields: LineBarFormFields): LineBarFieldMappingInput => 
   return input;
 };
 
-const readVisibility = (
-  value: unknown,
-): ComposedSeriesVisibility | undefined | null => {
-  if (value == null) return undefined;
-  if (!isRecord(value) || !Array.isArray(value.hidden)) return null;
-  const hidden: ComposedHiddenSeries[] = [];
-  const seen = new Set<string>();
-  for (const entry of value.hidden) {
-    if (!isRecord(entry)) return null;
-    if (entry.slot !== 0 && entry.slot !== 1) return null;
-    if (typeof entry.seriesKey !== 'string') return null;
-    const seriesKey = entry.seriesKey.trim();
-    if (!seriesKey) return null;
-    const id = `${entry.slot}:${seriesKey}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    hidden.push({ slot: entry.slot, seriesKey });
-  }
-  return hidden.length > 0 ? { hidden } : undefined;
-};
-
 const readInteraction = (
   value: unknown,
   chartType: ComposedGeometry,
@@ -344,18 +323,17 @@ export const toComposedValueConfig = (
   const second = assembleSource(draft.sources[1], 1);
   if (isSourceError(second)) return second;
 
-  const visibility = readVisibility(draft.seriesVisibility);
-  if (visibility === null) return { ok: false, error: 'malformed' };
-  const interaction = readInteraction(draft.interaction, first.source.chartType);
-  if (interaction === null) return { ok: false, error: 'malformed' };
+  const legacyInteraction = readInteraction(draft.interaction, first.source.chartType);
+  if (legacyInteraction === null) return { ok: false, error: 'malformed' };
+  const initiator = first.source.interaction || !legacyInteraction
+    ? first.source
+    : { ...first.source, interaction: legacyInteraction };
 
   return {
     ok: true,
     valueConfig: {
       chartType: COMPOSED_LINE_BAR_CHART_TYPE,
-      ...(interaction ? { interaction } : {}),
-      ...(visibility ? { seriesVisibility: visibility } : {}),
-      sources: [first.source, second.source],
+      sources: [initiator, second.source],
     },
   };
 };

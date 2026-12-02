@@ -33,6 +33,7 @@ import {
   planLineBarMapping,
   toLineBarFieldMapping,
 } from '@/app/ops-analysis/utils/lineBarFieldMapping';
+import { withChartLinkPoints, type ChartLinkPoint } from '@/app/ops-analysis/utils/interactionLink';
 import {
   buildLineBarSeries,
   type BuiltLineBarSeries,
@@ -144,6 +145,7 @@ interface NamedSeries {
   name: string;
   role: 'line' | 'bar';
   data: Array<number | null>;
+  points?: ChartLinkPoint[];
   unit: ChartValueFormatConfig;
   color: string;
 }
@@ -198,6 +200,7 @@ const seriesFromTransform = (
       name: item.name,
       role: source.chartType,
       data: item.data.map(finiteOrNull),
+      points: item.points,
       unit: unitConfig(source),
     }));
   }
@@ -207,6 +210,7 @@ const seriesFromTransform = (
     name: singleSeriesName,
     role: source.chartType,
     data: (data.values ?? []).map(finiteOrNull),
+    points: data.points,
     unit: unitConfig(source),
   }];
 };
@@ -219,6 +223,7 @@ const toChart = (
   series: series.map((item) => ({
     name: hiddenId(item.slot, item.seriesKey),
     data: item.data,
+    points: item.points,
   })),
 });
 
@@ -252,6 +257,7 @@ const paintSeries = (
   yAxisIndex: (slot: ComposedSourceSlot) => number,
   plotWidth: number,
   screenScale: number,
+  sources: readonly [ComposedLineBarSource, ComposedLineBarSource],
 ): BuiltLineBarSeries[] => {
   const lineMark = resolveComposedLinePointMark({
     plotWidth,
@@ -275,6 +281,10 @@ const paintSeries = (
       data: item.data,
     };
     next.yAxisIndex = yAxisIndex(item.slot);
+    (next as BuiltLineBarSeries & { sourceSlot?: ComposedSourceSlot }).sourceSlot = item.slot;
+    if (sources[item.slot].interaction?.kind === 'data' && item.points?.length) {
+      next.data = withChartLinkPoints(item.data, item.points);
+    }
     if (item.role === 'bar') {
       next.itemStyle = { ...(next.itemStyle ?? {}), color: item.color };
     }
@@ -444,6 +454,7 @@ const drawChart = (
     (slot) => (splitAxis ? slot : 0),
     plotWidth,
     screenScale,
+    sources,
   );
   const stacks = series.map((item) => (
     item.role === 'bar' && readChartDisplay(sources[item.slot]).stackBars
@@ -540,8 +551,6 @@ export const composeLineBarOption = (input: ComposeLineBarOptionInput): Composed
   const style = input.style ?? defaultStyle();
   const chrome = input.chrome ?? defaultChrome();
   const otherName = input.otherName ?? '';
-  const hidden = new Set((input.hidden ?? input.config.seriesVisibility?.hidden ?? [])
-    .map((item) => hiddenId(item.slot, item.seriesKey)));
   const loaded = ([0, 1] as const).map((slot) => loadSource(
     input.config.sources[slot],
     slot,
@@ -590,7 +599,7 @@ export const composeLineBarOption = (input: ComposeLineBarOptionInput): Composed
         ...item,
         color: paletteColors[index] ?? paletteAt(input.palette, index),
       }))
-      .filter((item) => !hidden.has(hiddenId(item.slot, item.seriesKey)));
+      ;
     if (colored.length === 0) {
       return { kind: 'empty', legend: [], colors: [], sourceErrors };
     }
@@ -653,13 +662,14 @@ export const composeLineBarOption = (input: ComposeLineBarOptionInput): Composed
     return {
       ...item,
       color: colors[index] ?? paletteAt(input.palette, index),
+      points: alignedSeries?.points,
       data: (alignedSeries?.data ?? aligned.categories.map(() => null)).map(finiteOrNull),
     };
   });
   const colored = [
     ...project(aligned.initiator, initiator.series, initiatorColors),
     ...project(aligned.partner, namedPartner, partnerColors),
-  ].filter((item) => !hidden.has(hiddenId(item.slot, item.seriesKey)));
+  ];
   if (colored.length === 0) {
     return { kind: 'empty', legend: [], colors: [], sourceErrors };
   }

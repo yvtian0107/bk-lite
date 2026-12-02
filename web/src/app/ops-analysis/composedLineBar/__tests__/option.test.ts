@@ -103,35 +103,36 @@ describe('composeLineBarOption', () => {
     expect(axes[0]?.minInterval).toBe(1);
     expect(axes[1]?.splitLine?.show).toBe(false);
     const drawn = draw.option.series.filter((series) => !isReferenceGuideSeriesId(series.id));
-    expect(drawn.map((series) => series.name)).toEqual(['cpu', 'cpu (流量)', 'disk']);
-    expect(drawn.map((series) => series.type)).toEqual(['bar', 'line', 'line']);
-    expect(drawn.map((series) => series.name)).not.toContain('mem');
+    expect(drawn.map((series) => series.name)).toEqual(['cpu', 'mem', 'cpu (流量)', 'disk']);
+    expect(drawn.map((series) => series.type)).toEqual(['bar', 'bar', 'line', 'line']);
     expect(drawn[0]?.stack).toBe('composed-stack-0');
-    expect(drawn[1]?.stack).toBeUndefined();
     expect(drawn[2]?.stack).toBeUndefined();
+    expect(drawn[3]?.stack).toBeUndefined();
     expect(drawn[0]?.yAxisIndex).toBe(0);
-    expect(drawn[1]?.yAxisIndex).toBe(1);
-    expect(drawn[1]?.data).toEqual([null, 5, 1]);
-    expect(drawn[2]?.data).toEqual([null, 0, 2]);
+    expect(drawn[2]?.yAxisIndex).toBe(1);
+    expect(drawn[2]?.data).toEqual([null, 5, 1]);
+    expect(drawn[3]?.data).toEqual([null, 0, 2]);
     expect(draw.legend).toEqual([
       { name: 'cpu' },
+      { name: 'mem' },
       { name: 'cpu (流量)', mark: 'line' },
       { name: 'disk', mark: 'line' },
     ]);
     expect(draw.colors[0]).toBe('#5470C6');
-    expect(draw.colors[1]).toBe('#FAC858');
-    expect(draw.colors[2]).toBe('#EE6666');
+    expect(draw.colors[1]).toBe('#91CC75');
+    expect(draw.colors[2]).toBe('#FAC858');
+    expect(draw.colors[3]).toBe('#EE6666');
     expect(drawn[0]?.symbol).toBeUndefined();
-    expect(drawn[1]).toMatchObject({
+    expect(drawn[2]).toMatchObject({
       symbol: 'emptyCircle',
       showSymbol: true,
       showAllSymbol: true,
     });
-    expect(drawn[2]).toMatchObject({ symbol: 'emptyCircle', showSymbol: true });
-    expect(drawn[1]?.lineStyle).toMatchObject({ type: 'solid' });
+    expect(drawn[3]).toMatchObject({ symbol: 'emptyCircle', showSymbol: true });
     expect(drawn[2]?.lineStyle).toMatchObject({ type: 'solid' });
-    expect(drawn[1]?.lineStyle?.type).not.toBe('dashed');
-    expect(drawn[1]?.symbolSize).toBe(8);
+    expect(drawn[3]?.lineStyle).toMatchObject({ type: 'solid' });
+    expect(drawn[2]?.lineStyle?.type).not.toBe('dashed');
+    expect(drawn[2]?.symbolSize).toBe(8);
     const text = draw.option.tooltip.formatter([
       { seriesName: 'cpu', seriesIndex: 0, value: 2, axisValueLabel: 'a' },
       { seriesName: 'cpu (流量)', seriesIndex: 1, value: null, axisValueLabel: 'a' },
@@ -187,8 +188,8 @@ describe('composeLineBarOption', () => {
     expect(draw.kind).toBe('chart');
     expect(draw.sourceErrors).toEqual([{ slot: 1, name: '流量' }]);
     const drawn = draw.option?.series.filter((series) => !isReferenceGuideSeriesId(series.id)) ?? [];
-    expect(drawn.map((series) => series.type)).toEqual(['bar']);
-    expect(drawn[0]?.name).toBe('cpu');
+    expect(drawn.map((series) => series.type)).toEqual(['bar', 'bar']);
+    expect(drawn.map((series) => series.name)).toEqual(['cpu', 'mem']);
   });
 
   it('refuses an axis when the categories do not overlap', () => {

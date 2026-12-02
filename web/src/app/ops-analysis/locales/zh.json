@@ -1275,6 +1275,8 @@
     "configPreviewEmpty": "点击「预览」查看当前配置的图表效果",
     "configPreviewNeedDataSource": "请先选择数据源",
     "composedConfigInvalid": "合成图没有保存。请检查两路图表的数据源、字段和参数。",
+    "composedGeometryLine": "折线",
+    "composedGeometryBar": "柱状",
     "configPreviewStale": "配置已变更，请重新预览",
     "configPreviewChart": "图表效果",
     "configPreviewRawJson": "原始数据",

@@ -101,7 +101,8 @@ import {
 } from './widgetConfig/utils/columnProbing';
 import { buildRoleFieldOptions } from './widgetConfig/utils/chartFieldOptions';
 import { ChartRoleFieldsSection, buildChartRoleFields } from './widgetConfig/sections/chartRoleFieldsSection';
-import { ComposedLineBarFields } from './widgetConfig/sections/composedLineBarFields';
+import { ComposedLineBarFields, ComposedSourceSwitch } from './widgetConfig/sections/composedLineBarFields';
+import { composedSlotRows } from '@/app/ops-analysis/composedLineBar/seriesKeys';
 import { PieScalarFieldsSection } from './widgetConfig/sections/pieScalarFieldsSection';
 import {
   buildDisplayColumnFieldOptions,
@@ -279,6 +280,11 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
     };
   };
   const [chartType, setChartType] = useState<string>('');
+  const [composedSlot, setComposedSlot] = useState<0 | 1>(0);
+  const composedInteractionPrefix = useMemo(
+    () => ['sources', composedSlot, 'interaction'] as (string | number)[],
+    [composedSlot],
+  );
   const [drawerSection, setDrawerSection] = useState<ConfigSection>('data');
   const activeSection = variant === 'panel' ? (configSection ?? 'data') : drawerSection;
   const [fieldSectionErrors, setFieldSectionErrors] = useState<SectionErrorFlags>(
@@ -1339,6 +1345,7 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
 
   useEffect(() => {
     if (open) {
+      setComposedSlot(0);
       const currentItem = widgetItemRef.current;
       if (!currentItem) {
         return;
@@ -1860,6 +1867,14 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
           )}
         </WidgetConfigBasicFields>
 
+        {chartType === 'composedLineBar' ? (
+          <ComposedSourceSwitch
+            t={t}
+            slot={composedSlot}
+            onChange={setComposedSlot}
+          />
+        ) : null}
+
         {variant === 'drawer' ? (
           <Tabs
             className="-mt-3 [&_.ant-tabs-content-holder]:hidden [&_.ant-tabs-nav]:mb-4 [&_.ant-tabs-nav::before]:border-(--color-border-1) [&_.ant-tabs-tab-btn]:text-sm [&_.ant-tabs-tab-active_.ant-tabs-tab-btn]:text-(--color-primary) [&_.ant-tabs-ink-bar]:h-0.5 [&_.ant-tabs-ink-bar]:bg-(--color-primary)"
@@ -2083,10 +2098,10 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
             {chartType === 'composedLineBar' && (
               <ComposedLineBarFields
                 t={t}
+                slot={composedSlot}
                 dataSources={dataSources}
                 filterDefinitions={filterDefinitions}
                 globalFilterValues={unifiedFilterValues}
-                previewData={previewRawData}
                 ensureDataSource={ensureDataSource}
                 onPickDataSource={(slot) => {
                   setComposedPickSlot(slot);
@@ -2210,14 +2225,26 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
         ) : null}
 
         <div className={activeSection === 'interaction' ? undefined : 'hidden'}>
-          <InteractionLinkSection
-            t={t}
-            chartType={watchedFormValues?.sceneWidgetType || chartType}
-            definitions={filterDefinitions}
-            rawData={previewRawData}
-            fieldConfig={watchedFormValues}
-            titleLinkUnavailable={surface === 'screen' && screenFrame === 'bare'}
-          />
+          {chartType === 'composedLineBar' ? (
+            <InteractionLinkSection
+              t={t}
+              chartType={(watchedFormValues?.sources?.[composedSlot] as { chartType?: string } | undefined)?.chartType || 'line'}
+              definitions={filterDefinitions}
+              rawData={composedSlotRows(previewRawData, composedSlot)}
+              fieldConfig={watchedFormValues?.sources?.[composedSlot] as ValueConfig | undefined}
+              titleLinkUnavailable={surface === 'screen' && screenFrame === 'bare'}
+              namePrefix={composedInteractionPrefix}
+            />
+          ) : (
+            <InteractionLinkSection
+              t={t}
+              chartType={watchedFormValues?.sceneWidgetType || chartType}
+              definitions={filterDefinitions}
+              rawData={previewRawData}
+              fieldConfig={watchedFormValues}
+              titleLinkUnavailable={surface === 'screen' && screenFrame === 'bare'}
+            />
+          )}
         </div>
 
       </Form>

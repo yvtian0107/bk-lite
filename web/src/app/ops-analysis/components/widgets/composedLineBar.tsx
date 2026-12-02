@@ -22,6 +22,9 @@ import {
   readComposedPlotWidth,
 } from '@/app/ops-analysis/composedLineBar/lineSymbol';
 import { parseComposedLineBarConfig } from '@/app/ops-analysis/composedLineBar/config';
+import { useOpenDataInteraction } from '@/app/ops-analysis/components/interactionTitleIcon';
+import { readChartLinkPoint } from '@/app/ops-analysis/utils/interactionLink';
+import { isReferenceGuideSeriesId } from '@/app/ops-analysis/utils/barLineGuides';
 import {
   getScreenWidgetScale,
   scaleScreenMetric,
@@ -47,6 +50,7 @@ const ComposedLineBar: React.FC<ComposedLineBarProps> = ({
   onReady,
 }) => {
   const { t } = useTranslation();
+  const openDataInteraction = useOpenDataInteraction();
   const bindTooltipPane = useChartTooltipWheelScrollRef();
   const paneNodeRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<ReactEcharts>(null);
@@ -189,6 +193,17 @@ const ComposedLineBar: React.FC<ComposedLineBarProps> = ({
             onChartReady={() => {
               syncPlotWidth();
               requestAnimationFrame(() => syncPlotWidth());
+            }}
+            onEvents={{
+              click: (params: { seriesIndex?: number; data?: unknown }) => {
+                const series = typeof params.seriesIndex === 'number'
+                  ? draw.option?.series?.[params.seriesIndex] as { sourceSlot?: number; id?: string } | undefined
+                  : undefined;
+                if (!series || isReferenceGuideSeriesId(series.id)) return;
+                if (series.sourceSlot !== 0 && series.sourceSlot !== 1) return;
+                const link = parsed?.sources[series.sourceSlot].interaction;
+                openDataInteraction(link, readChartLinkPoint(params.data));
+              },
             }}
             style={{ height: '100%', width: '100%' }}
           />

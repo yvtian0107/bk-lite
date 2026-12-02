@@ -202,7 +202,7 @@ describe('commitMerge', () => {
     const card = next.find((item) => item.i === 'a');
     const sibling = next.find((item) => item.i === 'c');
     expect(next.some((item) => item.i === 'b')).toBe(false);
-    expect(card).toMatchObject({ x: 20, y: 0, w: 6, h: 4, name: '延迟' });
+    expect(card).toMatchObject({ x: 20, y: 0, w: 6, h: 4, name: '延迟', description: '' });
     expect(card && 'valueConfig' in card && card.valueConfig?.chartType).toBe('composedLineBar');
     expect(sibling).toMatchObject({ x: 14, y: 0, w: 8, h: 3 });
   });
@@ -211,7 +211,14 @@ describe('commitMerge', () => {
 describe('splitComposedChart', () => {
   it('keeps a source field edit and restores the other title from merge time', () => {
     const layout = [
-      line('a', { name: '延迟', description: '现在的说明', valueConfig: { valueField: 'cpu' } }),
+      line('a', {
+        name: '延迟',
+        description: '现在的说明',
+        valueConfig: {
+          valueField: 'cpu',
+          interaction: { kind: 'data', name: '发起', url: 'https://example.com/a', openMode: 'sameTab' },
+        },
+      }),
       line('b', {
         name: '流量',
         description: '合并时的说明',
@@ -233,15 +240,23 @@ describe('splitComposedChart', () => {
     const merged = commitMerge(layout, assessment.committed);
     const card = merged.find((item) => item.i === 'a');
     if (!card || !('valueConfig' in card) || !card.valueConfig?.sources) return;
+    expect(card).toMatchObject({ name: '延迟', description: '' });
+    expect(card.valueConfig).not.toHaveProperty('interaction');
+    expect(card.valueConfig.sources[0].interaction?.url).toBe('https://example.com/a');
+    expect(card.valueConfig.sources[0].mergeTitle).toBe('延迟');
+    expect(card.valueConfig.sources[0].mergeDescription).toBe('现在的说明');
+    expect(card.valueConfig.sources[1].interaction?.url).toBe('https://example.com/b');
     card.name = '新标题';
+    card.description = '改过的说明';
     card.valueConfig.sources[1].valueField = 'edited';
     const split = splitComposedChart(merged, 'a', () => 'b2');
     const initiator = split.find((item) => item.i === 'a');
     const partner = split.find((item) => item.i === 'b2');
-    expect(initiator).toMatchObject({ name: '新标题', description: '现在的说明' });
+    expect(initiator).toMatchObject({ name: '延迟', description: '现在的说明' });
     expect(partner).toMatchObject({ name: '流量', description: '合并时的说明' });
     expect(partner && 'valueConfig' in partner && partner.valueConfig?.valueField).toBe('edited');
     expect(partner && 'valueConfig' in partner && partner.valueConfig?.interaction?.url).toBe('https://example.com/b');
+    expect(initiator && 'valueConfig' in initiator && initiator.valueConfig?.interaction?.url).toBe('https://example.com/a');
     expect(initiator && 'valueConfig' in initiator && initiator.valueConfig?.chartType).toBe('line');
     expect(partner && 'valueConfig' in partner && partner.valueConfig).not.toHaveProperty('sources');
   });

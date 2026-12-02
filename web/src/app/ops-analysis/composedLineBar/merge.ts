@@ -208,9 +208,8 @@ export const assessMerge = ({
   if (aligned.kind === 'no-overlap') return { kind: 'refuse', reason: 'no-overlap' };
 
   const saved = toComposedValueConfig({
-    interaction: initiator.valueConfig?.interaction,
     sources: [
-      { ...sourceDraft(initiator), interaction: undefined },
+      sourceDraft(initiator),
       sourceDraft(partner),
     ],
   });
@@ -246,6 +245,7 @@ export const commitMerge = (
       item.i === committed.initiatorId
         ? {
           ...initiator,
+          description: '',
           x: committed.x,
           y: committed.y,
           w: committed.w,
@@ -334,14 +334,14 @@ export const splitComposedChart = (
   const initiator: DashboardWidgetLayoutItem = {
     ...card,
     i: widgetId,
-    name: card.name,
-    description: card.description,
+    name: initiatorSource.mergeTitle,
+    description: initiatorSource.mergeDescription,
     x: initiatorPlace.x,
     y: initiatorPlace.y,
     w: initiatorSource.w,
     h: initiatorSource.h,
     groupId: initiatorPlace.groupId,
-    valueConfig: restoredConfig(initiatorSource, parsed.interaction),
+    valueConfig: restoredConfig(initiatorSource, initiatorSource.interaction ?? parsed.interaction),
   };
   const withInitiator = [...without, initiator];
   const partnerId = createId();
