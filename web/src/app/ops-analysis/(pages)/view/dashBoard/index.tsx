@@ -2170,6 +2170,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           )).join(' '),
           okText: t('common.confirm'),
           cancelText: t('common.cancel'),
+          centered: true,
           onOk: apply,
         });
         return;
