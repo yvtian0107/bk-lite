@@ -63,6 +63,7 @@ import { WidgetHeaderRuntimeSlotProvider } from '@/app/ops-analysis/components/w
 import WidgetWrapper from '@/app/ops-analysis/components/widgetDataRenderer';
 import WidgetCsvHoverButton from '@/app/ops-analysis/components/widgetCsvHoverButton';
 import { notifyWidgetCsvExportNotStarted, useWidgetCsvExportRegistry, useWidgetCsvExportRegistryState, WidgetCsvExportRegistryProvider } from '@/app/ops-analysis/context/widgetCsvExportRegistry';
+import { listMergeCandidates } from '@/app/ops-analysis/composedLineBar/merge';
 import { buildAnalysisWidgetMenuItems, buildDashboardWidgetMenuKeys, resolveWidgetCsvExportEntry } from '@/app/ops-analysis/utils/widgetCsvMenu';
 import { DashboardRuntimeSchedulerProvider, useDashboardRuntimeScheduler } from '@/app/ops-analysis/context/dashboardRuntimeScheduler';
 import type { DashboardRuntimeScheduler, RuntimeRequestPriority } from '@/app/ops-analysis/utils/dashboardRuntimeScheduler';
@@ -135,10 +136,9 @@ interface DashboardWidgetCardProps {
   onEditWidget: (id: string) => void;
   onCopyWidget?: (id: string) => void;
   onDeleteWidget: (id: string) => void;
-  onMergeWidget?: (id: string) => void;
+  layout: DashboardLayoutItem[];
+  onMergeWith?: (initiatorId: string, partnerId: string) => void;
   onSplitWidget?: (id: string) => void;
-  onPickMergeTarget?: (id: string) => void;
-  mergeInitiatorId?: string | null;
   onTopologyLayoutChange?: DashboardCanvasProps['onTopologyLayoutChange'];
   onWidgetRenderStatus?: DashboardCanvasProps['onWidgetRenderStatus'];
   renderMode?: boolean;
@@ -168,10 +168,9 @@ const DashboardWidgetCard = React.memo(function DashboardWidgetCard({
   onEditWidget,
   onCopyWidget,
   onDeleteWidget,
-  onMergeWidget,
+  layout,
+  onMergeWith,
   onSplitWidget,
-  onPickMergeTarget,
-  mergeInitiatorId,
   onTopologyLayoutChange,
   onWidgetRenderStatus,
   renderMode = false,
@@ -218,7 +217,8 @@ const DashboardWidgetCard = React.memo(function DashboardWidgetCard({
     onCopy: () => onCopyWidget?.(item.i),
     onDelete: () => onDeleteWidget(item.i),
     onExportCsv: exportCsv,
-    onMerge: () => onMergeWidget?.(item.i),
+    mergeCandidates: listMergeCandidates(layout, item.i),
+    onMergeCandidate: (partnerId) => onMergeWith?.(item.i, partnerId),
     onSplit: () => onSplitWidget?.(item.i),
   });
 
@@ -227,9 +227,6 @@ const DashboardWidgetCard = React.memo(function DashboardWidgetCard({
       {(runtimeSlotRef) => (
         <div
           className="widget group relative rounded-lg overflow-hidden p-3 flex h-full flex-col"
-          onClick={() => {
-            if (mergeInitiatorId) onPickMergeTarget?.(item.i);
-          }}
           style={{
             backgroundColor: chartTheme.panelBg,
             border: `1px solid ${chartTheme.panelBorderColor}`,
@@ -346,10 +343,8 @@ interface DashboardCanvasProps {
   onEditWidget: (id: string) => void;
   onCopyWidget?: (id: string) => void;
   onDeleteWidget: (id: string) => void;
-  onMergeWidget?: (id: string) => void;
+  onMergeWith?: (initiatorId: string, partnerId: string) => void;
   onSplitWidget?: (id: string) => void;
-  onPickMergeTarget?: (id: string) => void;
-  mergeInitiatorId?: string | null;
   onTopologyLayoutChange?: (
     widgetId: string,
     next: NonNullable<
@@ -395,10 +390,8 @@ const DashboardCanvas: React.FC<DashboardCanvasProps> = ({
   onEditWidget,
   onCopyWidget,
   onDeleteWidget,
-  onMergeWidget,
+  onMergeWith,
   onSplitWidget,
-  onPickMergeTarget,
-  mergeInitiatorId,
   onTopologyLayoutChange,
   renderMode = false,
   pdfExportPreparing = false,
@@ -1413,10 +1406,9 @@ const DashboardCanvas: React.FC<DashboardCanvasProps> = ({
         onEditWidget={onEditWidget}
         onCopyWidget={onCopyWidget}
         onDeleteWidget={onDeleteWidget}
-        onMergeWidget={onMergeWidget}
+        layout={layout}
+        onMergeWith={onMergeWith}
         onSplitWidget={onSplitWidget}
-        onPickMergeTarget={onPickMergeTarget}
-        mergeInitiatorId={mergeInitiatorId}
         onTopologyLayoutChange={onTopologyLayoutChange}
         onWidgetRenderStatus={onWidgetRenderStatus}
         renderMode={renderMode}

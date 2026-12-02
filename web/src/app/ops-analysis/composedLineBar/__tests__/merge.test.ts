@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { DashboardLayoutItem } from '@/app/ops-analysis/types/dashBoard';
 
-import { buildDashboardWidgetMenuKeys } from '@/app/ops-analysis/utils/widgetCsvMenu';
+import { buildAnalysisWidgetMenuItems, buildDashboardWidgetMenuKeys } from '@/app/ops-analysis/utils/widgetCsvMenu';
 import {
   assessMerge,
   commitMerge,
   commitRecordedMerge,
+  listMergeCandidates,
   splitComposedChart,
 } from '@/app/ops-analysis/composedLineBar/merge';
 
@@ -134,8 +135,46 @@ describe('assessMerge', () => {
   });
 });
 
+describe('listMergeCandidates', () => {
+  it('lists other configured line and bar charts and skips itself, composed cards, and tables', () => {
+    const layout = [
+      line('a', { name: '新建' }),
+      line('b', { name: '闭环', valueConfig: { chartType: 'bar' } }),
+      line('c', { name: '合成', valueConfig: { chartType: 'composedLineBar', sources: [{}, {}] } }),
+      line('d', { name: '表', valueConfig: { chartType: 'table' } }),
+      line('e', {
+        name: '未配',
+        valueConfig: { dimensionField: undefined, valueField: undefined, valueFields: ['cpu'] },
+      }),
+    ];
+    expect(listMergeCandidates(layout, 'a')).toEqual([
+      { id: 'b', title: '闭环', chartType: 'bar' },
+    ]);
+    const items = buildAnalysisWidgetMenuItems({
+      keys: ['merge'],
+      t: (id) => id,
+      onEdit: () => undefined,
+      onDelete: () => undefined,
+      onExportCsv: () => undefined,
+      mergeCandidates: listMergeCandidates(layout, 'a'),
+      onMergeCandidate: () => undefined,
+    });
+    expect(items[0]?.children?.map((child) => child.label)).toEqual([
+      '闭环（dashboard.mergeChartBar）',
+    ]);
+    expect(buildAnalysisWidgetMenuItems({
+      keys: ['merge'],
+      t: (id) => id,
+      onEdit: () => undefined,
+      onDelete: () => undefined,
+      onExportCsv: () => undefined,
+      mergeCandidates: [],
+    })[0]?.children?.[0]?.label).toBe('dashboard.mergeNoEligible');
+  });
+});
+
 describe('commitMerge', () => {
-  it('replaces the initiator, drops the partner, and pushes a covered sibling down', () => {
+  it('keeps the initiator cell and does not move a sibling', () => {
     const undo = vi.fn();
     const layout = [
       line('a', { x: 20, y: 0, w: 6, h: 4, name: '延迟' }),
@@ -158,9 +197,9 @@ describe('commitMerge', () => {
     const card = next.find((item) => item.i === 'a');
     const sibling = next.find((item) => item.i === 'c');
     expect(next.some((item) => item.i === 'b')).toBe(false);
-    expect(card).toMatchObject({ x: 14, y: 0, w: 10, h: 9, name: '延迟' });
+    expect(card).toMatchObject({ x: 20, y: 0, w: 6, h: 4, name: '延迟' });
     expect(card && 'valueConfig' in card && card.valueConfig?.chartType).toBe('composedLineBar');
-    expect(sibling && sibling.y).toBeGreaterThanOrEqual(9);
+    expect(sibling).toMatchObject({ x: 14, y: 0, w: 8, h: 3 });
   });
 });
 

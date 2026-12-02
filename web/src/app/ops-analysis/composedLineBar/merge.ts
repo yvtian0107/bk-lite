@@ -59,6 +59,27 @@ export type MergeAssessment =
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
+export interface MergeCandidate {
+  id: string;
+  title: string;
+  chartType: 'line' | 'bar';
+}
+
+export const listMergeCandidates = (
+  layout: readonly DashboardLayoutItem[],
+  initiatorId: string,
+): MergeCandidate[] => layout.flatMap((item) => {
+  if (!isDashboardWidgetItem(item) || item.i === initiatorId) return [];
+  const chartType = item.valueConfig?.chartType;
+  if (chartType !== 'line' && chartType !== 'bar') return [];
+  if (!isMergeableLineBarConfig(item.valueConfig)) return [];
+  return [{
+    id: item.i,
+    title: item.name?.trim() || item.i,
+    chartType,
+  }];
+});
+
 export const isMergeableLineBarConfig = (valueConfig: unknown): boolean => {
   if (!isRecord(valueConfig)) return false;
   if (valueConfig.chartType !== 'line' && valueConfig.chartType !== 'bar') return false;
@@ -76,16 +97,6 @@ const unitsDiffer = (
   if (leftId || rightId) return true;
   return (left.unit?.trim() || '') !== (right.unit?.trim() || '');
 };
-
-const overlaps = (
-  left: { x: number; y: number; w: number; h: number },
-  right: { x: number; y: number; w: number; h: number },
-) => !(
-  left.x + left.w <= right.x
-  || right.x + right.w <= left.x
-  || left.y + left.h <= right.y
-  || right.y + right.h <= left.y
-);
 
 const sameGroup = (
   item: DashboardLayoutItem,
@@ -135,52 +146,13 @@ const categoriesOf = (widget: DashboardWidgetLayoutItem, rows: unknown) => (
   ChartDataTransformer.transformToLineBarData(rows, toLineBarFieldMapping(widget.valueConfig))
 );
 
-const mergedGeometry = (
-  initiator: DashboardWidgetLayoutItem,
-  partner: DashboardWidgetLayoutItem,
-) => {
-  const w = Math.min(DASHBOARD_GRID_COLS, Math.max(initiator.w, partner.w));
-  const x = initiator.x + w > DASHBOARD_GRID_COLS
-    ? Math.max(0, DASHBOARD_GRID_COLS - w)
-    : initiator.x;
-  return {
-    x,
-    y: initiator.y,
-    w,
-    h: initiator.h + partner.h,
-    groupId: initiator.groupId ?? null,
-  };
-};
-
-const pushSameGroupSiblings = (
-  layout: DashboardLayoutItem[],
-  placedId: string,
-  groupId: string | null,
-): DashboardLayoutItem[] => {
-  const next = layout.map((item) => ({ ...item }));
-  let guard = 0;
-  let moved = true;
-  while (moved && guard < 64) {
-    moved = false;
-    guard += 1;
-    const widgets = next.filter((item) => sameGroup(item, groupId));
-    widgets.forEach((item) => {
-      if (item.i === placedId) return;
-      widgets.forEach((other) => {
-        if (other.i === item.i || !overlaps(item, other)) return;
-        const blocker = other.i === placedId || other.y + other.h <= item.y ? other : item;
-        const movable = blocker === item ? other : item;
-        if (movable.i === placedId) return;
-        const nextY = blocker.y + blocker.h;
-        if (movable.y < nextY) {
-          movable.y = nextY;
-          moved = true;
-        }
-      });
-    });
-  }
-  return next;
-};
+const keptInitiatorGeometry = (initiator: DashboardWidgetLayoutItem) => ({
+  x: initiator.x,
+  y: initiator.y,
+  w: initiator.w,
+  h: initiator.h,
+  groupId: initiator.groupId ?? null,
+});
 
 export const assessMerge = ({
   layout,
@@ -229,7 +201,7 @@ export const assessMerge = ({
   const committed: CommittedMerge = {
     initiatorId,
     partnerId,
-    ...mergedGeometry(initiator, partner),
+    ...keptInitiatorGeometry(initiator),
     valueConfig: saved.valueConfig,
   };
   const reasons: MergeConfirmReason[] = [];
@@ -266,7 +238,7 @@ export const commitMerge = (
         }
         : item
     ));
-  return pushSameGroupSiblings(next, committed.initiatorId, committed.groupId);
+  return next;
 };
 
 /** Records undo and then places the card. Callers pass recordUndoRef.current. */

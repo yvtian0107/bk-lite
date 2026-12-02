@@ -287,7 +287,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       string | null
     >(null);
     const [configDrawerVisible, setConfigDrawerVisible] = useState(false);
-    const [mergeInitiatorId, setMergeInitiatorId] = useState<string | null>(null);
     const dataSourceApi = useDataSourceApi();
     const [currentConfigItem, setCurrentConfigItem] = useState<LayoutItem>();
     const [isNewComponentConfig, setIsNewComponentConfig] = useState(false);
@@ -1139,15 +1138,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       setUndoStack((stack) => recordDashboardEdit(stack, snapshot).undo);
       setRedoStack([]);
     };
-
-    useEffect(() => {
-      if (!mergeInitiatorId) return undefined;
-      const onKey = (event: KeyboardEvent) => {
-        if (event.key === 'Escape') setMergeInitiatorId(null);
-      };
-      window.addEventListener('keydown', onKey);
-      return () => window.removeEventListener('keydown', onKey);
-    }, [mergeInitiatorId]);
 
     const applyProposalRef = useRef({
       isEditMode,
@@ -2109,26 +2099,15 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       });
     }, [removeWidget]);
 
-    const handleStartMerge = useCallback((id: string) => {
-      setMergeInitiatorId(id);
-      message.info(t('dashboard.mergePickTarget'));
-    }, [t]);
-
     const handleSplitWidget = useCallback((id: string) => {
       setLayout((current) => splitRecordedChart(current, id, () => recordUndoRef.current(), uuidv4));
     }, []);
 
-    const handlePickMergeTarget = useCallback(async (targetId: string) => {
-      const initiatorId = mergeInitiatorId;
-      if (!initiatorId) return;
-      if (targetId === initiatorId) {
-        setMergeInitiatorId(null);
-        return;
-      }
+    const handleMergeWith = useCallback(async (initiatorId: string, targetId: string) => {
+      if (targetId === initiatorId) return;
       const initiator = layout.find((item) => item.i === initiatorId && item.itemType !== 'group');
       const partner = layout.find((item) => item.i === targetId && item.itemType !== 'group');
       if (!initiator || !partner || !('valueConfig' in initiator) || !('valueConfig' in partner)) {
-        setMergeInitiatorId(null);
         message.warning(t('dashboard.mergeNotConfigured'));
         return;
       }
@@ -2163,7 +2142,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           partner: await loadRows(partner),
         },
       });
-      setMergeInitiatorId(null);
       if (assessment.kind === 'refuse') {
         const reasonKey = assessment.reason === 'no-overlap'
           ? 'dashboard.mergeNoOverlap'
@@ -2203,7 +2181,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       dataSourceApi.getSourceDataByApiId,
       dataSourceManager.dataSources,
       layout,
-      mergeInitiatorId,
       t,
     ]);
 
@@ -2347,10 +2324,8 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           onEditWidget={handleEdit}
           onCopyWidget={handleCopy}
           onDeleteWidget={handleDelete}
-          onMergeWidget={isEditMode && !shareMode ? handleStartMerge : undefined}
+          onMergeWith={isEditMode && !shareMode ? handleMergeWith : undefined}
           onSplitWidget={isEditMode && !shareMode ? handleSplitWidget : undefined}
-          onPickMergeTarget={mergeInitiatorId ? handlePickMergeTarget : undefined}
-          mergeInitiatorId={mergeInitiatorId}
           onTopologyLayoutChange={
             isEditMode && !shareMode ? handleTopologyLayoutChange : undefined
           }
