@@ -148,15 +148,14 @@ const isRecord = (value: unknown): value is Record<string, unknown> => (
 );
 
 /**
- * validateFields 只交回注册过的表单项。合成图的位置尺寸、chartType、
- * 系列显隐在表单仓库里，确定和预览都要先并回来再组装。
+ * validateFields 只交回注册过的表单项。合成图的位置尺寸和 chartType
+ * 在表单仓库里，确定和预览都要先并回来再组装。
  */
 export function completeComposedDraft(
   values: WidgetConfigFormValues,
   activeChartType: string,
   stored?: {
     sources?: unknown;
-    seriesVisibility?: WidgetConfigFormValues['seriesVisibility'];
   },
 ): WidgetConfigFormValues {
   if (activeChartType !== 'composedLineBar' && values.chartType !== 'composedLineBar') {
@@ -169,12 +168,10 @@ export function completeComposedDraft(
     ...(isRecord(storedSources[index]) ? storedSources[index] : {}),
     ...(isRecord(incoming[index]) ? incoming[index] : {}),
   }));
-  const seriesVisibility = values.seriesVisibility ?? stored?.seriesVisibility;
   return {
     ...values,
     chartType: 'composedLineBar',
     sources,
-    ...(seriesVisibility ? { seriesVisibility } : {}),
   };
 }
 
@@ -422,9 +419,6 @@ export function applyOpenedValueConfigToFormValues(
       });
       return { ...source, params };
     });
-    formValues.seriesVisibility = composed.seriesVisibility
-      ? { hidden: composed.seriesVisibility.hidden.map((item) => ({ ...item })) }
-      : undefined;
   }
   if (valueConfig?.selectedFields) {
     formValues.selectedFields = valueConfig.selectedFields;

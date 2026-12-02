@@ -46,7 +46,6 @@ import { composedDrawSeriesKey } from './seriesKeys';
 import { resolveComposedLinePointMark } from './lineSymbol';
 import { assignComposedSeriesColors } from './seriesColor';
 import type {
-  ComposedHiddenSeries,
   ComposedLineBarConfig,
   ComposedLineBarSource,
   ComposedSourceSlot,
@@ -75,7 +74,6 @@ export interface ComposeLineBarOptionInput {
   palette: readonly string[];
   singleSeriesName: string;
   otherName?: string;
-  hidden?: readonly ComposedHiddenSeries[];
   schemas?: [ResponseFieldDefinition[] | undefined, ResponseFieldDefinition[] | undefined];
   style?: LineBarSeriesStyle;
   legendSelected?: Record<string, boolean>;

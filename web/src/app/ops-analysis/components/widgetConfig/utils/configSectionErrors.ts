@@ -38,8 +38,21 @@ export function sectionForConfigField(
   if (!path || path.length === 0) return null;
   const head = path[0];
   if (head === 'interaction' || head === 'singleStyle') return head;
+  if (head === 'sources') return path[2] === 'interaction' ? 'interaction' : 'data';
   if (typeof head === 'string' && ALWAYS_VISIBLE_FIELDS.has(head)) return 'visible';
   return 'data';
+}
+
+/** 当前没显示的那一路有校验错误时，切过去让字段错误露出来。 */
+export function hiddenComposedSourceErrorSlot(
+  error: unknown,
+  current: 0 | 1,
+): 0 | 1 | null {
+  const fields = readConfigFieldErrors(error);
+  if (!fields) return null;
+  const hidden: 0 | 1 = current === 0 ? 1 : 0;
+  const failed = fields.some((field) => field.name[0] === 'sources' && field.name[1] === hidden);
+  return failed ? hidden : null;
 }
 
 export function availableConfigSections(options: {

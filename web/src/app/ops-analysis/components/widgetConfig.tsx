@@ -117,6 +117,7 @@ import {
 import {
   availableConfigSections,
   emptySectionErrorFlags,
+  hiddenComposedSourceErrorSlot,
   planValidationFailure,
   sectionErrorFlagsFromNames,
   type ConfigSection,
@@ -218,6 +219,11 @@ interface ViewConfigPropsWithManager extends ViewConfigProps {
   dataVariables?: DataVariable[];
 }
 
+const COMPOSED_INTERACTION_PREFIX: Record<0 | 1, (string | number)[]> = {
+  0: ['sources', 0, 'interaction'],
+  1: ['sources', 1, 'interaction'],
+};
+
 const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
   open,
   item: widgetItem,
@@ -281,10 +287,6 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
   };
   const [chartType, setChartType] = useState<string>('');
   const [composedSlot, setComposedSlot] = useState<0 | 1>(0);
-  const composedInteractionPrefix = useMemo(
-    () => ['sources', composedSlot, 'interaction'] as (string | number)[],
-    [composedSlot],
-  );
   const [drawerSection, setDrawerSection] = useState<ConfigSection>('data');
   const activeSection = variant === 'panel' ? (configSection ?? 'data') : drawerSection;
   const [fieldSectionErrors, setFieldSectionErrors] = useState<SectionErrorFlags>(
@@ -1388,11 +1390,9 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
       if (chartType === 'composedLineBar' || next.chartType === 'composedLineBar') {
         const drafted = completeComposedDraft(next, 'composedLineBar', {
           sources: form.getFieldValue('sources'),
-          seriesVisibility: form.getFieldValue('seriesVisibility'),
         });
         next.chartType = drafted.chartType;
         next.sources = drafted.sources;
-        next.seriesVisibility = drafted.seriesVisibility;
         next.sources = (next.sources || []).map((source) => {
           if (!source || typeof source !== 'object') return source;
           return rewriteComposedSourceParams(source as Record<string, unknown>, (dataSource, formParams) => {
@@ -1727,6 +1727,10 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
         clearUnappliedConfigChange();
       }
     } catch (error) {
+      if (chartType === 'composedLineBar') {
+        const slot = hiddenComposedSourceErrorSlot(error, composedSlot);
+        if (slot != null) setComposedSlot(slot);
+      }
       const plan = planValidationFailure({
         error,
         current: activeSection,
@@ -2095,20 +2099,22 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
               />
             )}
 
-            {chartType === 'composedLineBar' && (
-              <ComposedLineBarFields
-                t={t}
-                slot={composedSlot}
-                dataSources={dataSources}
-                filterDefinitions={filterDefinitions}
-                globalFilterValues={unifiedFilterValues}
-                ensureDataSource={ensureDataSource}
-                onPickDataSource={(slot) => {
-                  setComposedPickSlot(slot);
-                  setDataSourceSelectorVisible(true);
-                }}
-              />
-            )}
+            {chartType === 'composedLineBar' && ([0, 1] as const).map((slot) => (
+              <div key={slot} className={slot === composedSlot ? undefined : 'hidden'}>
+                <ComposedLineBarFields
+                  t={t}
+                  slot={slot}
+                  dataSources={dataSources}
+                  filterDefinitions={filterDefinitions}
+                  globalFilterValues={unifiedFilterValues}
+                  ensureDataSource={ensureDataSource}
+                  onPickDataSource={(picked) => {
+                    setComposedPickSlot(picked);
+                    setDataSourceSelectorVisible(true);
+                  }}
+                />
+              </div>
+            ))}
 
             {chartRoleFields.length > 0 && (
               <ChartRoleFieldsSection
@@ -2225,17 +2231,19 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
         ) : null}
 
         <div className={activeSection === 'interaction' ? undefined : 'hidden'}>
-          {chartType === 'composedLineBar' ? (
-            <InteractionLinkSection
-              t={t}
-              chartType={(watchedFormValues?.sources?.[composedSlot] as { chartType?: string } | undefined)?.chartType || 'line'}
-              definitions={filterDefinitions}
-              rawData={composedSlotRows(previewRawData, composedSlot)}
-              fieldConfig={watchedFormValues?.sources?.[composedSlot] as ValueConfig | undefined}
-              titleLinkUnavailable={surface === 'screen' && screenFrame === 'bare'}
-              namePrefix={composedInteractionPrefix}
-            />
-          ) : (
+          {chartType === 'composedLineBar' ? ([0, 1] as const).map((slot) => (
+            <div key={slot} className={slot === composedSlot ? undefined : 'hidden'}>
+              <InteractionLinkSection
+                t={t}
+                chartType={(watchedFormValues?.sources?.[slot] as { chartType?: string } | undefined)?.chartType || 'line'}
+                definitions={filterDefinitions}
+                rawData={composedSlotRows(previewRawData, slot)}
+                fieldConfig={watchedFormValues?.sources?.[slot] as ValueConfig | undefined}
+                titleLinkUnavailable={surface === 'screen' && screenFrame === 'bare'}
+                namePrefix={COMPOSED_INTERACTION_PREFIX[slot]}
+              />
+            </div>
+          )) : (
             <InteractionLinkSection
               t={t}
               chartType={watchedFormValues?.sceneWidgetType || chartType}

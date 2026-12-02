@@ -342,7 +342,10 @@ describe('composed bar line guides', () => {
         {
           yAxisIndex: 0,
           mergeTitle: '延迟',
-          lines: [{ name: '警戒', value: 3, color: '#dc2626' }],
+          lines: [
+            { name: '警戒', value: 3, color: '#dc2626' },
+            { name: '基线', value: 1 },
+          ],
         },
         {
           yAxisIndex: 1,
@@ -363,8 +366,9 @@ describe('composed bar line guides', () => {
     assert.equal(rightGuide?.name, '');
     const leftMark = guideMarks(option, REFERENCE_GUIDE_SERIES_ID)?.data[0];
     const rightMark = guideMarks(option, `${REFERENCE_GUIDE_SERIES_ID}:1`)?.data[0];
-    assert.equal(leftMark?.label.formatter, '警戒');
+    assert.equal(leftMark?.label.formatter, '警戒 (延迟)');
     assert.equal(leftMark?.lineStyle.color, '#dc2626');
+    assert.equal(guideMarks(option, REFERENCE_GUIDE_SERIES_ID)?.data[1]?.label.formatter, '基线');
     assert.equal(rightMark?.label.formatter, '警戒 (流量)');
     assert.equal(rightMark?.lineStyle.color, '#2563eb');
     assert.deepEqual(

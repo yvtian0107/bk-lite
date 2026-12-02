@@ -3,6 +3,7 @@ import { describe, it } from 'vitest';
 import {
   availableConfigSections,
   pickConfigErrorSection,
+  hiddenComposedSourceErrorSlot,
   planValidationFailure,
   sectionErrorFlagsFromNames,
   sectionForConfigField,
@@ -20,6 +21,18 @@ describe('sectionForConfigField', () => {
     for (const name of ['name', 'description', 'dataSource', 'chartType']) {
       assert.equal(sectionForConfigField([name]), 'visible');
     }
+  });
+
+  it('maps a composed source interaction onto the interaction tab', () => {
+    assert.equal(sectionForConfigField(['sources', 1, 'dataSource']), 'data');
+    assert.equal(sectionForConfigField(['sources', 0, 'dimensionField']), 'data');
+    assert.equal(sectionForConfigField(['sources', 1, 'interaction', 'url']), 'interaction');
+    assert.equal(hiddenComposedSourceErrorSlot({
+      errorFields: [{ name: ['sources', 1, 'dataSource'], errors: ['required'] }],
+    }, 0), 1);
+    assert.equal(hiddenComposedSourceErrorSlot({
+      errorFields: [{ name: ['sources', 0, 'interaction', 'url'], errors: ['blocked'] }],
+    }, 0), null);
   });
 
   it('defaults data-section and unknown fields to data', () => {

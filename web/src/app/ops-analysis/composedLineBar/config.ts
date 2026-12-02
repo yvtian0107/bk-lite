@@ -23,15 +23,6 @@ export type ComposedGeometry = 'line' | 'bar';
 
 export type ComposedSourceSlot = 0 | 1;
 
-export interface ComposedHiddenSeries {
-  slot: ComposedSourceSlot;
-  seriesKey: string;
-}
-
-export interface ComposedSeriesVisibility {
-  hidden: ComposedHiddenSeries[];
-}
-
 export interface ComposedLineBarSource {
   chartType: ComposedGeometry;
   dataSource?: string | number;
@@ -63,13 +54,11 @@ export interface ComposedLineBarSource {
 export interface ComposedLineBarConfig {
   chartType: typeof COMPOSED_LINE_BAR_CHART_TYPE;
   interaction?: WidgetInteractionLink;
-  seriesVisibility?: ComposedSeriesVisibility;
   sources: [ComposedLineBarSource, ComposedLineBarSource];
 }
 
 export interface ComposedValueDraft {
   interaction?: unknown;
-  seriesVisibility?: unknown;
   sources?: unknown;
 }
 
@@ -344,7 +333,6 @@ export const parseComposedLineBarConfig = (
   if (!isRecord(value) || value.chartType !== COMPOSED_LINE_BAR_CHART_TYPE) return null;
   const saved = toComposedValueConfig({
     interaction: value.interaction,
-    seriesVisibility: value.seriesVisibility,
     sources: value.sources,
   });
   return saved.ok ? saved.valueConfig : null;

@@ -63,10 +63,9 @@ describe('completeComposedDraft', () => {
       sources: [validatedLine, partner],
     }, 'composedLineBar', {
       sources: [storedLine, partner],
-      seriesVisibility: { hidden: [{ slot: 0, seriesKey: 'mem' }] },
     });
     expect(merged.chartType).toBe('composedLineBar');
-    expect(merged.seriesVisibility).toEqual({ hidden: [{ slot: 0, seriesKey: 'mem' }] });
+    expect(merged).not.toHaveProperty('seriesVisibility');
     merged.sources = (merged.sources || []).map((source) => rewriteComposedSourceParams(
       source,
       (_dataSource, formParams) => Object.entries(formParams).map(([name, value]) => ({ name, value })),
@@ -88,7 +87,7 @@ describe('completeComposedDraft', () => {
       dataSourceParams: [{ name: 'org', value: 'new' }],
     });
     expect(saved.valueConfig.sources[1]).toMatchObject({ x: 10, y: 0, w: 6, h: 4 });
-    expect(saved.valueConfig.seriesVisibility).toBeUndefined();
+    expect(saved.valueConfig).not.toHaveProperty('seriesVisibility');
   });
 
   it('leaves an ordinary line draft unchanged', () => {

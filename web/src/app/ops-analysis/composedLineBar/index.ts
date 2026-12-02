@@ -27,10 +27,8 @@ export {
 
 export type {
   ComposedGeometry,
-  ComposedHiddenSeries,
   ComposedLineBarConfig,
   ComposedLineBarSource,
-  ComposedSeriesVisibility,
   ComposedSourceSlot,
   ComposedValueConfigResult,
   ComposedValueDraft,

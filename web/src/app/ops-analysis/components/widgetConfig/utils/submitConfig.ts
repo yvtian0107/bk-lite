@@ -129,7 +129,6 @@ export interface WidgetConfigFormValues {
   };
   appearance?: ValueConfig['appearance'];
   sources?: Array<Record<string, unknown>>;
-  seriesVisibility?: { hidden?: Array<{ slot?: number; seriesKey?: string }> };
 }
 
 type SubmitDisplayColumn = TableColumnConfigItem & {
@@ -861,7 +860,6 @@ export const buildWidgetSubmitConfig = ({
   if (chartType === 'composedLineBar') {
     const saved = toComposedValueConfig({
       interaction: values.interaction,
-      seriesVisibility: values.seriesVisibility,
       sources: values.sources,
     });
     if (!saved.ok) {
@@ -869,11 +867,7 @@ export const buildWidgetSubmitConfig = ({
     }
     result.chartType = saved.valueConfig.chartType;
     result.sources = saved.valueConfig.sources;
-    if (saved.valueConfig.seriesVisibility) {
-      result.seriesVisibility = saved.valueConfig.seriesVisibility;
-    } else {
-      delete result.seriesVisibility;
-    }
+    delete (result as WidgetConfig & { seriesVisibility?: unknown }).seriesVisibility;
     if (saved.valueConfig.interaction) {
       result.interaction = saved.valueConfig.interaction;
     } else {

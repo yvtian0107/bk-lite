@@ -22,7 +22,6 @@ import {
 const palette = ['#5470C6', '#91CC75', '#FAC858', '#EE6666'];
 
 const saved = toComposedValueConfig({
-  seriesVisibility: { hidden: [{ slot: 0, seriesKey: 'mem' }] },
   sources: [
     {
       chartType: 'bar',
@@ -145,7 +144,7 @@ describe('composeLineBarOption', () => {
     expect(text).not.toContain('ops-reference-guide');
     const left = draw.option.series.find((series) => series.id === 'ops-reference-guide');
     const right = draw.option.series.find((series) => series.id === 'ops-reference-guide:1');
-    expect(guideLabel(left)?.label?.formatter).toBe('警戒');
+    expect(guideLabel(left)?.label?.formatter).toBe('警戒 (延迟)');
     expect(guideLabel(left)?.label?.color).toBe('#dc2626');
     expect(guideLabel(right)?.label?.formatter).toBe('警戒 (流量)');
     expect(guideLabel(right)?.label?.color).toBe('#2563eb');

@@ -379,20 +379,24 @@ interface LabeledGuideLine {
 const labelReferenceLines = (
   groups: readonly BarLineAxisReferenceLines[],
 ): Map<number, LabeledGuideLine[]> => {
-  const seen = new Map<string, number>();
+  const counts = new Map<string, number>();
+  groups.forEach((group) => {
+    group.lines.forEach((line) => {
+      counts.set(line.name, (counts.get(line.name) ?? 0) + 1);
+    });
+  });
   const byAxis = new Map<number, LabeledGuideLine[]>();
   groups.forEach((group) => {
     const yAxisIndex = group.yAxisIndex ?? 0;
     const lines = byAxis.get(yAxisIndex) ?? [];
+    const title = group.mergeTitle?.trim();
     group.lines.forEach((line) => {
-      const count = seen.get(line.name) ?? 0;
-      seen.set(line.name, count + 1);
-      const title = group.mergeTitle?.trim();
+      const collided = (counts.get(line.name) ?? 0) > 1;
       lines.push({
         yAxisIndex,
         value: line.value,
         color: line.color,
-        label: count > 0 && title ? `${line.name} (${title})` : line.name,
+        label: collided && title ? `${line.name} (${title})` : line.name,
       });
     });
     byAxis.set(yAxisIndex, lines);

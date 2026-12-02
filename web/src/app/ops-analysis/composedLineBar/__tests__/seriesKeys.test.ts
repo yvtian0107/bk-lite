@@ -5,28 +5,7 @@ import {
 } from '@/app/ops-analysis/composedLineBar/option';
 import { toComposedValueConfig } from '@/app/ops-analysis/composedLineBar/config';
 import { isReferenceGuideSeriesId } from '@/app/ops-analysis/utils/barLineGuides';
-import { listComposedSeriesKeys } from '@/app/ops-analysis/composedLineBar/seriesKeys';
-
 const cell = { x: 0, y: 0, w: 8, h: 4, groupId: null, mergeTitle: '图' };
-
-describe('listComposedSeriesKeys', () => {
-  it('uses the value field name for a single-value table', () => {
-    expect(listComposedSeriesKeys({
-      dimensionField: 'day',
-      valueFields: ['cpu'],
-    })).toEqual(['cpu']);
-  });
-
-  it('lists long-table series from rows and stays empty without them', () => {
-    const source = { dimensionField: 'day', valueFields: ['n'], seriesField: 'kind' };
-    expect(listComposedSeriesKeys(source)).toEqual([]);
-    expect(listComposedSeriesKeys(source, [
-      { day: 'd1', n: 1, kind: '甲' },
-      { day: 'd2', n: 2, kind: '乙' },
-      { day: 'd3', n: 3, kind: '甲' },
-    ])).toEqual(['甲', '乙']);
-  });
-});
 
 describe('composed series stay addressable by source', () => {
   it('keeps a single-value series under its field name and source slot', () => {

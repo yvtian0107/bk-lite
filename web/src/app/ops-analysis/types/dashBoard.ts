@@ -125,7 +125,6 @@ export interface ValueConfig {
   chartType?: string;
   /** 折线柱状合成图的两路来源。普通图表没有这个字段。 */
   sources?: unknown[];
-  seriesVisibility?: { hidden: Array<{ slot: 0 | 1; seriesKey: string }> };
   sceneWidgetType?: SceneWidgetType;
   networkStatusTopology?: NetworkStatusTopologyConfig;
   relatedTopology?: RelatedTopologyConfig;

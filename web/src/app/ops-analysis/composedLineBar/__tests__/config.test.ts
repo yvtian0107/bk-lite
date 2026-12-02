@@ -81,13 +81,6 @@ const draft = {
     url: 'https://example.com/latency',
     openMode: 'sameTab' as const,
   },
-  seriesVisibility: {
-    hidden: [
-      { slot: 0 as const, seriesKey: 'cpu' },
-      { slot: 1 as const, seriesKey: 'kind-a' },
-      { slot: 0 as const, seriesKey: 'cpu' },
-    ],
-  },
   sources: [lineSource, barSource],
 };
 
@@ -285,7 +278,6 @@ describe('composed line/bar config', () => {
         name: '合成',
         chartType: COMPOSED_LINE_BAR_CHART_TYPE,
         sources: [lineSource, barSource],
-        seriesVisibility: { hidden: [{ slot: 1, seriesKey: 'out' }] },
       },
       chartType: COMPOSED_LINE_BAR_CHART_TYPE,
       showChartThemeMode: false,
