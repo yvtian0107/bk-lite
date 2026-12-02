@@ -41,6 +41,7 @@ import {
 import type { ResponseFieldDefinition } from '@/app/ops-analysis/types/dataSource';
 
 import { alignComposedCategories } from './alignment';
+import { assignComposedSeriesColors } from './seriesColor';
 import type {
   ComposedHiddenSeries,
   ComposedLineBarConfig,
@@ -219,32 +220,7 @@ const paletteAt = (palette: readonly string[], index: number) => (
   palette[index % Math.max(palette.length, 1)] ?? '#000000'
 );
 
-const assignColors = (
-  initiatorCount: number,
-  partnerCount: number,
-  palette: readonly string[],
-): [string[], string[]] => {
-  const initiator = Array.from({ length: initiatorCount }, (_, index) => paletteAt(palette, index));
-  const initiatorUsed = new Set(initiator);
-  const partnerSolo = Array.from({ length: partnerCount }, (_, index) => paletteAt(palette, index));
-  const used = new Set<string>(initiator);
-  partnerSolo.forEach((color) => {
-    if (!initiatorUsed.has(color)) used.add(color);
-  });
-  const partner = partnerSolo.map((color, index) => {
-    if (!initiatorUsed.has(color)) return color;
-    const start = index % Math.max(palette.length, 1);
-    for (let step = 1; step <= palette.length; step += 1) {
-      const next = paletteAt(palette, start + step);
-      if (!used.has(next)) {
-        used.add(next);
-        return next;
-      }
-    }
-    return color;
-  });
-  return [initiator, partner];
-};
+const assignColors = assignComposedSeriesColors;
 
 const suffixPartnerNames = (
   initiator: Array<Omit<NamedSeries, 'color'>>,
@@ -283,6 +259,18 @@ const paintSeries = (
   next.yAxisIndex = yAxisIndex(item.slot);
   if (item.role === 'bar') {
     next.itemStyle = { ...(next.itemStyle ?? {}), color: item.color };
+  }
+  if (item.role === 'line') {
+    next.showSymbol = true;
+    next.showAllSymbol = true;
+    next.symbol = 'emptyCircle';
+    next.symbolSize = style.scale(8);
+    next.itemStyle = { color: item.color };
+    next.lineStyle = {
+      ...(next.lineStyle ?? {}),
+      color: item.color,
+      type: 'solid',
+    };
   }
   return next;
 });

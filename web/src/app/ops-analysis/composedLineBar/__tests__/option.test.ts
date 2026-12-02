@@ -19,7 +19,7 @@ import {
   toComposedValueConfig,
 } from '@/app/ops-analysis/composedLineBar/config';
 
-const palette = ['#111111', '#222222', '#333333', '#444444'];
+const palette = ['#5470C6', '#91CC75', '#FAC858', '#EE6666'];
 
 const saved = toComposedValueConfig({
   seriesVisibility: { hidden: [{ slot: 0, seriesKey: 'mem' }] },
@@ -118,9 +118,19 @@ describe('composeLineBarOption', () => {
       { name: 'cpu (流量)', mark: 'line' },
       { name: 'disk', mark: 'line' },
     ]);
-    expect(draw.colors[0]).toBe('#111111');
-    expect(draw.colors[1]).toBe('#333333');
-    expect(draw.colors[2]).toBe('#444444');
+    expect(draw.colors[0]).toBe('#5470C6');
+    expect(draw.colors[1]).toBe('#FAC858');
+    expect(draw.colors[2]).toBe('#EE6666');
+    expect(drawn[0]?.symbol).toBeUndefined();
+    expect(drawn[1]).toMatchObject({
+      symbol: 'emptyCircle',
+      showSymbol: true,
+      showAllSymbol: true,
+    });
+    expect(drawn[2]).toMatchObject({ symbol: 'emptyCircle', showSymbol: true });
+    expect(drawn[1]?.lineStyle).toMatchObject({ type: 'solid' });
+    expect(drawn[2]?.lineStyle).toMatchObject({ type: 'solid' });
+    expect(drawn[1]?.lineStyle?.type).not.toBe('dashed');
     const text = draw.option.tooltip.formatter([
       { seriesName: 'cpu', seriesIndex: 0, value: 2, axisValueLabel: 'a' },
       { seriesName: 'cpu (流量)', seriesIndex: 1, value: null, axisValueLabel: 'a' },
