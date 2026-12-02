@@ -41,6 +41,7 @@ import {
 import type { ResponseFieldDefinition } from '@/app/ops-analysis/types/dataSource';
 
 import { alignComposedCategories } from './alignment';
+import { resolveComposedLinePointMark } from './lineSymbol';
 import { assignComposedSeriesColors } from './seriesColor';
 import type {
   ComposedHiddenSeries,
@@ -77,11 +78,15 @@ export interface ComposeLineBarOptionInput {
   style?: LineBarSeriesStyle;
   legendSelected?: Record<string, boolean>;
   chrome?: ComposedChartChrome;
+  /** 绘图区宽度。未测量时不缩小圆点。 */
+  plotWidth?: number;
+  screenScale?: number;
 }
 
 export interface ComposedLegendItem {
   name: string;
-  mark: 'line' | 'bar';
+  /** 只有折线传横线。柱不传，沿用普通柱状图的方块。 */
+  mark?: 'line';
 }
 
 export interface ComposedSourceError {
@@ -235,45 +240,58 @@ const suffixPartnerNames = (
   ));
 };
 
+const legendItem = (item: { name: string; role: 'line' | 'bar' }): ComposedLegendItem => (
+  item.role === 'line' ? { name: item.name, mark: 'line' } : { name: item.name }
+);
+
 const paintSeries = (
   series: NamedSeries[],
   categories: string[],
   style: LineBarSeriesStyle,
   yAxisIndex: (slot: ComposedSourceSlot) => number,
-): BuiltLineBarSeries[] => series.map((item) => {
-  const [built] = buildLineBarSeries({
-    data: {
-      categories,
-      series: [{ name: item.name, data: item.data }],
-    },
-    role: item.role,
-    palette: [item.color],
-    singleSeriesName: item.name,
-    style,
+  plotWidth: number,
+  screenScale: number,
+): BuiltLineBarSeries[] => {
+  const lineMark = resolveComposedLinePointMark({
+    plotWidth,
+    categoryCount: categories.length,
+    screenScale,
   });
-  const next = built ?? {
-    name: item.name,
-    type: item.role,
-    data: item.data,
-  };
-  next.yAxisIndex = yAxisIndex(item.slot);
-  if (item.role === 'bar') {
-    next.itemStyle = { ...(next.itemStyle ?? {}), color: item.color };
-  }
-  if (item.role === 'line') {
-    next.showSymbol = true;
-    next.showAllSymbol = true;
-    next.symbol = 'emptyCircle';
-    next.symbolSize = style.scale(8);
-    next.itemStyle = { color: item.color };
-    next.lineStyle = {
-      ...(next.lineStyle ?? {}),
-      color: item.color,
-      type: 'solid',
+  return series.map((item) => {
+    const [built] = buildLineBarSeries({
+      data: {
+        categories,
+        series: [{ name: item.name, data: item.data }],
+      },
+      role: item.role,
+      palette: [item.color],
+      singleSeriesName: item.name,
+      style,
+    });
+    const next = built ?? {
+      name: item.name,
+      type: item.role,
+      data: item.data,
     };
-  }
-  return next;
-});
+    next.yAxisIndex = yAxisIndex(item.slot);
+    if (item.role === 'bar') {
+      next.itemStyle = { ...(next.itemStyle ?? {}), color: item.color };
+    }
+    if (item.role === 'line') {
+      next.showSymbol = lineMark.showSymbol;
+      next.showAllSymbol = lineMark.showAllSymbol;
+      next.symbol = lineMark.symbol;
+      next.symbolSize = lineMark.symbolSize;
+      next.itemStyle = { color: item.color };
+      next.lineStyle = {
+        ...(next.lineStyle ?? {}),
+        color: item.color,
+        type: 'solid',
+      };
+    }
+    return next;
+  });
+};
 
 const defaultChrome = (): ComposedChartChrome => ({
   scale: identity,
@@ -415,12 +433,16 @@ const drawChart = (
   legendSelected: Record<string, boolean> | undefined,
   splitAxis: boolean,
   chrome: ComposedChartChrome,
+  plotWidth: number,
+  screenScale: number,
 ): ComposedChartOption => {
   const painted = paintSeries(
     series,
     categories,
     style,
     (slot) => (splitAxis ? slot : 0),
+    plotWidth,
+    screenScale,
   );
   const stacks = series.map((item) => (
     item.role === 'bar' && readChartDisplay(sources[item.slot]).stackBars
@@ -579,11 +601,13 @@ export const composeLineBarOption = (input: ComposeLineBarOptionInput): Composed
       input.legendSelected,
       false,
       chrome,
+      input.plotWidth ?? Number.POSITIVE_INFINITY,
+      input.screenScale ?? 1,
     );
     return {
       kind: 'chart',
       option,
-      legend: colored.map((item) => ({ name: item.name, mark: item.role })),
+      legend: colored.map(legendItem),
       colors: colored.map((item) => item.color),
       sourceErrors,
     };
@@ -647,11 +671,13 @@ export const composeLineBarOption = (input: ComposeLineBarOptionInput): Composed
     input.legendSelected,
     splitAxis,
     chrome,
+    input.plotWidth ?? Number.POSITIVE_INFINITY,
+    input.screenScale ?? 1,
   );
   return {
     kind: 'chart',
     option,
-    legend: colored.map((item) => ({ name: item.name, mark: item.role })),
+    legend: colored.map(legendItem),
     colors: colored.map((item) => item.color),
     sourceErrors,
   };

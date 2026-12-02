@@ -114,7 +114,7 @@ describe('composeLineBarOption', () => {
     expect(drawn[1]?.data).toEqual([null, 5, 1]);
     expect(drawn[2]?.data).toEqual([null, 0, 2]);
     expect(draw.legend).toEqual([
-      { name: 'cpu', mark: 'bar' },
+      { name: 'cpu' },
       { name: 'cpu (流量)', mark: 'line' },
       { name: 'disk', mark: 'line' },
     ]);
@@ -131,6 +131,7 @@ describe('composeLineBarOption', () => {
     expect(drawn[1]?.lineStyle).toMatchObject({ type: 'solid' });
     expect(drawn[2]?.lineStyle).toMatchObject({ type: 'solid' });
     expect(drawn[1]?.lineStyle?.type).not.toBe('dashed');
+    expect(drawn[1]?.symbolSize).toBe(8);
     const text = draw.option.tooltip.formatter([
       { seriesName: 'cpu', seriesIndex: 0, value: 2, axisValueLabel: 'a' },
       { seriesName: 'cpu (流量)', seriesIndex: 1, value: null, axisValueLabel: 'a' },
@@ -147,6 +148,30 @@ describe('composeLineBarOption', () => {
     expect(guideLabel(left)?.label?.color).toBe('#dc2626');
     expect(guideLabel(right)?.label?.formatter).toBe('警戒 (流量)');
     expect(guideLabel(right)?.label?.color).toBe('#2563eb');
+  });
+
+  it('shrinks hollow circles for a narrower plot and hides them when they would cover the line', () => {
+    const wide = composeLineBarOption(input({ plotWidth: 640 }));
+    const narrow = composeLineBarOption(input({ plotWidth: 280 }));
+    const crowded = composeLineBarOption(input({ plotWidth: 80 }));
+    const lineOf = (draw: ReturnType<typeof composeLineBarOption>) => (
+      draw.option?.series.find((series) => series.type === 'line' && !isReferenceGuideSeriesId(series.id))
+    );
+    const wideLine = lineOf(wide);
+    const narrowLine = lineOf(narrow);
+    const crowdedLine = lineOf(crowded);
+    expect(wideLine).toMatchObject({ showSymbol: true, symbol: 'emptyCircle', symbolSize: 8 });
+    expect(narrowLine?.showSymbol).toBe(true);
+    expect(narrowLine?.symbol).toBe('emptyCircle');
+    expect(narrowLine?.symbolSize).toBeLessThan(wideLine?.symbolSize ?? 0);
+    expect(narrowLine?.lineStyle).toMatchObject({ type: 'solid' });
+    expect(crowdedLine).toMatchObject({
+      showSymbol: false,
+      showAllSymbol: false,
+      symbol: 'emptyCircle',
+      symbolSize: 8,
+    });
+    expect(crowdedLine?.lineStyle).toMatchObject({ type: 'solid' });
   });
 
   it('draws the successful bar when the other source failed', () => {

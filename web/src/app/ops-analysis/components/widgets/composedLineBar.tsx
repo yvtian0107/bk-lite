@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactEcharts from 'echarts-for-react';
 import { Spin } from 'antd';
 import { useChartTooltipWheelScrollRef } from '@/components/echarts-tooltip-card';
@@ -17,6 +17,10 @@ import {
   composeLineBarOption,
   isComposedLineBarRuntimeData,
 } from '@/app/ops-analysis/composedLineBar/option';
+import {
+  estimateComposedPlotWidth,
+  readComposedPlotWidth,
+} from '@/app/ops-analysis/composedLineBar/lineSymbol';
 import { parseComposedLineBarConfig } from '@/app/ops-analysis/composedLineBar/config';
 import {
   getScreenWidgetScale,
@@ -43,8 +47,20 @@ const ComposedLineBar: React.FC<ComposedLineBarProps> = ({
   onReady,
 }) => {
   const { t } = useTranslation();
-  const chartPaneRef = useChartTooltipWheelScrollRef();
+  const bindTooltipPane = useChartTooltipWheelScrollRef();
+  const paneNodeRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<ReactEcharts>(null);
   const [legendSelected, setLegendSelected] = useState<Record<string, boolean>>({});
+  const [plotWidth, setPlotWidth] = useState(0);
+  const setChartPane = useCallback((node: HTMLDivElement | null) => {
+    paneNodeRef.current = node;
+    bindTooltipPane(node);
+  }, [bindTooltipPane]);
+  const publishPlotWidth = useCallback((width: number) => {
+    if (!Number.isFinite(width) || width < 0) return;
+    const next = Math.round(width);
+    setPlotWidth((current) => (current === next ? current : next));
+  }, []);
   const themeName = resolveOpsChartThemeName();
   const usesScreenChartTheme = isScreenChartThemeMode(config?.chartThemeMode);
   const chartTheme = useMemo(
@@ -88,17 +104,45 @@ const ComposedLineBar: React.FC<ComposedLineBarProps> = ({
         scaleFloat: (px) => scaleScreenMetricFloat(px, screenRenderContext),
         theme: chartTheme,
       },
+      plotWidth,
+      screenScale: widgetScale,
     });
   }, [
     chartTheme,
     legendSelected,
     palette,
     parsed,
+    plotWidth,
     runtime,
     screenRenderContext,
     t,
     usesScreenChartTheme,
+    widgetScale,
   ]);
+
+  const syncPlotWidth = useCallback(() => {
+    const measured = readComposedPlotWidth(chartRef.current?.getEchartsInstance?.());
+    if (measured != null) {
+      publishPlotWidth(measured);
+      return;
+    }
+    const node = paneNodeRef.current;
+    if (!node) return;
+    publishPlotWidth(estimateComposedPlotWidth(node.clientWidth, widgetScale));
+  }, [publishPlotWidth, widgetScale]);
+
+  useLayoutEffect(() => {
+    const node = paneNodeRef.current;
+    if (!node) return undefined;
+    syncPlotWidth();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => {
+      syncPlotWidth();
+      requestAnimationFrame(() => syncPlotWidth());
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [syncPlotWidth, draw?.kind]);
 
   useEffect(() => {
     if (loading) return;
@@ -136,11 +180,16 @@ const ComposedLineBar: React.FC<ComposedLineBarProps> = ({
         </div>
       ))}
       <div className="flex min-h-0 flex-1 flex-row">
-        <div ref={chartPaneRef} className="min-h-0 min-w-0 flex-1">
+        <div ref={setChartPane} className="min-h-0 min-w-0 flex-1">
           <ReactEcharts
+            ref={chartRef}
             option={draw.option}
             notMerge={false}
             replaceMerge={COMPOSED_LINE_BAR_REPLACE_MERGE}
+            onChartReady={() => {
+              syncPlotWidth();
+              requestAnimationFrame(() => syncPlotWidth());
+            }}
             style={{ height: '100%', width: '100%' }}
           />
         </div>

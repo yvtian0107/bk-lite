@@ -68,6 +68,25 @@ describe('ops-analysis ChartLegend long labels', () => {
     expect((marks[2] as HTMLElement).style.height).toBe('10px');
   });
 
+  it('draws a composed bar as the same square as an unmarked series and keeps the line stroke', () => {
+    const { container } = render(
+      <ChartLegend
+        data={[
+          { name: '产品需求' },
+          { name: '新建工单数', mark: 'line' },
+        ]}
+        colors={['#5470C6', '#73C0DE']}
+      />,
+    );
+    const marks = container.querySelectorAll('span.inline-block');
+    expect((marks[0] as HTMLElement).style.width).toBe('10px');
+    expect((marks[0] as HTMLElement).style.height).toBe('10px');
+    expect(marks[0]?.className).toMatch(/rounded-sm/);
+    expect((marks[1] as HTMLElement).style.width).toBe('14px');
+    expect((marks[1] as HTMLElement).style.height).toBe('2px');
+    expect(marks[1]?.className).toMatch(/rounded-full/);
+  });
+
   it('scrolls the vertical legend when there are more dimensions than the chart height', () => {
     const { getByTestId } = render(
       <ChartLegend
