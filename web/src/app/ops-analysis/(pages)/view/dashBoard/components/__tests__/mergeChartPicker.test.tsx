@@ -88,12 +88,17 @@ describe('MergeChartPicker', () => {
     const user = userEvent.setup();
     const { onAssess, onCommit } = renderPicker();
     expect(screen.getByText('选择要与「新建」合并的图表')).toBeTruthy();
-    expect(screen.getByRole('radio', { name: /闭环/ }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByText(/请先选择/)).toBeNull();
+    expect(screen.getByRole('radio', { name: '闭环' })).toHaveProperty('checked', false);
     expect(mergeButton()).toHaveProperty('disabled', true);
     expect(onAssess).not.toHaveBeenCalled();
+    const list = screen.getByTestId('merge-chart-list');
+    const footer = document.querySelector('.ant-modal-footer') as HTMLElement;
+    expect(list.contains(mergeButton())).toBe(false);
+    expect(footer.style.marginTop).toBe('16px');
 
-    await user.click(screen.getByRole('radio', { name: /闭环/ }));
-    expect(screen.getByRole('radio', { name: /闭环/ }).getAttribute('aria-checked')).toBe('true');
+    await user.click(screen.getByRole('radio', { name: '闭环' }));
+    expect(screen.getByRole('radio', { name: '闭环' })).toHaveProperty('checked', true);
     expect(onAssess).toHaveBeenCalledTimes(1);
     expect(onAssess).toHaveBeenCalledWith('b');
     expect(screen.queryByRole('alert')).toBeNull();
@@ -130,7 +135,8 @@ describe('MergeChartPicker', () => {
         />
       </IntlProvider>,
     );
-    expect(screen.queryByLabelText('搜索图表')).toBeNull();
+    expect(screen.queryByPlaceholderText('搜索图表')).toBeNull();
+    expect(screen.queryByText('搜索图表')).toBeNull();
 
     const many = [...few, candidate('extra', '工单闭环')];
     rerender(
@@ -146,10 +152,12 @@ describe('MergeChartPicker', () => {
         />
       </IntlProvider>,
     );
-    expect(screen.getByLabelText('搜索图表')).toBeTruthy();
-    await user.type(screen.getByLabelText('搜索图表'), '闭环');
-    expect(screen.getByRole('radio', { name: /工单闭环/ })).toBeTruthy();
-    expect(screen.queryByRole('radio', { name: /图0/ })).toBeNull();
+    const search = screen.getByPlaceholderText('搜索图表');
+    expect(search).toBeTruthy();
+    expect(screen.queryByText('搜索图表')).toBeNull();
+    await user.type(search, '闭环');
+    expect(screen.getByRole('radio', { name: '工单闭环' })).toBeTruthy();
+    expect(screen.queryByRole('radio', { name: '图0' })).toBeNull();
   });
 
   it('shows a unit warning in the same dialog and still allows merge', async () => {
@@ -162,8 +170,10 @@ describe('MergeChartPicker', () => {
         committed,
       })),
     });
-    await user.click(screen.getByRole('radio', { name: /闭环/ }));
-    expect(await screen.findByText(warning)).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: '闭环' }));
+    const warningNode = await screen.findByText(warning);
+    expect(screen.getByTestId('merge-chart-list').contains(warningNode)).toBe(false);
+    expect(screen.getByTestId('merge-chart-feedback').contains(warningNode)).toBe(true);
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(mergeButton()).toHaveProperty('disabled', false);
     expect(onCommit).not.toHaveBeenCalled();
@@ -175,8 +185,11 @@ describe('MergeChartPicker', () => {
     const { onCommit } = renderPicker({
       onAssess: vi.fn(async () => ({ kind: 'refuse', message: refusal })),
     });
-    await user.click(screen.getByRole('radio', { name: /闭环/ }));
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', refusal);
+    await user.click(screen.getByRole('radio', { name: '闭环' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveProperty('textContent', refusal);
+    expect(screen.getByTestId('merge-chart-list').contains(alert)).toBe(false);
+    expect(screen.getByTestId('merge-chart-feedback').contains(alert)).toBe(true);
     expect(mergeButton()).toHaveProperty('disabled', true);
     expect(onCommit).not.toHaveBeenCalled();
   });
@@ -189,15 +202,18 @@ describe('MergeChartPicker', () => {
     expect(onCommit).not.toHaveBeenCalled();
   });
 
-  it('locate asks the canvas to scroll and highlight without merging or assessing', async () => {
+  it('locate selects the row and scrolls to it without merging or closing', async () => {
     const user = userEvent.setup();
-    const { onLocate, onCommit, onAssess } = renderPicker();
+    const { onLocate, onCommit, onAssess, onClose } = renderPicker();
     await user.click(screen.getByRole('button', { name: /定\s*位/ }));
     expect(onLocate).toHaveBeenCalledTimes(1);
     expect(onLocate).toHaveBeenCalledWith('b');
+    expect(onAssess).toHaveBeenCalledTimes(1);
+    expect(onAssess).toHaveBeenCalledWith('b');
+    expect(screen.getByRole('radio', { name: '闭环' })).toHaveProperty('checked', true);
     expect(onCommit).not.toHaveBeenCalled();
-    expect(onAssess).not.toHaveBeenCalled();
-    expect(screen.getByRole('radio', { name: /闭环/ }).getAttribute('aria-checked')).toBe('false');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText('选择要与「新建」合并的图表')).toBeTruthy();
   });
 
   it('waits for the alignment check and explains a failed query', async () => {
@@ -207,7 +223,7 @@ describe('MergeChartPicker', () => {
       resolveAssess = resolve;
     }));
     const { onCommit } = renderPicker({ onAssess });
-    await user.click(screen.getByRole('radio', { name: /闭环/ }));
+    await user.click(screen.getByRole('radio', { name: '闭环' }));
     expect(await screen.findByRole('status')).toHaveProperty('textContent', '正在核对分类轴和单位');
     expect(mergeButton()).toHaveProperty('disabled', true);
     resolveAssess({ kind: 'refuse', message: '有一侧没有查到数据，没有合并，原来的两张图保持不动。' });

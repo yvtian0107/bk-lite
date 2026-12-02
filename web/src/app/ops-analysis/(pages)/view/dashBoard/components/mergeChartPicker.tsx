@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, Input, Modal } from 'antd';
+import { Button, Input, Modal, Radio, Tag } from 'antd';
+import { SearchOutlined } from '@ant-design/icons';
+import EllipsisWithTooltip from '@/components/ellipsis-with-tooltip';
 import { useTranslation } from '@/utils/i18n';
 import type { CommittedMerge } from '@/app/ops-analysis/composedLineBar/merge';
 
@@ -19,7 +21,7 @@ export type MergePickerAssessment =
   | { kind: 'confirm'; messages: string[]; committed: CommittedMerge }
   | { kind: 'refuse'; message: string };
 
-/** 滚动到画布上的卡片外壳，不改变选中，也不合并。 */
+/** 滚动到画布上的卡片外壳。 */
 export const scrollDashboardWidgetIntoView = (node: HTMLElement | null) => {
   if (!node) return;
   const shell = node.closest<HTMLElement>('[data-node-kind="widget"]') ?? node;
@@ -98,6 +100,8 @@ export const MergeChartPicker: React.FC<{
     onCommit(assessment.committed);
   };
 
+  const feedback = checking || assessment?.kind === 'refuse' || assessment?.kind === 'confirm';
+
   return (
     <Modal
       open={open}
@@ -110,38 +114,37 @@ export const MergeChartPicker: React.FC<{
       okButtonProps={{ disabled: !canMerge }}
       onOk={commit}
       onCancel={onClose}
+      styles={{
+        body: { paddingBottom: 4 },
+        footer: { marginTop: 16 },
+      }}
     >
       {candidates.length === 0 ? (
         <p className="m-0 text-(--color-text-1)">{t('dashboard.mergeNoEligible')}</p>
       ) : (
-        <div>
+        <div className="flex flex-col gap-3">
           {showSearch && (
-            <div className="mb-3">
-              <label
-                htmlFor="merge-chart-search"
-                className="mb-1 block text-(--color-text-1)"
-              >
-                {t('dashboard.mergeSearch')}
-              </label>
-              <Input
-                id="merge-chart-search"
-                value={query}
-                allowClear
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </div>
+            <Input
+              allowClear
+              prefix={<SearchOutlined className="text-(--color-text-3)" />}
+              placeholder={t('dashboard.mergeSearch')}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
           )}
           {visible.length === 0 ? (
             <p className="m-0 text-(--color-text-1)">{t('dashboard.mergeSearchEmpty')}</p>
           ) : (
-            <div className="flex max-h-80 flex-col gap-2 overflow-y-auto" role="radiogroup">
+            <div
+              data-testid="merge-chart-list"
+              className="flex max-h-80 flex-col overflow-y-auto pb-1"
+              role="radiogroup"
+            >
               {visible.map((candidate) => {
                 const selected = selectedId === candidate.id;
                 return (
                   <div
                     key={candidate.id}
-                    role="radio"
-                    aria-checked={selected}
                     tabIndex={0}
                     onClick={() => selectCandidate(candidate.id)}
                     onKeyDown={(event) => {
@@ -152,25 +155,35 @@ export const MergeChartPicker: React.FC<{
                     }}
                     className={
                       selected
-                        ? 'flex items-center gap-3 rounded-md border-2 border-(--color-primary) px-3 py-2'
-                        : 'flex items-center gap-3 rounded-md border border-(--color-border) px-3 py-2'
+                        ? 'flex min-w-0 cursor-pointer items-center gap-2 rounded-md bg-(--color-primary-bg) px-2 py-1.5'
+                        : 'flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-(--color-fill-2)'
                     }
                   >
-                    <span className="min-w-0 flex-1 truncate text-(--color-text-1)">
-                      {candidate.title}
-                    </span>
-                    <span className="shrink-0 text-(--color-text-2)">
-                      {chartTypeLabel(candidate.chartType, t)}
-                    </span>
+                    <Radio
+                      checked={selected}
+                      aria-label={candidate.title}
+                      tabIndex={-1}
+                      onClick={(event) => event.stopPropagation()}
+                      onChange={() => selectCandidate(candidate.id)}
+                    />
+                    <EllipsisWithTooltip
+                      text={candidate.title}
+                      className="min-w-0 flex-1 truncate text-(--color-text-1)"
+                    />
+                    <Tag className="m-0 shrink-0">{chartTypeLabel(candidate.chartType, t)}</Tag>
                     {candidate.unit ? (
-                      <span className="shrink-0 text-(--color-text-2)">
+                      <Tag className="m-0 shrink-0">
                         {t('dashboard.mergeCandidateUnit', undefined, { unit: candidate.unit })}
-                      </span>
+                      </Tag>
                     ) : null}
                     <Button
+                      type="link"
+                      size="small"
+                      className="shrink-0 !h-auto !px-0 !text-(--color-text-3)"
                       onClick={(event) => {
                         event.stopPropagation();
                         onLocate(candidate.id);
+                        selectCandidate(candidate.id);
                       }}
                     >
                       {t('dashboard.mergeLocate')}
@@ -180,21 +193,25 @@ export const MergeChartPicker: React.FC<{
               })}
             </div>
           )}
-          {checking && (
-            <p className="mb-0 mt-3 text-(--color-text-1)" role="status">
-              {t('dashboard.mergeChecking')}
-            </p>
-          )}
-          {assessment?.kind === 'refuse' && (
-            <p className="mb-0 mt-3 text-(--color-error)" role="alert">
-              {assessment.message}
-            </p>
-          )}
-          {assessment?.kind === 'confirm' && (
-            <div className="mt-3 flex flex-col gap-2" role="status">
-              {assessment.messages.map((message) => (
-                <p key={message} className="m-0 text-(--color-text-1)">{message}</p>
-              ))}
+          {feedback && (
+            <div data-testid="merge-chart-feedback" className="shrink-0">
+              {checking && (
+                <p className="m-0 text-(--color-text-1)" role="status">
+                  {t('dashboard.mergeChecking')}
+                </p>
+              )}
+              {assessment?.kind === 'refuse' && (
+                <p className="m-0 text-(--color-error)" role="alert">
+                  {assessment.message}
+                </p>
+              )}
+              {assessment?.kind === 'confirm' && (
+                <div className="flex flex-col gap-2" role="status">
+                  {assessment.messages.map((message) => (
+                    <p key={message} className="m-0 text-(--color-text-1)">{message}</p>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
