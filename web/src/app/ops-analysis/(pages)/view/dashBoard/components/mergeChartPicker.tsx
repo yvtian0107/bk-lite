@@ -82,7 +82,6 @@ export const MergeChartPicker: React.FC<{
     const request = requestRef.current + 1;
     requestRef.current = request;
     setSelectedId(id);
-    setAssessment(null);
     setChecking(true);
     void onAssess(id).then((result) => {
       if (!mountedRef.current || requestRef.current !== request) return;
@@ -100,7 +99,7 @@ export const MergeChartPicker: React.FC<{
     onCommit(assessment.committed);
   };
 
-  const feedback = checking || assessment?.kind === 'refuse' || assessment?.kind === 'confirm';
+  const feedback = assessment?.kind === 'refuse' || assessment?.kind === 'confirm';
 
   return (
     <Modal
@@ -111,7 +110,7 @@ export const MergeChartPicker: React.FC<{
       title={t('dashboard.mergeSelectTitle', undefined, { name: initiatorTitle })}
       okText={t('dashboard.mergeConfirm')}
       cancelText={t('common.cancel')}
-      okButtonProps={{ disabled: !canMerge }}
+      okButtonProps={{ disabled: !canMerge, loading: checking }}
       onOk={commit}
       onCancel={onClose}
       styles={{
@@ -195,11 +194,6 @@ export const MergeChartPicker: React.FC<{
           )}
           {feedback && (
             <div data-testid="merge-chart-feedback" className="shrink-0">
-              {checking && (
-                <p className="m-0 text-(--color-text-1)" role="status">
-                  {t('dashboard.mergeChecking')}
-                </p>
-              )}
               {assessment?.kind === 'refuse' && (
                 <p className="m-0 text-(--color-error)" role="alert">
                   {assessment.message}

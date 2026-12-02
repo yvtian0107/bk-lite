@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import React from 'react';
@@ -102,6 +102,8 @@ describe('MergeChartPicker', () => {
     expect(onAssess).toHaveBeenCalledTimes(1);
     expect(onAssess).toHaveBeenCalledWith('b');
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('正在核对分类轴和单位')).toBeNull();
+    expect(screen.queryByTestId('merge-chart-feedback')).toBeNull();
     expect(mergeButton()).toHaveProperty('disabled', false);
 
     expect(onCommit).not.toHaveBeenCalled();
@@ -216,7 +218,7 @@ describe('MergeChartPicker', () => {
     expect(screen.getByText('选择要与「新建」合并的图表')).toBeTruthy();
   });
 
-  it('waits for the alignment check and explains a failed query', async () => {
+  it('keeps merge disabled with a spinner and no checking line while the result is pending', async () => {
     const user = userEvent.setup();
     let resolveAssess: (value: MergePickerAssessment) => void = () => undefined;
     const onAssess = vi.fn(() => new Promise<MergePickerAssessment>((resolve) => {
@@ -224,11 +226,47 @@ describe('MergeChartPicker', () => {
     }));
     const { onCommit } = renderPicker({ onAssess });
     await user.click(screen.getByRole('radio', { name: '闭环' }));
-    expect(await screen.findByRole('status')).toHaveProperty('textContent', '正在核对分类轴和单位');
+    expect(screen.queryByText('正在核对分类轴和单位')).toBeNull();
+    expect(screen.queryByTestId('merge-chart-feedback')).toBeNull();
     expect(mergeButton()).toHaveProperty('disabled', true);
+    expect(mergeButton().className).toMatch(/ant-btn-loading/);
     resolveAssess({ kind: 'refuse', message: '有一侧没有查到数据，没有合并，原来的两张图保持不动。' });
-    expect(await screen.findByRole('alert')).toBeTruthy();
+    const alert = await screen.findByRole('alert');
+    expect(screen.getByTestId('merge-chart-list').contains(alert)).toBe(false);
+    expect(screen.getByTestId('merge-chart-feedback').contains(alert)).toBe(true);
+    expect(mergeButton()).toHaveProperty('disabled', true);
     expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it('replaces the previous note only after the next result arrives', async () => {
+    const user = userEvent.setup();
+    const warning = '两个图表的单位不同，数值会分到左右两个轴。';
+    let resolveNext: (value: MergePickerAssessment) => void = () => undefined;
+    const onAssess = vi.fn()
+      .mockResolvedValueOnce({ kind: 'confirm', messages: [warning], committed })
+      .mockImplementationOnce(() => new Promise<MergePickerAssessment>((resolve) => {
+        resolveNext = resolve;
+      }));
+    renderPicker({
+      candidates: [candidate('b', '闭环', 'bar'), candidate('c', '流量', 'line')],
+      onAssess,
+    });
+    await user.click(screen.getByRole('radio', { name: '闭环' }));
+    expect(await screen.findByText(warning)).toBeTruthy();
+
+    await user.click(screen.getByRole('radio', { name: '流量' }));
+    expect(screen.getByText(warning)).toBeTruthy();
+    expect(screen.queryByText('正在核对分类轴和单位')).toBeNull();
+    expect(mergeButton()).toHaveProperty('disabled', true);
+    expect(mergeButton().className).toMatch(/ant-btn-loading/);
+
+    resolveNext({ kind: 'ready', committed });
+    await waitFor(() => {
+      expect(screen.queryByText(warning)).toBeNull();
+    });
+    expect(screen.queryByText('正在核对分类轴和单位')).toBeNull();
+    expect(screen.queryByTestId('merge-chart-feedback')).toBeNull();
+    expect(mergeButton()).toHaveProperty('disabled', false);
   });
 });
 
