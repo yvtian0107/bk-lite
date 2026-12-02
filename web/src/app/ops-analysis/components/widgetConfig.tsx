@@ -118,6 +118,7 @@ import {
   availableConfigSections,
   emptySectionErrorFlags,
   hiddenComposedSourceErrorSlot,
+  planComposedSourceValidationFailure,
   planValidationFailure,
   sectionErrorFlagsFromNames,
   type ConfigSection,
@@ -1727,11 +1728,21 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
         clearUnappliedConfigChange();
       }
     } catch (error) {
-      if (chartType === 'composedLineBar') {
-        const slot = hiddenComposedSourceErrorSlot(error, composedSlot);
-        if (slot != null) setComposedSlot(slot);
-      }
-      const plan = planValidationFailure({
+      const switchedSlot = chartType === 'composedLineBar'
+        ? hiddenComposedSourceErrorSlot(error, composedSlot)
+        : null;
+      if (switchedSlot != null) setComposedSlot(switchedSlot);
+      const focusSlot = chartType === 'composedLineBar'
+        ? (switchedSlot ?? composedSlot)
+        : null;
+      const plan = (focusSlot == null
+        ? null
+        : planComposedSourceValidationFailure({
+          error,
+          slot: focusSlot,
+          current: activeSection,
+          available: sections,
+        })) ?? planValidationFailure({
         error,
         current: activeSection,
         available: sections,

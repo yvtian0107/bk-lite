@@ -234,6 +234,56 @@ describe('composed config confirm', () => {
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
+  it('shows the switched source interaction error when the other source failed on data', async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    render(
+      <ViewConfig
+        open
+        item={{
+          i: 'composed-both',
+          x: 0,
+          y: 0,
+          w: 8,
+          h: 6,
+          name: '合成',
+          description: '',
+          valueConfig: {
+            chartType: 'composedLineBar',
+            sources: [
+              source({ mergeTitle: '延迟', chartType: 'bar', dataSource: undefined }),
+              source({
+                mergeTitle: '流量',
+                chartType: 'line',
+                x: 8,
+                interaction: {
+                  kind: 'data',
+                  name: '打开',
+                  url: 'javascript:alert(1)',
+                  openMode: 'sameTab',
+                },
+              }),
+            ],
+          },
+        }}
+        onConfirm={onConfirm}
+        onClose={() => undefined}
+        dataSourceManager={manager as never}
+      />,
+    );
+    expect(await screen.findByText('延迟')).toBeTruthy();
+    await user.click(screen.getByTestId('widget-config-apply'));
+    await waitFor(() => {
+      expect(selectedSegmentText()).toContain('流量');
+      expect(document.querySelector('.ant-tabs-tab-active')?.textContent).toContain('dashboard.interactionTab');
+      visibleError('dashboard.interactionUrlBlocked');
+    });
+    expect(selectedSegmentText()).not.toContain('延迟');
+    expect(screen.getByText('common.selectTip').closest('.hidden')).not.toBeNull();
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(screen.getByTestId('widget-config-apply')).toBeTruthy();
+  });
+
   it('saves when both sources are valid', async () => {
     const user = userEvent.setup();
     const onConfirm = renderComposed({});

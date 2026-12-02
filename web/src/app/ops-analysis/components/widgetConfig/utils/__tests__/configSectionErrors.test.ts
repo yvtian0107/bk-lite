@@ -4,6 +4,7 @@ import {
   availableConfigSections,
   pickConfigErrorSection,
   hiddenComposedSourceErrorSlot,
+  planComposedSourceValidationFailure,
   planValidationFailure,
   sectionErrorFlagsFromNames,
   sectionForConfigField,
@@ -110,6 +111,47 @@ describe('pickConfigErrorSection', () => {
       }),
       null,
     );
+  });
+});
+
+describe('planComposedSourceValidationFailure', () => {
+  const available = availableConfigSections({
+    variant: 'drawer',
+    showSingleStyle: false,
+  });
+
+  it('opens the target source interaction tab when the other source only failed on data', () => {
+    const plan = planComposedSourceValidationFailure({
+      error: {
+        errorFields: [
+          { name: ['sources', 0, 'dataSource'], errors: ['required'] },
+          { name: ['sources', 1, 'interaction', 'url'], errors: ['blocked'] },
+        ],
+      },
+      slot: 1,
+      current: 'data',
+      available,
+    });
+    assert.equal(plan?.section, 'interaction');
+    assert.deepEqual(plan?.namePath, ['sources', 1, 'interaction', 'url']);
+    assert.equal(plan?.errors.data, false);
+    assert.equal(plan?.errors.interaction, true);
+  });
+
+  it('stays on data when the source being shown failed there', () => {
+    const plan = planComposedSourceValidationFailure({
+      error: {
+        errorFields: [
+          { name: ['sources', 0, 'dataSource'], errors: ['required'] },
+          { name: ['sources', 1, 'interaction', 'url'], errors: ['blocked'] },
+        ],
+      },
+      slot: 0,
+      current: 'data',
+      available,
+    });
+    assert.equal(plan?.section, 'data');
+    assert.deepEqual(plan?.namePath, ['sources', 0, 'dataSource']);
   });
 });
 
