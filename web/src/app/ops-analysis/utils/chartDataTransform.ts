@@ -821,6 +821,42 @@ export class ChartDataTransformer {
     );
   }
 
+  private static valueFieldsOf(
+    plan: Exclude<ReturnType<typeof planLineBarMapping>, { kind: 'none' | 'conflict' | 'incomplete' | 'long' }>,
+  ): string[] {
+    if (plan.kind === 'wide') return plan.valueFields;
+    return plan.valueField ? [plan.valueField] : [];
+  }
+
+  /**
+   * 不拆系列的一侧。另一边也不拆时逐行画点；另一边按系列拆开时按分类加总。
+   * 一个或多个数值字段都走这条，不因为多选就改成透视留空。
+   */
+  private static unsplitSideChart(
+    rows: Array<Record<string, unknown>>,
+    plan: Exclude<ReturnType<typeof planLineBarMapping>, { kind: 'none' | 'conflict' | 'incomplete' | 'long' }>,
+    labels: Record<string, string> | undefined,
+    side: string,
+    mode: 'row' | 'sum',
+  ): LineBarChartData {
+    const fields = this.valueFieldsOf(plan);
+    const charts = fields.map((field) => (
+      mode === 'row'
+        ? this.rowMeasureSeries(rows, plan.dimensionField, field, labels, side)
+        : this.repeatedCategoryMeasure(
+          rows,
+          plan.dimensionField,
+          field,
+          seriesLabelForField(field, labels),
+          `${side}:${field}`,
+        )
+    ));
+    return {
+      categories: charts[0]?.categories ?? [],
+      series: charts.flatMap((chart) => chart.series ?? []),
+    };
+  }
+
   private static combineOverlayCharts(
     main: LineBarChartData,
     overlay: LineBarChartData,
@@ -865,19 +901,27 @@ export class ChartDataTransformer {
       || overlayPlan.kind === 'wide'
       || overlayPlan.kind === 'long'
     ) {
-      // 两边都不拆系列时，沿用未叠加的逐行画点。按分类收成一格会把长表里不同的读数留空。
-      if (
-        (plan.kind === 'legacy' || plan.kind === 'single')
-        && (overlayPlan.kind === 'legacy' || overlayPlan.kind === 'single')
-      ) {
-        return this.combineOverlayCharts(
-          this.rowMeasureSeries(rows, plan.dimensionField, plan.valueField, mapping?.fieldLabels, 'main'),
-          this.rowMeasureSeries(rows, overlayPlan.dimensionField, overlayPlan.valueField, mapping?.fieldLabels, 'overlay'),
-        );
-      }
+      const mainLong = plan.kind === 'long';
+      const overlayLong = overlayPlan.kind === 'long';
       return this.combineOverlayCharts(
-        this.chartFromPlan(rows, plan, mapping?.fieldLabels, 'main'),
-        this.chartFromPlan(rows, overlayPlan, mapping?.fieldLabels, 'overlay'),
+        mainLong
+          ? this.chartFromPlan(rows, plan, mapping?.fieldLabels, 'main')
+          : this.unsplitSideChart(
+            rows,
+            plan,
+            mapping?.fieldLabels,
+            'main',
+            overlayLong ? 'sum' : 'row',
+          ),
+        overlayLong
+          ? this.chartFromPlan(rows, overlayPlan, mapping?.fieldLabels, 'overlay')
+          : this.unsplitSideChart(
+            rows,
+            overlayPlan,
+            mapping?.fieldLabels,
+            'overlay',
+            mainLong ? 'sum' : 'row',
+          ),
       );
     }
     if (plan.kind === 'legacy' || plan.kind === 'single') {

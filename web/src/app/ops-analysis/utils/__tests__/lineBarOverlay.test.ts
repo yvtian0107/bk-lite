@@ -104,6 +104,33 @@ test('saving still requires a category and one main value', () => {
   });
   assert.equal(onlyOverlay.error, 'chartRoleFieldsRequired');
 
+  const bareOverlay = buildWidgetSubmitConfig({
+    showChartThemeMode: false,
+    showTableFilterFields: false,
+    selectedFields: [],
+    thresholdColors: [],
+    filterBindings: {},
+    displayColumns: [],
+    filterFields: [],
+    actions: [],
+    chartType: 'line',
+    values: {
+      name: '工单',
+      chartType: 'line',
+      overlayFields: ['count', 'desk'],
+      overlaySeriesField: 'os',
+      overlayRightAxis: true,
+      overlayUnit: '次',
+    },
+  });
+  assert.equal(bareOverlay.error, undefined);
+  assert.equal(bareOverlay.config?.overlayFields, undefined);
+  assert.equal(bareOverlay.config?.overlaySeriesField, undefined);
+  assert.equal(bareOverlay.config?.overlayRightAxis, undefined);
+  assert.equal(bareOverlay.config?.overlayUnit, undefined);
+  assert.equal('overlayFields' in (bareOverlay.config ?? {}), false);
+  assert.equal('overlayRightAxis' in (bareOverlay.config ?? {}), false);
+
   const saved = buildWidgetSubmitConfig({
     showChartThemeMode: false,
     showTableFilterFields: false,
@@ -355,6 +382,43 @@ test('an unsplit side sums each category when the other side splits by series', 
     mainSums.series?.filter((series) => series.overlay).map((series) => series.name),
     ['linux', 'windows', 'mac'],
   );
+});
+
+test('several value fields follow the same row and sum rules as one value field', () => {
+  const rows = [
+    { business: '支付', os: 'linux', count: 10, desk: 1 },
+    { business: '支付', os: 'windows', count: 30, desk: 4 },
+    { business: '订单', os: 'linux', count: 5, desk: 2 },
+  ];
+  const plain = ChartDataTransformer.transformToLineBarData(rows, {
+    dimensionField: 'business',
+    valueField: 'count',
+  });
+  const rowed = ChartDataTransformer.transformToLineBarData(rows, {
+    dimensionField: 'business',
+    valueField: 'count',
+    overlayFields: ['count', 'desk'],
+  });
+  assert.deepEqual(rowed.categories, plain.categories);
+  assert.deepEqual(rowed.series?.[0]?.data, plain.values);
+  assert.deepEqual(rowed.series?.[0]?.data, [10, 30, 5]);
+  assert.deepEqual(rowed.series?.filter((series) => series.overlay).map((series) => [series.name, series.data]), [
+    ['count', [10, 30, 5]],
+    ['desk', [1, 4, 2]],
+  ]);
+
+  const summed = ChartDataTransformer.transformToLineBarData(rows, {
+    dimensionField: 'business',
+    valueField: 'count',
+    seriesField: 'os',
+    overlayFields: ['count', 'desk'],
+  });
+  assert.deepEqual(summed.categories, ['支付', '订单']);
+  assert.deepEqual(summed.series?.filter((series) => series.overlay).map((series) => [series.name, series.data]), [
+    ['count', [40, 5]],
+    ['desk', [5, 2]],
+  ]);
+  assert.deepEqual(summed.series?.find((series) => series.name === 'linux')?.data, [10, 5]);
 });
 
 test('a time category skips count and sort for the overlaid chart', () => {

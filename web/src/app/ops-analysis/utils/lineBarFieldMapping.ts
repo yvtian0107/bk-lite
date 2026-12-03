@@ -310,6 +310,15 @@ export const persistLineBarOverlay = (
   overlayDecimalPlaces?: number;
 } => {
   const dimensionField = trimLineBarField(values.dimensionField);
+  const userListedValues = Array.isArray(values.valueFields);
+  const listedValues = userListedValues
+    ? normalizeLineBarFieldList(values.valueFields)
+    : [];
+  const legacyValue = trimLineBarField(values.valueField);
+  const mainValues = listedValues.length > 0
+    ? listedValues
+    : (!userListedValues && legacyValue ? [legacyValue] : []);
+  if (mainValues.length === 0) return {};
   const overlayFields = normalizeLineBarFieldList(values.overlayFields)
     .filter((field) => field !== dimensionField);
   if (overlayFields.length === 0) return {};

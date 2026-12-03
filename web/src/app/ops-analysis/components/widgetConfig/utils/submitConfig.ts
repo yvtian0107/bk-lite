@@ -927,14 +927,12 @@ export const buildWidgetSubmitConfig = ({
       return { error: 'lineBarSeriesFieldConflict' };
     }
     const overlay = persistLineBarOverlay(values);
-    result.overlayFields = overlay.overlayFields;
-    result.overlaySeriesField = overlay.overlaySeriesField;
-    if (!result.overlaySeriesField) delete result.overlaySeriesField;
-    result.overlayRightAxis = overlay.overlayRightAxis;
-    result.overlayUnit = overlay.overlayUnit;
-    result.overlayUnitId = overlay.overlayUnitId;
-    result.overlayConversionFactor = overlay.overlayConversionFactor;
-    result.overlayDecimalPlaces = overlay.overlayDecimalPlaces;
+    const overlayRecord = overlay as Record<string, unknown>;
+    const resultRecord = result as unknown as Record<string, unknown>;
+    for (const key of LINE_BAR_OVERLAY_KEYS) {
+      if (overlayRecord[key] === undefined) delete resultRecord[key];
+      else resultRecord[key] = overlayRecord[key];
+    }
   }
 
   if (chartType === 'pie') {
