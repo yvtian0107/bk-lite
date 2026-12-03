@@ -42,6 +42,8 @@ export interface BuiltLineBarSeries {
 export interface BuildLineBarSeriesInput {
   data: LineBarChartData;
   role: 'line' | 'bar';
+  /** 带 overlay 标记的系列用这个形状。缺省时仍全部用 role。 */
+  overlayRole?: 'line' | 'bar';
   palette: readonly string[];
   singleSeriesName: string;
   style: LineBarSeriesStyle;
@@ -162,16 +164,18 @@ const paletteColor = (palette: readonly string[], index: number) => (
 export const buildLineBarSeries = ({
   data,
   role,
+  overlayRole,
   palette,
   singleSeriesName,
   style,
 }: BuildLineBarSeriesInput): BuiltLineBarSeries[] => {
   if (data.series) {
-    return data.series.map((item, index) => (
-      role === 'line'
+    return data.series.map((item, index) => {
+      const painted = item.overlay && overlayRole ? overlayRole : role;
+      return painted === 'line'
         ? lineSeries(item.name, item.data, item.points, paletteColor(palette, index), style)
-        : barSeries(item.name, item.data, item.points, style)
-    ));
+        : barSeries(item.name, item.data, item.points, style);
+    });
   }
   const raw = data.values ?? [];
   return [

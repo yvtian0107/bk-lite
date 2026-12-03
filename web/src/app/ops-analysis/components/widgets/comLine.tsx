@@ -4,8 +4,17 @@ import { Spin } from 'antd';
 import { randomColorForLegend } from '@/app/ops-analysis/utils/randomColorForChart';
 import { applyBarLineGuides, withoutReferenceGuideSeries } from '@/app/ops-analysis/utils/barLineGuides';
 import { ChartDataTransformer } from '@/app/ops-analysis/utils/chartDataTransform';
-import { readChartDisplay } from '@/app/ops-analysis/utils/chartDisplay';
+import { CHART_DISPLAY_I18N, readChartDisplay } from '@/app/ops-analysis/utils/chartDisplay';
 import { buildLineBarSeries } from '@/app/ops-analysis/utils/lineBarSeries';
+import {
+  hasOverlaySeries,
+  lineBarPointFormat,
+  lineBarTooltipMarkerRadius,
+  overlaySeriesStack,
+  overlayValueFormat,
+  planLineBarYAxis,
+  presentConfiguredLineBar,
+} from '@/app/ops-analysis/utils/lineBarOverlay';
 import {
   resolveDataLinkTooltipTheme,
   shouldShowDataLinkHint,
@@ -107,8 +116,17 @@ const TrendLine: React.FC<TrendLineProps> = ({
     [config, dataSource?.field_schema],
   );
   const chartData = useMemo(
-    () => ChartDataTransformer.transformToLineBarData(rawData, fieldMapping),
-    [fieldMapping, rawData],
+    () => presentConfiguredLineBar(
+      ChartDataTransformer.transformToLineBarData(rawData, fieldMapping),
+      config,
+      {
+        rawData,
+        mapping: fieldMapping,
+        otherName: t(CHART_DISPLAY_I18N.other),
+        chartType: 'line',
+      },
+    ),
+    [config, fieldMapping, rawData, t],
   );
   const isDataReady = chartData.categories.length > 0;
   const openTrendRef = useRef<(offsetX: number, offsetY: number) => void>(() => {});
@@ -302,8 +320,8 @@ const TrendLine: React.FC<TrendLineProps> = ({
           params.forEach((param: any) => {
             content += `
               <div ${ECHARTS_AXIS_TOOLTIP_SERIES_ATTR}="${Number.isInteger(param.seriesIndex) ? param.seriesIndex : ''}" style="${axisTooltipSeriesColorStyle(param.color)}display: flex; align-items: center; margin-bottom: ${scaleScreenMetric(AXIS_TOOLTIP_ROW_GAP_PX, screenRenderContext)}px;">
-                <span style="display: inline-block; width: ${markerSize}px; height: ${markerSize}px; background-color: ${param.color}; border-radius: 50%; margin-right: ${markerGap}px;"></span>
-                <span>${param.seriesName}: ${formatVisibleChartValue(param.value, config)}</span>
+                <span style="display: inline-block; width: ${markerSize}px; height: ${markerSize}px; background-color: ${param.color}; border-radius: ${hasOverlaySeries(chartData) ? lineBarTooltipMarkerRadius(param.seriesType, scaleScreenMetric(2, screenRenderContext)) : '50%'}; margin-right: ${markerGap}px;"></span>
+                <span>${param.seriesName}: ${formatVisibleChartValue(param.value, hasOverlaySeries(chartData) ? lineBarPointFormat(config, chartData?.series?.[param.seriesIndex]) : config)}</span>
               </div>`;
           });
 
@@ -391,28 +409,18 @@ const TrendLine: React.FC<TrendLineProps> = ({
       },
     };
 
-    // 根据数据类型设置 series
-    // 自动双Y轴：当多系列最大值差距超过20倍时启用
-    const DUAL_AXIS_THRESHOLD = 20;
-    let useDualAxis = false;
-    let largeSeriesIndices: number[] = [];
-
-    if (chartData && chartData.series && chartData.series.length >= 2) {
-      const seriesMaxValues = chartData.series.map((item: any) => {
-        const nums = (item.data || []).filter((v: any) => typeof v === 'number' && v > 0);
-        return nums.length > 0 ? Math.max(...nums) : 0;
-      });
-      const maxVal = Math.max(...seriesMaxValues);
-      const minVal = Math.min(...seriesMaxValues.filter((v: number) => v > 0));
-      if (minVal > 0 && maxVal / minVal >= DUAL_AXIS_THRESHOLD) {
-        useDualAxis = true;
-        // 把最大值最大的那些系列放左轴，其余放右轴
-        const threshold = maxVal / DUAL_AXIS_THRESHOLD;
-        largeSeriesIndices = seriesMaxValues
-          .map((v: number, i: number) => (v >= threshold ? i : -1))
-          .filter((i: number) => i >= 0);
-      }
-    }
+    const axisPlan = chartData?.series
+      ? planLineBarYAxis({
+        chartType: 'line',
+        series: chartData.series,
+        rightAxis: config?.overlayRightAxis === true,
+      })
+      : { mode: 'single' as const, yAxisIndex: [] as number[] };
+    const useDualAxis = axisPlan.mode !== 'single';
+    const rightFormat = axisPlan.mode === 'overlay' ? overlayValueFormat(config) : config;
+    const rightAxisName = axisPlan.mode === 'overlay'
+      ? getLineBarYAxisName(rightFormat)
+      : yAxisName;
 
     if (useDualAxis) {
       // 双Y轴配置
@@ -442,7 +450,7 @@ const TrendLine: React.FC<TrendLineProps> = ({
         },
         {
           type: 'value',
-          name: yAxisName,
+          name: rightAxisName,
           nameGap: 6,
           nameTextStyle: {
             color: chartTheme.axisLabelColor,
@@ -452,7 +460,7 @@ const TrendLine: React.FC<TrendLineProps> = ({
           axisTick: { show: false },
           axisLine: { show: false },
           axisLabel: {
-            formatter: (value: number) => formatLineBarAxisTick(value, config),
+            formatter: (value: number) => formatLineBarAxisTick(value, rightFormat),
             textStyle: {
               color: chartTheme.axisLabelColor,
               fontSize: scaleScreenMetric(11, screenRenderContext),
@@ -481,23 +489,28 @@ const TrendLine: React.FC<TrendLineProps> = ({
         ? chartData
         : { ...chartData, values: chartData?.values ?? [] },
       role: 'line',
+      overlayRole: 'bar',
       palette: chartColors,
       singleSeriesName: t('topology.treeValueTitle'),
       style: lineStyle,
     });
     if (chartData?.series) {
       built.series.forEach((series: { yAxisIndex?: number }, index: number) => {
-        series.yAxisIndex = useDualAxis && !largeSeriesIndices.includes(index) ? 1 : 0;
+        series.yAxisIndex = axisPlan.yAxisIndex[index] ?? 0;
       });
     }
 
+    const display = readChartDisplay(config);
+    const overlay = hasOverlaySeries(chartData);
     applyBarLineGuides({
       series: built.series,
       yAxis: Array.isArray(built.yAxis) ? built.yAxis[0] : built.yAxis,
+      ...(Array.isArray(built.yAxis) ? { yAxes: built.yAxis } : {}),
     }, {
       chart: 'line',
-      display: readChartDisplay(config),
+      display,
       data: chartData,
+      ...(overlay ? { seriesStack: overlaySeriesStack(built.series, display.stackBars === true) } : {}),
       thresholdColors: config?.thresholdColors,
       scale: (px) => scaleScreenMetric(px, screenRenderContext),
       scaleFloat: (px) => scaleScreenMetricFloat(px, screenRenderContext),

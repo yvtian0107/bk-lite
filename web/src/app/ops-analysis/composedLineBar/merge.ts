@@ -12,6 +12,7 @@ import {
   isDashboardWidgetItem,
 } from '@/app/ops-analysis/utils/dashboardGroups';
 import {
+  activeOverlayFields,
   planLineBarMapping,
   toLineBarFieldMapping,
 } from '@/app/ops-analysis/utils/lineBarFieldMapping';
@@ -111,6 +112,7 @@ export const listMergeCandidates = (
 export const isMergeableLineBarConfig = (valueConfig: unknown): boolean => {
   if (!isRecord(valueConfig)) return false;
   if (valueConfig.chartType !== 'line' && valueConfig.chartType !== 'bar') return false;
+  if (activeOverlayFields(valueConfig).length > 0) return false;
   const plan = planLineBarMapping(valueConfig);
   return plan.kind !== 'incomplete' && plan.kind !== 'conflict';
 };

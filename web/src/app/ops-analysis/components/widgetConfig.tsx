@@ -102,6 +102,7 @@ import {
 } from './widgetConfig/utils/columnProbing';
 import { buildRoleFieldOptions } from './widgetConfig/utils/chartFieldOptions';
 import { ChartRoleFieldsSection, buildChartRoleFields } from './widgetConfig/sections/chartRoleFieldsSection';
+import { LineBarOverlayFields } from './widgetConfig/sections/lineBarOverlayFields';
 import { ComposedLineBarFields, ComposedSourceSwitch } from './widgetConfig/sections/composedLineBarFields';
 import { composedSlotRows } from '@/app/ops-analysis/composedLineBar/seriesKeys';
 import { PieScalarFieldsSection } from './widgetConfig/sections/pieScalarFieldsSection';
@@ -2141,6 +2142,16 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
                 roles={chartRoleFields}
                 loadingFields={loadingRoleFields}
                 onRefreshFields={fetchRoleFields}
+              />
+            )}
+
+            {(chartType === 'line' || chartType === 'bar') && (
+              <LineBarOverlayFields
+                t={t}
+                chartType={chartType}
+                selectedDataSource={selectedDataSource}
+                options={lineBarValueOptions}
+                loadingFields={loadingRoleFields}
               />
             )}
 

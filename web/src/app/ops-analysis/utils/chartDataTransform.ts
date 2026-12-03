@@ -7,6 +7,7 @@ import {
   type ChartLinkPoint,
 } from '@/app/ops-analysis/utils/interactionLink';
 import {
+  activeOverlayFields,
   hasExplicitLineBarMapping,
   implicitNameValueSeriesMapping,
   lineBarValueFieldsParse,
@@ -36,6 +37,8 @@ export interface SeriesDataItem {
   name: string;
   data: Array<number | null>;
   points?: ChartLinkPoint[];
+  /** 同一查询里的叠加系列。缺省表示主系列。 */
+  overlay?: true;
 }
 
 export interface LineBarChartData {
@@ -57,6 +60,8 @@ export interface ChartFieldMapping {
   valueFields?: string[];
   /** 按取值拆系列。与两个及以上数值字段不能同时使用。 */
   seriesField?: string;
+  /** 同一查询的叠加数值列。选了 seriesField 时转换忽略它。 */
+  overlayFields?: string[];
   /** 仅转换时使用，不入库。数值字段 key → 图例名。 */
   fieldLabels?: Record<string, string>;
   pieScalarFields?: PieScalarField[];
@@ -575,7 +580,7 @@ export class ChartDataTransformer {
       name: string;
       raw: unknown;
     }>,
-    seriesOrder: Array<{ id: string; name: string }> | null,
+    seriesOrder: Array<{ id: string; name: string; overlay?: true }> | null,
   ): LineBarChartData {
     const shouldFormatAsTime = this.shouldFormatAsTimeDimension(
       rows.map((row) => row[dimensionField]),
@@ -625,16 +630,15 @@ export class ChartDataTransformer {
 
     return {
       categories: categorySlots.map((category) => category.label),
-      series: slots.map((slot) => ({
-        name: slot.name,
-        data: categorySlots.map((category) => {
+      series: slots.map((slot) => {
+        const data = categorySlots.map((category) => {
           const hit = hits.get(category.key)?.get(slot.id);
           if (!hit || hit.count !== 1) {
             return null;
           }
           return hit.numeric;
-        }),
-        points: categorySlots.map((category) => {
+        });
+        const points = categorySlots.map((category) => {
           const hit = hits.get(category.key)?.get(slot.id);
           if (!hit || hit.count !== 1) {
             return this.linkPoint({
@@ -654,8 +658,11 @@ export class ChartDataTransformer {
             raw: hit.raw,
             row: hit.row,
           });
-        }),
-      })),
+        });
+        return slot.overlay
+          ? { name: slot.name, data, points, overlay: true as const }
+          : { name: slot.name, data, points };
+      }),
     };
   }
 
@@ -669,6 +676,38 @@ export class ChartDataTransformer {
     }
 
     const rows = unwrapTopNData(rawData).filter(isPlainRecord);
+    const overlayFields = activeOverlayFields(mapping);
+    if (
+      overlayFields.length > 0
+      && (plan.kind === 'legacy' || plan.kind === 'single' || plan.kind === 'wide')
+    ) {
+      const mainFields = (plan.kind === 'wide' ? plan.valueFields : [plan.valueField])
+        .filter(Boolean);
+      if (mainFields.length === 0) {
+        return { categories: [], values: [] };
+      }
+      const slots = [
+        ...mainFields.map((field) => ({
+          id: field,
+          name: seriesLabelForField(field, mapping?.fieldLabels),
+        })),
+        ...overlayFields.map((field) => ({
+          id: field,
+          name: seriesLabelForField(field, mapping?.fieldLabels),
+          overlay: true as const,
+        })),
+      ];
+      return this.transformMappedPivotedSeries(
+        rows,
+        plan.dimensionField,
+        (row) => slots.map((slot) => ({
+          id: slot.id,
+          name: slot.name,
+          raw: row[slot.id],
+        })),
+        slots,
+      );
+    }
     if (plan.kind === 'legacy' || plan.kind === 'single') {
       return this.transformMappedSingleSeries(rows, plan.dimensionField, plan.valueField);
     }
@@ -857,6 +896,14 @@ export class ChartDataTransformer {
 
       if (!transformedData.categories || transformedData.categories.length === 0) {
         return { isValid: false, message: errorMessage || 'dashboard.dataFormatMismatch' };
+      }
+
+      const overlay = activeOverlayFields(mapping);
+      if (overlay.length > 0) {
+        const overlayRows = unwrapTopNData(rawData).filter(isPlainRecord);
+        if (!lineBarValueFieldsParse(overlayRows, overlay)) {
+          return { isValid: false, message: 'dashboard.lineBarValueFieldNotNumeric' };
+        }
       }
 
       if (plan.kind === 'legacy') {

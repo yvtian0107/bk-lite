@@ -11,6 +11,7 @@ export interface LineBarFieldMappingInput {
   valueField?: string;
   valueFields?: string[];
   seriesField?: string;
+  overlayFields?: string[];
   fieldLabels?: Record<string, string>;
 }
 
@@ -194,6 +195,7 @@ export const toLineBarFieldMapping = (
     valueField: config?.valueField,
     valueFields: config?.valueFields,
     seriesField: config?.seriesField,
+    overlayFields: config?.overlayFields,
     ...(Object.keys(fieldLabels).length > 0 ? { fieldLabels } : {}),
   };
 };
@@ -278,7 +280,74 @@ export interface LineBarFormFields {
   valueField?: string;
   valueFields?: string[];
   seriesField?: string;
+  overlayFields?: string[];
+  overlayRightAxis?: boolean;
+  overlayUnit?: string;
+  overlayUnitId?: string;
+  overlayConversionFactor?: number;
+  overlayDecimalPlaces?: number;
 }
+
+/**
+ * 系列字段把表拆成多条同形状系列，第一版不能再叠另一种形状。
+ * 叠加列不能占用分类或主数值。右轴关闭时不写这一侧的单位。
+ */
+export const persistLineBarOverlay = (
+  values: LineBarFormFields,
+): {
+  overlayFields?: string[];
+  overlayRightAxis?: true;
+  overlayUnit?: string;
+  overlayUnitId?: string;
+  overlayConversionFactor?: number;
+  overlayDecimalPlaces?: number;
+} => {
+  const dimensionField = trimLineBarField(values.dimensionField);
+  const userListedValues = Array.isArray(values.valueFields);
+  const listedValues = userListedValues
+    ? normalizeLineBarFieldList(values.valueFields)
+    : [];
+  const legacyValue = trimLineBarField(values.valueField);
+  const valueFields = listedValues.length > 0
+    ? listedValues
+    : (!userListedValues && legacyValue ? [legacyValue] : []);
+  const seriesField = trimLineBarField(values.seriesField);
+  if (seriesField) return {};
+  const occupied = new Set([dimensionField, ...valueFields].filter(Boolean));
+  const overlayFields = normalizeLineBarFieldList(values.overlayFields)
+    .filter((field) => !occupied.has(field));
+  if (overlayFields.length === 0) return {};
+  const rightAxis = values.overlayRightAxis === true;
+  const overlayUnit = trimLineBarField(values.overlayUnit);
+  const overlayUnitId = trimLineBarField(values.overlayUnitId);
+  const conversion = values.overlayConversionFactor;
+  const places = values.overlayDecimalPlaces;
+  return {
+    overlayFields,
+    ...(rightAxis ? { overlayRightAxis: true as const } : {}),
+    ...(rightAxis && overlayUnit ? { overlayUnit } : {}),
+    ...(rightAxis && overlayUnitId ? { overlayUnitId } : {}),
+    ...(rightAxis && typeof conversion === 'number' && Number.isFinite(conversion)
+      ? { overlayConversionFactor: conversion }
+      : {}),
+    ...(rightAxis && typeof places === 'number' && Number.isFinite(places)
+      ? { overlayDecimalPlaces: places }
+      : {}),
+  };
+};
+
+/** 选了系列字段，或列已经用作分类/主数值时，叠加列不参与转换。 */
+export const activeOverlayFields = (
+  mapping?: LineBarFieldMappingInput,
+): string[] => {
+  if (trimLineBarField(mapping?.seriesField)) return [];
+  const occupied = new Set([
+    trimLineBarField(mapping?.dimensionField),
+    ...resolveLineBarValueFields(mapping),
+  ].filter(Boolean));
+  return normalizeLineBarFieldList(mapping?.overlayFields)
+    .filter((field) => !occupied.has(field));
+};
 
 export const persistLineBarFormFields = (
   values: LineBarFormFields,

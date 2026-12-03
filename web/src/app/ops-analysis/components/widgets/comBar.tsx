@@ -6,10 +6,18 @@ import { ChartDataTransformer } from '@/app/ops-analysis/utils/chartDataTransfor
 import { applyBarLineGuides, withoutReferenceGuideSeries } from '@/app/ops-analysis/utils/barLineGuides';
 import {
   CHART_DISPLAY_I18N,
-  presentBar,
   readChartDisplay,
 } from '@/app/ops-analysis/utils/chartDisplay';
 import { buildLineBarSeries } from '@/app/ops-analysis/utils/lineBarSeries';
+import {
+  hasOverlaySeries,
+  lineBarPointFormat,
+  lineBarTooltipMarkerRadius,
+  overlaySeriesStack,
+  overlayValueFormat,
+  planLineBarYAxis,
+  presentConfiguredLineBar,
+} from '@/app/ops-analysis/utils/lineBarOverlay';
 import {
   resolveDataLinkTooltipTheme,
   shouldShowDataLinkHint,
@@ -102,16 +110,17 @@ const BarChart: React.FC<BarChartProps> = ({
     [config, dataSource?.field_schema],
   );
   const chartData = useMemo(
-    () => presentBar(
+    () => presentConfiguredLineBar(
       ChartDataTransformer.transformToLineBarData(rawData, fieldMapping),
-      readChartDisplay(config),
+      config,
       {
         rawData,
         mapping: fieldMapping,
         otherName: t(CHART_DISPLAY_I18N.other),
+        chartType: 'bar',
       },
     ),
-    [config?.displayLimit, config?.sortByValue, fieldMapping, rawData, t],
+    [config, fieldMapping, rawData, t],
   );
   const isDataReady = chartData.categories.length > 0;
   const openTrendRef = useRef<(offsetX: number, offsetY: number) => void>(() => {});
@@ -211,8 +220,8 @@ const BarChart: React.FC<BarChartProps> = ({
           params.forEach((param: any) => {
             content += `
               <div ${ECHARTS_AXIS_TOOLTIP_SERIES_ATTR}="${Number.isInteger(param.seriesIndex) ? param.seriesIndex : ''}" style="${axisTooltipSeriesColorStyle(param.color)}display: flex; align-items: center; margin-bottom: ${scaleScreenMetric(AXIS_TOOLTIP_ROW_GAP_PX, screenRenderContext)}px;">
-                <span style="display: inline-block; width: ${markerSize}px; height: ${markerSize}px; background-color: ${param.color}; border-radius: ${scaleScreenMetric(2, screenRenderContext)}px; margin-right: ${markerGap}px;"></span>
-                <span>${param.seriesName}: ${formatVisibleChartValue(param.value, config)}</span>
+                <span style="display: inline-block; width: ${markerSize}px; height: ${markerSize}px; background-color: ${param.color}; border-radius: ${hasOverlaySeries(chartData) ? lineBarTooltipMarkerRadius(param.seriesType, scaleScreenMetric(2, screenRenderContext)) : `${scaleScreenMetric(2, screenRenderContext)}px`}; margin-right: ${markerGap}px;"></span>
+                <span>${param.seriesName}: ${formatVisibleChartValue(param.value, hasOverlaySeries(chartData) ? lineBarPointFormat(config, chartData?.series?.[param.seriesIndex]) : config)}</span>
               </div>`;
           });
 
@@ -300,11 +309,37 @@ const BarChart: React.FC<BarChartProps> = ({
       },
     };
 
+    const axisPlan = chartData?.series
+      ? planLineBarYAxis({
+        chartType: 'bar',
+        series: chartData.series,
+        rightAxis: config?.overlayRightAxis === true,
+      })
+      : { mode: 'single' as const, yAxisIndex: [] as number[] };
+    if (axisPlan.mode === 'overlay') {
+      const rightFormat = overlayValueFormat(config);
+      const left = built.yAxis;
+      built.yAxis = [
+        left,
+        {
+          ...left,
+          name: getLineBarYAxisName(rightFormat),
+          axisLabel: {
+            ...left.axisLabel,
+            formatter: (value: number) => formatLineBarAxisTick(value, rightFormat),
+          },
+          splitLine: { show: false },
+        },
+      ];
+      built.grid.right = scaleScreenMetric(40, screenRenderContext);
+    }
+
     built.series = buildLineBarSeries({
       data: chartData?.series
         ? chartData
         : { ...chartData, values: chartData?.values ?? [] },
       role: 'bar',
+      overlayRole: 'line',
       palette: chartColors,
       singleSeriesName: t('topology.treeValueTitle'),
       style: {
@@ -320,11 +355,23 @@ const BarChart: React.FC<BarChartProps> = ({
         barShadowColor: chartTheme.barShadowColor,
       },
     });
+    if (axisPlan.mode === 'overlay') {
+      built.series.forEach((series: { yAxisIndex?: number }, index: number) => {
+        series.yAxisIndex = axisPlan.yAxisIndex[index] ?? 0;
+      });
+    }
 
-    applyBarLineGuides(built, {
+    const display = readChartDisplay(config);
+    const overlay = hasOverlaySeries(chartData);
+    applyBarLineGuides({
+      series: built.series,
+      yAxis: Array.isArray(built.yAxis) ? built.yAxis[0] : built.yAxis,
+      ...(Array.isArray(built.yAxis) ? { yAxes: built.yAxis } : {}),
+    }, {
       chart: 'bar',
-      display: readChartDisplay(config),
+      display,
       data: chartData,
+      ...(overlay ? { seriesStack: overlaySeriesStack(built.series, display.stackBars === true) } : {}),
       thresholdColors: config?.thresholdColors,
       scale: (px) => scaleScreenMetric(px, screenRenderContext),
       scaleFloat: (px) => scaleScreenMetricFloat(px, screenRenderContext),

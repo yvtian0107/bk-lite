@@ -41,7 +41,8 @@ import {
 } from '@/app/ops-analysis/utils/application3DWallConfig';
 import { applyChartDisplay } from '@/app/ops-analysis/utils/chartDisplay';
 import { toComposedValueConfig } from '@/app/ops-analysis/composedLineBar/config';
-import { persistLineBarFormFields } from '@/app/ops-analysis/utils/lineBarFieldMapping';
+import { persistLineBarFormFields, persistLineBarOverlay } from '@/app/ops-analysis/utils/lineBarFieldMapping';
+import { LINE_BAR_OVERLAY_KEYS } from '@/app/ops-analysis/utils/lineBarOverlay';
 import {
   persistSingleValueStyle,
   type SingleValueStyleConfig,
@@ -81,6 +82,12 @@ export interface WidgetConfigFormValues {
   valueField?: string;
   valueFields?: string[];
   seriesField?: string;
+  overlayFields?: string[];
+  overlayRightAxis?: boolean;
+  overlayUnit?: string;
+  overlayUnitId?: string;
+  overlayConversionFactor?: number;
+  overlayDecimalPlaces?: number;
   pieScalarFields?: Array<{ field?: string; label?: string }>;
   displayLimit?: number;
   sortByValue?: boolean;
@@ -513,6 +520,11 @@ export const omitForeignChartTypeFields = <T extends object>(
     delete next.cardList;
   }
   delete next.actions;
+  if (chartType !== 'line' && chartType !== 'bar') {
+    for (const key of LINE_BAR_OVERLAY_KEYS) {
+      delete next[key];
+    }
+  }
   if (chartType !== 'single' && chartType !== 'gauge') {
     delete next.scalarCalc;
   }
@@ -569,6 +581,12 @@ export const dashboardWidgetValueConfigPatch = (
     valueField: config.valueField,
     valueFields: config.valueFields,
     seriesField: config.seriesField,
+    overlayFields: config.overlayFields,
+    overlayRightAxis: config.overlayRightAxis,
+    overlayUnit: config.overlayUnit,
+    overlayUnitId: config.overlayUnitId,
+    overlayConversionFactor: config.overlayConversionFactor,
+    overlayDecimalPlaces: config.overlayDecimalPlaces,
     pieScalarFields: config.pieScalarFields,
     multiValueLabelField: config.multiValueLabelField,
     multiValueValueField: config.multiValueValueField,
@@ -640,10 +658,14 @@ const SCREEN_OPTIONAL_KEYS_CLEARED_WHEN_ABSENT = [
   'valueField',
   'valueFields',
   'seriesField',
+  ...LINE_BAR_OVERLAY_KEYS,
   'nodeGraphTargetPortField',
 ] as const;
 
-const isBlankOptionalValue = (value: unknown) => {
+const isBlankOptionalValue = (value: unknown, key?: string) => {
+  if (key === 'overlayRightAxis') {
+    return value !== true;
+  }
   if (value == null) {
     return true;
   }
@@ -673,9 +695,18 @@ export const mergeScreenWidgetValueConfig = (
   for (const key of SCREEN_OPTIONAL_KEYS_CLEARED_WHEN_ABSENT) {
     if (
       !Object.prototype.hasOwnProperty.call(submitted, key)
-      || isBlankOptionalValue(merged[key])
+      || isBlankOptionalValue(merged[key], key)
     ) {
       delete merged[key];
+    }
+  }
+
+  if (chartType === 'line' || chartType === 'bar') {
+    const overlay = persistLineBarOverlay(submitted) as Record<string, unknown>;
+    const record = merged as Record<string, unknown>;
+    for (const key of LINE_BAR_OVERLAY_KEYS) {
+      if (overlay[key] === undefined) delete record[key];
+      else record[key] = overlay[key];
     }
   }
 
@@ -890,6 +921,13 @@ export const buildWidgetSubmitConfig = ({
     result.valueField = persisted.fields.valueField;
     result.valueFields = persisted.fields.valueFields;
     result.seriesField = persisted.fields.seriesField;
+    const overlay = persistLineBarOverlay(values);
+    result.overlayFields = overlay.overlayFields;
+    result.overlayRightAxis = overlay.overlayRightAxis;
+    result.overlayUnit = overlay.overlayUnit;
+    result.overlayUnitId = overlay.overlayUnitId;
+    result.overlayConversionFactor = overlay.overlayConversionFactor;
+    result.overlayDecimalPlaces = overlay.overlayDecimalPlaces;
   }
 
   if (chartType === 'pie') {
