@@ -221,10 +221,17 @@ export const buildLineBarCsvTable = (
   );
   const seriesFormat = (series: { overlay?: true }) => lineBarPointFormat(config, series);
   if (chart.series?.length) {
+    const seen = new Map<string, number>();
+    const headers = chart.series.map((series) => {
+      const header = appendUnit(series.name || labels.seriesValue, seriesFormat(series));
+      const count = (seen.get(header) ?? 0) + 1;
+      seen.set(header, count);
+      return count === 1 ? header : `${header} ${count}`;
+    });
     return {
       headers: [
         dimensionLabel,
-        ...chart.series.map((series) => appendUnit(series.name || labels.seriesValue, seriesFormat(series))),
+        ...headers,
       ],
       rows: chart.categories.map((category, index) => [
         category,

@@ -2152,6 +2152,7 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
                 chartType={chartType}
                 selectedDataSource={selectedDataSource}
                 options={lineBarValueOptions}
+                fieldOptions={roleFieldOptions}
                 loadingFields={loadingRoleFields}
                 resetToken={open ? configReloadKey : 'closed'}
               />

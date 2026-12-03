@@ -163,6 +163,7 @@ export const widgetContractDigest = (config: ValueConfig | undefined): string =>
   valueFields: config?.valueFields || [],
   seriesField: config?.seriesField || '',
   overlayFields: config?.overlayFields || [],
+  overlaySeriesField: config?.overlaySeriesField || '',
   overlayRightAxis: config?.overlayRightAxis === true,
   overlayUnit: config?.overlayUnit || '',
   overlayUnitId: config?.overlayUnitId || '',

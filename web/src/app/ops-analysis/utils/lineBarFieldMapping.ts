@@ -12,6 +12,8 @@ export interface LineBarFieldMappingInput {
   valueFields?: string[];
   seriesField?: string;
   overlayFields?: string[];
+  /** 叠加按该字段取值拆系列。缺席表示叠加不拆系列。 */
+  overlaySeriesField?: string;
   fieldLabels?: Record<string, string>;
 }
 
@@ -196,6 +198,7 @@ export const toLineBarFieldMapping = (
     valueFields: config?.valueFields,
     seriesField: config?.seriesField,
     overlayFields: config?.overlayFields,
+    overlaySeriesField: config?.overlaySeriesField,
     ...(Object.keys(fieldLabels).length > 0 ? { fieldLabels } : {}),
   };
 };
@@ -281,6 +284,7 @@ export interface LineBarFormFields {
   valueFields?: string[];
   seriesField?: string;
   overlayFields?: string[];
+  overlaySeriesField?: string;
   overlayRightAxis?: boolean;
   overlayUnit?: string;
   overlayUnitId?: string;
@@ -289,13 +293,16 @@ export interface LineBarFormFields {
 }
 
 /**
- * 系列字段把表拆成多条同形状系列，第一版不能再叠另一种形状。
- * 叠加列不能占用分类或主数值。右轴关闭时不写这一侧的单位。
+ * 叠加是与主图共用分类轴的第二套映射。
+ * 数值列可以和主图重复，系列字段不能等于分类字段，也不能等于已选的叠加数值。
+ * 多个叠加数值和叠加系列字段同时出现时不写系列，交给保存校验报冲突。
+ * 右轴关闭时不写这一侧的单位。
  */
 export const persistLineBarOverlay = (
   values: LineBarFormFields,
 ): {
   overlayFields?: string[];
+  overlaySeriesField?: string;
   overlayRightAxis?: true;
   overlayUnit?: string;
   overlayUnitId?: string;
@@ -303,20 +310,14 @@ export const persistLineBarOverlay = (
   overlayDecimalPlaces?: number;
 } => {
   const dimensionField = trimLineBarField(values.dimensionField);
-  const userListedValues = Array.isArray(values.valueFields);
-  const listedValues = userListedValues
-    ? normalizeLineBarFieldList(values.valueFields)
-    : [];
-  const legacyValue = trimLineBarField(values.valueField);
-  const valueFields = listedValues.length > 0
-    ? listedValues
-    : (!userListedValues && legacyValue ? [legacyValue] : []);
-  const seriesField = trimLineBarField(values.seriesField);
-  if (seriesField) return {};
-  const occupied = new Set([dimensionField, ...valueFields].filter(Boolean));
   const overlayFields = normalizeLineBarFieldList(values.overlayFields)
-    .filter((field) => !occupied.has(field));
+    .filter((field) => field !== dimensionField);
   if (overlayFields.length === 0) return {};
+  const rawSeries = trimLineBarField(values.overlaySeriesField);
+  const seriesCollides = Boolean(
+    rawSeries && (rawSeries === dimensionField || overlayFields.includes(rawSeries)),
+  );
+  const overlaySeriesField = !seriesCollides && overlayFields.length < 2 ? rawSeries : '';
   const rightAxis = values.overlayRightAxis === true;
   const overlayUnit = trimLineBarField(values.overlayUnit);
   const overlayUnitId = trimLineBarField(values.overlayUnitId);
@@ -324,6 +325,7 @@ export const persistLineBarOverlay = (
   const places = values.overlayDecimalPlaces;
   return {
     overlayFields,
+    ...(overlaySeriesField ? { overlaySeriesField } : {}),
     ...(rightAxis ? { overlayRightAxis: true as const } : {}),
     ...(rightAxis && overlayUnit ? { overlayUnit } : {}),
     ...(rightAxis && overlayUnitId ? { overlayUnitId } : {}),
@@ -336,17 +338,35 @@ export const persistLineBarOverlay = (
   };
 };
 
-/** 选了系列字段，或列已经用作分类/主数值时，叠加列不参与转换。 */
+/**
+ * 叠加数值列。可以与主图数值重复。分类字段除外。
+ * 主图系列字段不再让这些列失效。
+ */
 export const activeOverlayFields = (
   mapping?: LineBarFieldMappingInput,
 ): string[] => {
-  if (trimLineBarField(mapping?.seriesField)) return [];
-  const occupied = new Set([
-    trimLineBarField(mapping?.dimensionField),
-    ...resolveLineBarValueFields(mapping),
-  ].filter(Boolean));
+  const dimensionField = trimLineBarField(mapping?.dimensionField);
   return normalizeLineBarFieldList(mapping?.overlayFields)
-    .filter((field) => !occupied.has(field));
+    .filter((field) => field !== dimensionField);
+};
+
+/** 把叠加数值和系列交给主图同一套互斥规则。分类轴用主图的。 */
+export const planOverlayMapping = (
+  mapping?: LineBarFieldMappingInput,
+): LineBarMappingPlan => {
+  const dimensionField = trimLineBarField(mapping?.dimensionField);
+  const overlayFields = activeOverlayFields(mapping);
+  if (overlayFields.length === 0) return { kind: 'none' };
+  const rawSeries = trimLineBarField(mapping?.overlaySeriesField);
+  const seriesField = rawSeries && rawSeries !== dimensionField && !overlayFields.includes(rawSeries)
+    ? rawSeries
+    : '';
+  return planLineBarMapping({
+    dimensionField,
+    valueFields: overlayFields,
+    seriesField: seriesField || undefined,
+    fieldLabels: mapping?.fieldLabels,
+  });
 };
 
 export const persistLineBarFormFields = (

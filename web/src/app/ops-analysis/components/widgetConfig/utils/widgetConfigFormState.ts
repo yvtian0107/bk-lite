@@ -260,6 +260,7 @@ function buildClearedChartDependentFormFields() {
     valueFields: [] as string[],
     seriesField: undefined,
     overlayFields: [] as string[],
+    overlaySeriesField: undefined,
     overlayRightAxis: false,
     overlayUnit: undefined,
     overlayUnitId: undefined,
@@ -461,10 +462,17 @@ export function applyOpenedValueConfigToFormValues(
   }
   const openedSeries = valueConfig?.seriesField?.trim() || '';
   formValues.seriesField = openedSeries || undefined;
-  const openedOverlay = openedSeries
-    ? []
-    : normalizeLineBarFieldList(valueConfig?.overlayFields);
+  const dimensionField = valueConfig?.dimensionField?.trim() || '';
+  const openedOverlay = normalizeLineBarFieldList(valueConfig?.overlayFields)
+    .filter((field) => field !== dimensionField);
   formValues.overlayFields = openedOverlay;
+  const openedOverlaySeries = valueConfig?.overlaySeriesField?.trim() || '';
+  formValues.overlaySeriesField = openedOverlay.length > 0
+    && openedOverlaySeries
+    && openedOverlaySeries !== dimensionField
+    && !openedOverlay.includes(openedOverlaySeries)
+    ? openedOverlaySeries
+    : undefined;
   formValues.overlayRightAxis = openedOverlay.length > 0 && valueConfig?.overlayRightAxis === true;
   formValues.overlayUnit = openedOverlay.length > 0 ? valueConfig?.overlayUnit : undefined;
   formValues.overlayUnitId = openedOverlay.length > 0 ? valueConfig?.overlayUnitId : undefined;

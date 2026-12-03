@@ -15,6 +15,7 @@ import { resolveComposedLinePointMark } from '@/app/ops-analysis/composedLineBar
 
 export const LINE_BAR_OVERLAY_KEYS = [
   'overlayFields',
+  'overlaySeriesField',
   'overlayRightAxis',
   'overlayUnit',
   'overlayUnitId',

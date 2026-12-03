@@ -67,7 +67,9 @@ describe('LineBarOverlayFields', () => {
     expect(expanded()).toBe(true);
     expect(screen.getByTestId('line-bar-overlay-chevron').className).not.toContain('-rotate-90');
     expect(screen.getByTestId('line-bar-overlay-summary', { hidden: true }).hidden).toBe(true);
-    expect(screen.getByText('dashboard.overlayFields')).toBeTruthy();
+    expect(screen.getByText('dashboard.lineBarValueFields')).toBeTruthy();
+    expect(screen.getByText('dashboard.lineBarSeriesField')).toBeTruthy();
+    expect(screen.queryByText('dashboard.lineBarCategoryField')).toBeNull();
     expect(screen.queryByText('dashboard.overlayRightAxis')).toBeNull();
   });
 
@@ -93,7 +95,8 @@ describe('LineBarOverlayFields', () => {
     expect(screen.getByText('dashboard.overlayLineTitle')).toBeTruthy();
     expect(expanded()).toBe(false);
     fireEvent.click(toggle());
-    expect(screen.getByText('dashboard.overlayFields')).toBeTruthy();
+    expect(screen.getByText('dashboard.lineBarValueFields')).toBeTruthy();
+    expect(screen.getByText('dashboard.lineBarSeriesField')).toBeTruthy();
     expect(screen.queryByText('dashboard.overlayRightAxis')).toBeNull();
     expect(screen.queryByText('dashboard.stackBars')).toBeNull();
 
@@ -212,7 +215,7 @@ describe('LineBarOverlayFields', () => {
     expect(numericSettingsLabelKey('pie', true)).toBe('dashboard.numericSettings');
   });
 
-  it('clears and disables the overlay when a series field is selected', async () => {
+  it('keeps the overlay when the main chart uses a series field', async () => {
     let formApi: ReturnType<typeof Form.useForm>[0] | undefined;
     const Ready = () => {
       const [form] = Form.useForm();
@@ -223,7 +226,10 @@ describe('LineBarOverlayFields', () => {
         <Form
           form={form}
           initialValues={{
+            dimensionField: 'month',
+            seriesField: 'stage',
             overlayFields: ['desk'],
+            overlaySeriesField: 'created',
             overlayRightAxis: true,
             overlayUnit: '次',
           }}
@@ -241,16 +247,16 @@ describe('LineBarOverlayFields', () => {
       );
     };
     render(<Ready />);
+    expect(formApi?.getFieldValue('overlayFields')).toEqual(['desk']);
+    expect(formApi?.getFieldValue('overlaySeriesField')).toBe('created');
+    expect(formApi?.getFieldValue('overlayRightAxis')).toBe(true);
+    expect(formApi?.getFieldValue('overlayUnit')).toBe('次');
+    expect(screen.getByTestId('line-bar-overlay-summary').textContent).toBe('工位 · created');
     await act(async () => {
-      formApi?.setFieldValue('seriesField', 'stage');
+      formApi?.setFieldValue('seriesField', 'defect');
     });
-    await waitFor(() => {
-      expect(formApi?.getFieldValue('overlayFields')).toEqual([]);
-    });
-    expect(formApi?.getFieldValue('overlayRightAxis')).toBe(false);
-    expect(formApi?.getFieldValue('overlayUnit')).toBeUndefined();
-    expect(screen.getByTestId('line-bar-overlay-summary').textContent).toBe('');
-    expect(document.querySelector('.ant-select-disabled')).toBeTruthy();
+    expect(formApi?.getFieldValue('overlayFields')).toEqual(['desk']);
+    expect(document.querySelector('.ant-select-disabled')).toBeNull();
   });
 
   it('opens a collapsed overlay and scrolls to a right-axis field that failed validation', async () => {

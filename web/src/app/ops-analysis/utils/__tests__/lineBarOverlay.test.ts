@@ -63,14 +63,14 @@ const mapping = {
   overlayFields: ['desk', 'defect'],
 };
 
-test('overlay fields stay off the main value list and cannot reuse a chosen column', () => {
+test('overlay values may repeat the main metric and ignore the category column', () => {
   assert.deepEqual(
     activeOverlayFields({
       dimensionField: 'month',
       valueFields: ['created'],
       overlayFields: ['created', 'month', 'desk', 'desk'],
     }),
-    ['desk'],
+    ['created', 'desk'],
   );
   assert.deepEqual(
     activeOverlayFields({
@@ -79,7 +79,7 @@ test('overlay fields stay off the main value list and cannot reuse a chosen colu
       seriesField: 'stage',
       overlayFields: ['desk'],
     }),
-    [],
+    ['desk'],
   );
 });
 
@@ -133,16 +133,48 @@ test('saving still requires a category and one main value', () => {
   assert.equal(saved.config?.overlayDecimalPlaces, 1);
 });
 
-test('a series field clears the overlay instead of saving both', () => {
+test('a main series field no longer clears the overlay', () => {
   const saved = persistLineBarOverlay({
     dimensionField: 'month',
     valueFields: ['created'],
     seriesField: 'stage',
-    overlayFields: ['desk'],
+    overlayFields: ['created', 'desk'],
+    overlaySeriesField: 'team',
     overlayRightAxis: true,
     overlayUnit: '次',
   });
-  assert.deepEqual(saved, {});
+  assert.deepEqual(saved.overlayFields, ['created', 'desk']);
+  assert.equal(saved.overlaySeriesField, undefined);
+  assert.equal(saved.overlayRightAxis, true);
+  const withSeries = persistLineBarOverlay({
+    dimensionField: 'month',
+    valueField: 'created',
+    seriesField: 'stage',
+    overlayFields: ['desk'],
+    overlaySeriesField: 'team',
+  });
+  assert.deepEqual(withSeries.overlayFields, ['desk']);
+  assert.equal(withSeries.overlaySeriesField, 'team');
+  const conflict = buildWidgetSubmitConfig({
+    showChartThemeMode: false,
+    showTableFilterFields: false,
+    selectedFields: [],
+    thresholdColors: [],
+    filterBindings: {},
+    displayColumns: [],
+    filterFields: [],
+    actions: [],
+    chartType: 'line',
+    values: {
+      name: '工单',
+      chartType: 'line',
+      dimensionField: 'month',
+      valueField: 'created',
+      overlayFields: ['desk', 'defect'],
+      overlaySeriesField: 'team',
+    },
+  });
+  assert.equal(conflict.error, 'lineBarSeriesFieldConflict');
   const main = persistLineBarFormFields({
     dimensionField: 'month',
     valueField: 'created',
@@ -181,6 +213,73 @@ test('wide overlay keeps the main series first and tags the other columns', () =
   assert.deepEqual(chart.series?.map((series) => series.name), ['created', 'desk', 'defect']);
   assert.deepEqual(chart.series?.map((series) => series.overlay === true), [false, true, true]);
   assert.equal(chart.values, undefined);
+});
+
+test('the same metric can be both a line and a bar with different colors', () => {
+  const chart = ChartDataTransformer.transformToLineBarData(rows, {
+    dimensionField: 'month',
+    valueFields: ['created'],
+    overlayFields: ['created'],
+  });
+  assert.deepEqual(chart.series?.map((series) => series.name), ['created', 'created']);
+  assert.deepEqual(chart.series?.map((series) => series.overlay === true), [false, true]);
+  assert.deepEqual(chart.series?.[0]?.data, chart.series?.[1]?.data);
+  const painted = buildLineBarSeries({
+    data: chart,
+    role: 'line',
+    overlayRole: 'bar',
+    palette: ['#111111', '#222222'],
+    singleSeriesName: 'value',
+    style,
+  });
+  restyleOverlayComboSeries(painted, {
+    plotWidth: 640,
+    categoryCount: chart.categories.length,
+    palette: ['#111111', '#222222'],
+  });
+  assert.equal(painted[0]?.itemStyle?.color, '#111111');
+  assert.equal(painted[1]?.itemStyle?.color, '#222222');
+  assert.notEqual(painted[0]?.itemStyle?.color, painted[1]?.itemStyle?.color);
+});
+
+test('overlay can split by its own series field, including a different one from the main chart', () => {
+  const longRows = [
+    { month: '一月', created: 1, team: '甲', owner: '甲', desk: 3 },
+    { month: '一月', created: 1, team: '乙', owner: '乙', desk: 4 },
+    { month: '二月', created: 2, team: '甲', owner: '甲', desk: 5 },
+  ];
+  const overlaySeries = ChartDataTransformer.transformToLineBarData(longRows, {
+    dimensionField: 'month',
+    valueField: 'created',
+    overlayFields: ['desk'],
+    overlaySeriesField: 'team',
+  });
+  assert.deepEqual(overlaySeries.series?.map((series) => [series.name, series.overlay === true]), [
+    ['created', false],
+    ['甲', true],
+    ['乙', true],
+  ]);
+  const bothSeries = ChartDataTransformer.transformToLineBarData(longRows, {
+    dimensionField: 'month',
+    valueField: 'created',
+    seriesField: 'owner',
+    overlayFields: ['desk'],
+    overlaySeriesField: 'team',
+  });
+  assert.deepEqual(bothSeries.series?.map((series) => [series.name, series.overlay === true]), [
+    ['甲', false],
+    ['乙', false],
+    ['甲', true],
+    ['乙', true],
+  ]);
+  const mainSeriesOnly = ChartDataTransformer.transformToLineBarData(longRows, {
+    dimensionField: 'month',
+    valueField: 'created',
+    seriesField: 'owner',
+    overlayFields: ['desk'],
+  });
+  assert.deepEqual(mainSeriesOnly.series?.map((series) => series.overlay === true), [false, false, true]);
+  assert.equal(mainSeriesOnly.series?.find((series) => series.overlay)?.name, 'desk');
 });
 
 test('a time category skips count and sort for the overlaid chart', () => {
@@ -346,7 +445,7 @@ test('a line without overlay still drops bar-side slots, and keeps them once ove
     seriesField: 'stage',
     overlayFields: ['desk'],
     stackBars: true,
-  }).stackBars, undefined);
+  }).stackBars, true);
 });
 
 test('charts that already overlay are not merge candidates and cannot start a merge', () => {
@@ -410,6 +509,19 @@ test('csv keeps one column per series and formats the right axis on its own', ()
     other: '其他',
   });
   assert.deepEqual(table.headers, ['month', 'created (单)', 'desk (次)']);
+  const repeated = buildLineBarCsvTable(rows, {
+    chartType: 'line',
+    dimensionField: 'month',
+    valueField: 'created',
+    overlayFields: ['created'],
+  }, {
+    dimension: '维度',
+    time: '时间',
+    value: '数值',
+    seriesValue: '系列',
+    other: '其他',
+  });
+  assert.deepEqual(repeated.headers, ['month', 'created', 'created 2']);
   assert.equal(table.rows[0]?.[1], formatVisibleChartValue(2, { unit: '单' }));
   assert.equal(table.rows[0]?.[2], formatVisibleChartValue(1, { unit: '次' }));
 });
@@ -420,6 +532,7 @@ test('screen save deletes a cleared overlay field', () => {
     dimensionField: 'month',
     valueField: 'created',
     overlayFields: ['desk'],
+    overlaySeriesField: 'team',
     overlayRightAxis: true,
     overlayUnit: '次',
   }, {
@@ -431,6 +544,7 @@ test('screen save deletes a cleared overlay field', () => {
     overlayRightAxis: false,
   }, 'line');
   assert.equal('overlayFields' in saved, false);
+  assert.equal('overlaySeriesField' in saved, false);
   assert.equal('overlayRightAxis' in saved, false);
   assert.equal('overlayUnit' in saved, false);
 });
@@ -564,5 +678,9 @@ test('the contract digest changes when an overlay field changes', () => {
   assert.notEqual(
     widgetContractDigest({ ...base, overlayFields: ['desk'] }),
     widgetContractDigest({ ...base, overlayFields: ['desk'], overlayRightAxis: true }),
+  );
+  assert.notEqual(
+    widgetContractDigest({ ...base, overlayFields: ['desk'] }),
+    widgetContractDigest({ ...base, overlayFields: ['desk'], overlaySeriesField: 'team' }),
   );
 });

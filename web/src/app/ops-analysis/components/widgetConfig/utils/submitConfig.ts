@@ -41,7 +41,7 @@ import {
 } from '@/app/ops-analysis/utils/application3DWallConfig';
 import { applyChartDisplay } from '@/app/ops-analysis/utils/chartDisplay';
 import { toComposedValueConfig } from '@/app/ops-analysis/composedLineBar/config';
-import { persistLineBarFormFields, persistLineBarOverlay } from '@/app/ops-analysis/utils/lineBarFieldMapping';
+import { persistLineBarFormFields, persistLineBarOverlay, planOverlayMapping } from '@/app/ops-analysis/utils/lineBarFieldMapping';
 import { LINE_BAR_OVERLAY_KEYS } from '@/app/ops-analysis/utils/lineBarOverlay';
 import {
   persistSingleValueStyle,
@@ -83,6 +83,7 @@ export interface WidgetConfigFormValues {
   valueFields?: string[];
   seriesField?: string;
   overlayFields?: string[];
+  overlaySeriesField?: string;
   overlayRightAxis?: boolean;
   overlayUnit?: string;
   overlayUnitId?: string;
@@ -582,6 +583,7 @@ export const dashboardWidgetValueConfigPatch = (
     valueFields: config.valueFields,
     seriesField: config.seriesField,
     overlayFields: config.overlayFields,
+    overlaySeriesField: config.overlaySeriesField,
     overlayRightAxis: config.overlayRightAxis,
     overlayUnit: config.overlayUnit,
     overlayUnitId: config.overlayUnitId,
@@ -921,8 +923,13 @@ export const buildWidgetSubmitConfig = ({
     result.valueField = persisted.fields.valueField;
     result.valueFields = persisted.fields.valueFields;
     result.seriesField = persisted.fields.seriesField;
+    if (!forPreview && planOverlayMapping(values).kind === 'conflict') {
+      return { error: 'lineBarSeriesFieldConflict' };
+    }
     const overlay = persistLineBarOverlay(values);
     result.overlayFields = overlay.overlayFields;
+    result.overlaySeriesField = overlay.overlaySeriesField;
+    if (!result.overlaySeriesField) delete result.overlaySeriesField;
     result.overlayRightAxis = overlay.overlayRightAxis;
     result.overlayUnit = overlay.overlayUnit;
     result.overlayUnitId = overlay.overlayUnitId;

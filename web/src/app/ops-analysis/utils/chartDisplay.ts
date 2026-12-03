@@ -8,7 +8,6 @@ import {
 import {
   hasExplicitLineBarMapping,
   normalizeLineBarFieldList,
-  trimLineBarField,
 } from '@/app/ops-analysis/utils/lineBarFieldMapping';
 import type { ChartLinkPoint } from '@/app/ops-analysis/utils/interactionLink';
 import type { TopNItem } from '@/app/ops-analysis/utils/topNData';
@@ -213,10 +212,9 @@ function slotOwned(slot: DisplaySlot, chartType: string | undefined): boolean {
 
 const BAR_SIDE_KEYS = new Set<keyof ChartDisplay>(['displayLimit', 'sortByValue', 'stackBars']);
 
-/** 折线的柱在叠加侧。没选叠加、或已经按系列拆开时，这些槽仍不属于折线。 */
+/** 折线的柱在叠加侧。没选叠加数值时，这些槽仍不属于折线。 */
 function lineOwnsBarSide(source: ChartDisplaySource | undefined): boolean {
   if (source?.chartType !== 'line') return false;
-  if (trimLineBarField(source.seriesField || undefined)) return false;
   return normalizeLineBarFieldList(
     Array.isArray(source.overlayFields) ? [...source.overlayFields] : undefined,
   ).length > 0;

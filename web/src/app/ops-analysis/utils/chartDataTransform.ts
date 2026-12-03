@@ -12,6 +12,7 @@ import {
   implicitNameValueSeriesMapping,
   lineBarValueFieldsParse,
   planLineBarMapping,
+  planOverlayMapping,
   seriesLabelForField,
 } from '@/app/ops-analysis/utils/lineBarFieldMapping';
 import {
@@ -60,8 +61,10 @@ export interface ChartFieldMapping {
   valueFields?: string[];
   /** 按取值拆系列。与两个及以上数值字段不能同时使用。 */
   seriesField?: string;
-  /** 同一查询的叠加数值列。选了 seriesField 时转换忽略它。 */
+  /** 叠加数值列。可以和主图数值重复，不能是分类字段。 */
   overlayFields?: string[];
+  /** 叠加自己的系列字段。缺席表示不按系列拆。 */
+  overlaySeriesField?: string;
   /** 仅转换时使用，不入库。数值字段 key → 图例名。 */
   fieldLabels?: Record<string, string>;
   pieScalarFields?: PieScalarField[];
@@ -681,6 +684,67 @@ export class ChartDataTransformer {
     };
   }
 
+  private static chartFromPlan(
+    rows: Array<Record<string, unknown>>,
+    plan: Exclude<ReturnType<typeof planLineBarMapping>, { kind: 'none' | 'conflict' | 'incomplete' }>,
+    labels: Record<string, string> | undefined,
+    side: string,
+  ): LineBarChartData {
+    if (plan.kind === 'long') {
+      return this.transformMappedPivotedSeries(
+        rows,
+        plan.dimensionField,
+        (row) => {
+          const name = this.formatCategoryValue(row[plan.seriesField]);
+          return [{ id: `${side}:${name}`, name, raw: row[plan.valueField] }];
+        },
+        null,
+      );
+    }
+    const fields = plan.kind === 'wide' ? plan.valueFields : [plan.valueField].filter(Boolean);
+    const slots = fields.map((field) => ({
+      id: `${side}:${field}`,
+      name: seriesLabelForField(field, labels),
+    }));
+    return this.transformMappedPivotedSeries(
+      rows,
+      plan.dimensionField,
+      (row) => slots.map((slot, index) => ({
+        id: slot.id,
+        name: slot.name,
+        raw: row[fields[index]],
+      })),
+      slots,
+    );
+  }
+
+  private static combineOverlayCharts(
+    main: LineBarChartData,
+    overlay: LineBarChartData,
+  ): LineBarChartData {
+    const aligned = main.categories.length === overlay.categories.length
+      && main.categories.every((label, index) => label === overlay.categories[index]);
+    const overlaySeries = (overlay.series ?? []).map((series) => {
+      if (aligned) return { ...series, overlay: true as const };
+      const indexByLabel = new Map(overlay.categories.map((label, index) => [label, index]));
+      return {
+        ...series,
+        overlay: true as const,
+        data: main.categories.map((label) => {
+          const index = indexByLabel.get(label);
+          return index == null ? null : series.data[index] ?? null;
+        }),
+      };
+    });
+    return {
+      categories: main.categories,
+      series: [
+        ...(main.series ?? []),
+        ...overlaySeries,
+      ],
+    };
+  }
+
   private static transformMappedLineBar(
     rawData: unknown,
     mapping?: ChartFieldMapping,
@@ -691,36 +755,16 @@ export class ChartDataTransformer {
     }
 
     const rows = unwrapTopNData(rawData).filter(isPlainRecord);
-    const overlayFields = activeOverlayFields(mapping);
+    const overlayPlan = planOverlayMapping(mapping);
     if (
-      overlayFields.length > 0
-      && (plan.kind === 'legacy' || plan.kind === 'single' || plan.kind === 'wide')
+      overlayPlan.kind === 'legacy'
+      || overlayPlan.kind === 'single'
+      || overlayPlan.kind === 'wide'
+      || overlayPlan.kind === 'long'
     ) {
-      const mainFields = (plan.kind === 'wide' ? plan.valueFields : [plan.valueField])
-        .filter(Boolean);
-      if (mainFields.length === 0) {
-        return { categories: [], values: [] };
-      }
-      const slots = [
-        ...mainFields.map((field) => ({
-          id: field,
-          name: seriesLabelForField(field, mapping?.fieldLabels),
-        })),
-        ...overlayFields.map((field) => ({
-          id: field,
-          name: seriesLabelForField(field, mapping?.fieldLabels),
-          overlay: true as const,
-        })),
-      ];
-      return this.transformMappedPivotedSeries(
-        rows,
-        plan.dimensionField,
-        (row) => slots.map((slot) => ({
-          id: slot.id,
-          name: slot.name,
-          raw: row[slot.id],
-        })),
-        slots,
+      return this.combineOverlayCharts(
+        this.chartFromPlan(rows, plan, mapping?.fieldLabels, 'main'),
+        this.chartFromPlan(rows, overlayPlan, mapping?.fieldLabels, 'overlay'),
       );
     }
     if (plan.kind === 'legacy' || plan.kind === 'single') {
@@ -895,7 +939,7 @@ export class ChartDataTransformer {
     mapping?: ChartFieldMapping,
   ): { isValid: boolean; message?: string } {
     const plan = planLineBarMapping(mapping);
-    if (plan.kind === 'conflict') {
+    if (plan.kind === 'conflict' || planOverlayMapping(mapping).kind === 'conflict') {
       return { isValid: false, message: 'dashboard.lineBarSeriesFieldConflict' };
     }
     const binding = resolveChartBinding(rawData, mapping);

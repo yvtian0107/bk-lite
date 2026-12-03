@@ -130,9 +130,20 @@ const groupColumns = (layout: readonly DashboardLayoutItem[], groupId: string | 
   return group ? group.w : DASHBOARD_GRID_COLS;
 };
 
+/** 合并源按白名单拷贝。叠加映射留在原组件上，不进合并草稿。 */
+const MERGE_DRAFT_OMITTED = [
+  'overlayFields',
+  'overlaySeriesField',
+  'overlayRightAxis',
+  'overlayUnit',
+  'overlayUnitId',
+  'overlayConversionFactor',
+  'overlayDecimalPlaces',
+] as const;
+
 const sourceDraft = (widget: DashboardWidgetLayoutItem) => {
   const config = widget.valueConfig ?? {};
-  return {
+  const draft = {
     chartType: config.chartType,
     dataSource: config.dataSource,
     dataSourceParams: config.dataSourceParams,
@@ -159,6 +170,10 @@ const sourceDraft = (widget: DashboardWidgetLayoutItem) => {
     h: widget.h,
     groupId: widget.groupId ?? null,
   };
+  MERGE_DRAFT_OMITTED.forEach((key) => {
+    delete (draft as Record<string, unknown>)[key];
+  });
+  return draft;
 };
 
 const categoriesOf = (widget: DashboardWidgetLayoutItem, rows: unknown) => (
