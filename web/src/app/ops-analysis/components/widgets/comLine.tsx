@@ -7,14 +7,19 @@ import { ChartDataTransformer } from '@/app/ops-analysis/utils/chartDataTransfor
 import { CHART_DISPLAY_I18N, readChartDisplay } from '@/app/ops-analysis/utils/chartDisplay';
 import { buildLineBarSeries } from '@/app/ops-analysis/utils/lineBarSeries';
 import {
+  dashOverlayValueSplits,
   hasOverlaySeries,
   lineBarPointFormat,
   lineBarTooltipMarkerRadius,
+  overlayCategoryLabelInterval,
+  overlayLegendMark,
   overlaySeriesStack,
   overlayValueFormat,
   planLineBarYAxis,
   presentConfiguredLineBar,
+  restyleOverlayComboSeries,
 } from '@/app/ops-analysis/utils/lineBarOverlay';
+import { useOverlayPlotWidth } from './shared/useOverlayPlotWidth';
 import {
   resolveDataLinkTooltipTheme,
   shouldShowDataLinkHint,
@@ -82,7 +87,12 @@ const TrendLine: React.FC<TrendLineProps> = ({
 }) => {
   const { t } = useTranslation();
   const chartRef = useRef<any>(null);
-  const chartPaneRef = useChartTooltipWheelScrollRef();
+  const bindTooltipPane = useChartTooltipWheelScrollRef();
+  const { plotWidth, rememberPane } = useOverlayPlotWidth(chartRef, getScreenWidgetScale(screenRenderContext));
+  const chartPaneRef = useCallback((node: HTMLDivElement | null) => {
+    rememberPane(node);
+    bindTooltipPane(node);
+  }, [bindTooltipPane, rememberPane]);
   const themeName = resolveOpsChartThemeName();
   const usesScreenChartTheme = isScreenChartThemeMode(config?.chartThemeMode);
   const chartTheme = useMemo(
@@ -357,7 +367,9 @@ const TrendLine: React.FC<TrendLineProps> = ({
             fontSize: scaleScreenMetric(11, screenRenderContext),
           },
           rotate: 0,
-          interval: 'auto',
+          interval: hasOverlaySeries(chartData)
+            ? overlayCategoryLabelInterval(chartData?.categories.length ?? 0)
+            : 'auto',
           formatter: function (value: string) {
             return value;
           },
@@ -499,6 +511,14 @@ const TrendLine: React.FC<TrendLineProps> = ({
         series.yAxisIndex = axisPlan.yAxisIndex[index] ?? 0;
       });
     }
+    if (hasOverlaySeries(chartData)) {
+      restyleOverlayComboSeries(built.series, {
+        plotWidth,
+        categoryCount: chartData?.categories.length ?? 0,
+        screenScale: widgetScale,
+        palette: chartColors,
+      });
+    }
 
     const display = readChartDisplay(config);
     const overlay = hasOverlaySeries(chartData);
@@ -515,6 +535,9 @@ const TrendLine: React.FC<TrendLineProps> = ({
       scale: (px) => scaleScreenMetric(px, screenRenderContext),
       scaleFloat: (px) => scaleScreenMetricFloat(px, screenRenderContext),
     });
+    if (hasOverlaySeries(chartData)) {
+      dashOverlayValueSplits(built.yAxis);
+    }
 
     return built;
   }, [
@@ -533,12 +556,15 @@ const TrendLine: React.FC<TrendLineProps> = ({
     surface,
     t,
     usesScreenChartTheme,
+    plotWidth,
+    widgetScale,
     yAxisName,
     zoomRange,
   ]);
 
-  const legendData = withoutReferenceGuideSeries(option.series).map((item: { id?: string; name?: string }) => ({
+  const legendData = withoutReferenceGuideSeries(option.series).map((item: { id?: string; name?: string; type?: string }) => ({
     name: item.name || t('topology.treeValueTitle'),
+    ...(hasOverlaySeries(chartData) ? { mark: overlayLegendMark(item.type) } : {}),
   }));
 
   if (loading) {

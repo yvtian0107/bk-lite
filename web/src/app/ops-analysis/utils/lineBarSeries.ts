@@ -21,6 +21,7 @@ export interface LineBarSeriesStyle {
 }
 
 export interface BuiltLineBarSeries {
+  id?: string;
   name: string;
   type: 'line' | 'bar';
   data: unknown;
@@ -32,6 +33,7 @@ export interface BuiltLineBarSeries {
   symbol?: string;
   symbolSize?: number;
   yAxisIndex?: number;
+  z?: number;
   barMaxWidth?: number;
   lineStyle?: Record<string, unknown>;
   itemStyle?: Record<string, unknown>;

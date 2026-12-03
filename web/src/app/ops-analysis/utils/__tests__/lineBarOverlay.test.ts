@@ -16,10 +16,15 @@ import {
   persistLineBarOverlay,
 } from '@/app/ops-analysis/utils/lineBarFieldMapping';
 import {
+  dashOverlayValueSplits,
   lineBarTooltipMarkerRadius,
+  overlayCategoryLabelInterval,
+  overlayDashedPointer,
+  overlayLegendMark,
   overlaySeriesStack,
   planLineBarYAxis,
   presentConfiguredLineBar,
+  restyleOverlayComboSeries,
 } from '@/app/ops-analysis/utils/lineBarOverlay';
 import { buildLineBarSeries, type LineBarSeriesStyle } from '@/app/ops-analysis/utils/lineBarSeries';
 import { buildLineBarCsvTable } from '@/app/ops-analysis/utils/widgetCsvExport';
@@ -428,6 +433,73 @@ test('screen save deletes a cleared overlay field', () => {
   assert.equal('overlayFields' in saved, false);
   assert.equal('overlayRightAxis' in saved, false);
   assert.equal('overlayUnit' in saved, false);
+});
+
+test('month-grain categories stay YYYY-MM and day or hour grain does not collapse', () => {
+  assert.equal(ChartDataTransformer.formatTimeValue('2024-01'), '2024-01');
+  assert.equal(ChartDataTransformer.formatTimeValue('2024/1'), '2024-01');
+  const day = ChartDataTransformer.formatTimeValue('2024-01-15');
+  assert.match(day, /^2024-01-15/);
+  const hour = ChartDataTransformer.formatTimeValue('2024-01-15 13:05:00');
+  assert.equal(hour.includes('2024-01-15') && hour.endsWith('2024-01'), false);
+  assert.notEqual(hour, '2024-01');
+  const chart = ChartDataTransformer.transformToLineBarData(
+    [
+      { month: '2024-01', created: 1 },
+      { month: '2024-02', created: 2 },
+    ],
+    { dimensionField: 'month', valueField: 'created' },
+  );
+  assert.deepEqual(chart.categories, ['2024-01', '2024-02']);
+});
+
+test('overlay lines drop the area fill and use hollow dots; a pure line keeps the area', () => {
+  const pure = buildLineBarSeries({
+    data: { categories: ['2024-01'], values: [1] },
+    role: 'line',
+    palette: ['#111111'],
+    singleSeriesName: 'value',
+    style,
+  });
+  assert.ok(pure[0]?.areaStyle);
+
+  const mixed = buildLineBarSeries({
+    data: {
+      categories: ['2024-01', '2024-02'],
+      series: [
+        { name: 'bars', data: [1, 2] },
+        { name: 'lines', data: [3, 4], overlay: true },
+      ],
+    },
+    role: 'bar',
+    overlayRole: 'line',
+    palette: ['#111111', '#222222'],
+    singleSeriesName: 'value',
+    style,
+  });
+  restyleOverlayComboSeries(mixed, {
+    plotWidth: 640,
+    categoryCount: 2,
+    palette: ['#111111', '#222222'],
+  });
+  assert.equal('areaStyle' in (mixed[1] ?? {}), false);
+  assert.equal(mixed[1]?.symbol, 'emptyCircle');
+  assert.equal(mixed[1]?.showSymbol, true);
+  assert.ok((mixed[1]?.z ?? 0) > (mixed[0]?.z ?? 0));
+  assert.equal(mixed[0]?.type, 'bar');
+  assert.equal(overlayLegendMark('line'), 'line');
+  assert.equal(overlayLegendMark('bar'), undefined);
+  assert.equal(overlayCategoryLabelInterval(8), 0);
+  assert.equal(overlayCategoryLabelInterval(24), 'auto');
+  const yAxis = [
+    { splitLine: { show: true, lineStyle: { type: 'solid', color: '#ccc' } } },
+    { splitLine: { show: true, lineStyle: { type: 'solid' } } },
+  ];
+  dashOverlayValueSplits(yAxis);
+  assert.equal(yAxis[0]?.splitLine.lineStyle.type, 'dashed');
+  assert.equal(yAxis[1]?.splitLine.show, false);
+  assert.equal(overlayDashedPointer('#888', 1).type, 'line');
+  assert.equal(overlayDashedPointer('#888', 1).lineStyle.type, 'dashed');
 });
 
 test('the contract digest changes when an overlay field changes', () => {

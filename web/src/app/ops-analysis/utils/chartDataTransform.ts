@@ -82,6 +82,17 @@ export type PieChartData = ChartDataItem[];
 const DECIMAL_NUMBER_PATTERN =
   /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
+/** 只有年-月，没有日。`2024-01` 不能被补成 `2024-01-01`。 */
+const MONTH_GRAIN = /^(\d{4})[-/](\d{1,2})$/;
+
+const monthGrainLabel = (value: string): string | null => {
+  const match = value.trim().match(MONTH_GRAIN);
+  if (!match) return null;
+  const month = Number(match[2]);
+  if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+  return `${match[1]}-${String(month).padStart(2, '0')}`;
+};
+
 const parseFiniteDecimal = (value: unknown): number => {
   if (typeof value === 'number') {
     return Number.isFinite(value) ? value : Number.NaN;
@@ -333,6 +344,10 @@ export class ChartDataTransformer {
   }
 
   private static formatTimeValueUncached(value: any): string {
+    if (typeof value === 'string') {
+      const month = monthGrainLabel(value);
+      if (month) return month;
+    }
     let dateValue: any = null;
 
     if (typeof value === 'number') {

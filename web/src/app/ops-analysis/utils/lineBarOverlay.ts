@@ -9,6 +9,9 @@ import {
   type ChartDisplaySource,
 } from '@/app/ops-analysis/utils/chartDisplay';
 import type { ChartValueFormatConfig } from '@/app/ops-analysis/utils/chartValueFormat';
+import type { BuiltLineBarSeries } from '@/app/ops-analysis/utils/lineBarSeries';
+import { isReferenceGuideSeriesId } from '@/app/ops-analysis/utils/barLineGuides';
+import { resolveComposedLinePointMark } from '@/app/ops-analysis/composedLineBar/lineSymbol';
 
 export const LINE_BAR_OVERLAY_KEYS = [
   'overlayFields',
@@ -157,5 +160,94 @@ export const presentConfiguredLineBar = (
         ),
       }
       : {}),
+  });
+};
+
+/** 类目不多时每个刻度都写出。再密就交给图表自己省略。 */
+export const OVERLAY_CATEGORY_LABEL_CAP = 12;
+
+export const overlayCategoryLabelInterval = (categoryCount: number): 0 | 'auto' => (
+  categoryCount > 0 && categoryCount <= OVERLAY_CATEGORY_LABEL_CAP ? 0 : 'auto'
+);
+
+export const overlayLegendMark = (seriesType: string | undefined): 'line' | undefined => (
+  seriesType === 'line' ? 'line' : undefined
+);
+
+export const overlayDashedPointer = (color: string, width: number) => ({
+  type: 'line' as const,
+  lineStyle: {
+    color,
+    type: 'dashed' as const,
+    width,
+  },
+});
+
+const BAR_Z = 2;
+const LINE_Z = 3;
+
+/**
+ * 有叠加时套用合并图的折线：去掉面积，空心圆点，折线画在柱上面。
+ * 平滑和柱的圆角、大屏光晕留在 buildLineBarSeries 里。
+ */
+export const restyleOverlayComboSeries = (
+  series: BuiltLineBarSeries[],
+  input: {
+    plotWidth: number;
+    categoryCount: number;
+    screenScale?: number;
+    palette: readonly string[];
+  },
+): void => {
+  const lineMark = resolveComposedLinePointMark({
+    plotWidth: input.plotWidth,
+    categoryCount: input.categoryCount,
+    screenScale: input.screenScale,
+  });
+  series.forEach((item, index) => {
+    if (isReferenceGuideSeriesId(item.id)) return;
+    if (item.type === 'bar') {
+      item.z = BAR_Z;
+      return;
+    }
+    if (item.type !== 'line') return;
+    delete item.areaStyle;
+    item.z = LINE_Z;
+    item.showSymbol = lineMark.showSymbol;
+    item.showAllSymbol = lineMark.showAllSymbol;
+    item.symbol = lineMark.symbol;
+    item.symbolSize = lineMark.symbolSize;
+    const color = input.palette[index % Math.max(input.palette.length, 1)];
+    if (color) {
+      item.itemStyle = { color };
+      item.lineStyle = {
+        ...(item.lineStyle ?? {}),
+        color,
+        type: 'solid',
+      };
+    }
+  });
+};
+
+/** 有折线时左轴用虚线网格，右轴不画网格。 */
+export const dashOverlayValueSplits = (yAxis: unknown): void => {
+  const axes = Array.isArray(yAxis) ? yAxis : [yAxis];
+  axes.forEach((axis, index) => {
+    if (!axis || typeof axis !== 'object') return;
+    const record = axis as {
+      splitLine?: { show?: boolean; lineStyle?: Record<string, unknown> };
+    };
+    if (index > 0) {
+      record.splitLine = { ...(record.splitLine ?? {}), show: false };
+      return;
+    }
+    record.splitLine = {
+      ...(record.splitLine ?? {}),
+      show: true,
+      lineStyle: {
+        ...(record.splitLine?.lineStyle ?? {}),
+        type: 'dashed',
+      },
+    };
   });
 };
