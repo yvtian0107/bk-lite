@@ -1548,8 +1548,6 @@
     "numericSettings": "Numeric settings",
     "leftAxisNumericSettings": "Left-axis numeric settings",
     "rightAxisNumericSettings": "Right-axis numeric settings",
-    "overlaySettingsExpand": "Expand",
-    "overlaySettingsCollapse": "Collapse",
     "dimensionField": "Dimension",
     "dimensionFieldTipLine": "This column names each point on the X axis.",
     "dimensionFieldTipBar": "This column names each bar.",

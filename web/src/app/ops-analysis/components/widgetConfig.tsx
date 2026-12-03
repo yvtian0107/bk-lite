@@ -2153,6 +2153,7 @@ const ViewConfig: React.FC<ViewConfigPropsWithManager> = ({
                 selectedDataSource={selectedDataSource}
                 options={lineBarValueOptions}
                 loadingFields={loadingRoleFields}
+                resetToken={open ? configReloadKey : 'closed'}
               />
             )}
 

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Form, Input } from 'antd';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import React, { useEffect } from 'react';
 import type { DatasourceItem } from '@/app/ops-analysis/types/dataSource';
 import { buildChartRoleFields } from '../chartRoleFieldsSection';
@@ -26,12 +26,18 @@ afterEach(cleanup);
 
 const options = [
   { label: 'created', value: 'created' },
-  { label: 'desk', value: 'desk' },
+  { label: 'desk (工位)', value: 'desk' },
   { label: 'defect', value: 'defect' },
 ];
 
+const source = { id: 1 } as DatasourceItem;
+
+const toggle = () => screen.getByTestId('line-bar-overlay');
+
+const expanded = () => toggle().getAttribute('aria-expanded') === 'true';
+
 describe('LineBarOverlayFields', () => {
-  it('keeps overlay out of the shared role builder and shows the bar title on a line', () => {
+  it('keeps overlay out of the shared role builder and starts collapsed', () => {
     expect(buildChartRoleFields('line', (key) => key, false).map((role) => role.name)).toEqual([
       'dimensionField',
       'valueFields',
@@ -42,14 +48,27 @@ describe('LineBarOverlayFields', () => {
         <LineBarOverlayFields
           t={(key) => key}
           chartType="line"
-          selectedDataSource={{ id: 1 } as DatasourceItem}
+          selectedDataSource={source}
           options={options}
         />
       </Form>,
     );
     expect(screen.getByText('dashboard.overlayBarTitle')).toBeTruthy();
+    expect(expanded()).toBe(false);
+    expect(screen.getByTestId('line-bar-overlay-chevron').className).toContain('-rotate-90');
+    expect(screen.getByTestId('line-bar-overlay-summary').textContent).toBe('');
+    expect(screen.getByTestId('line-bar-overlay-body').hidden).toBe(true);
     expect(screen.queryByText('dashboard.overlayRightAxis')).toBeNull();
     expect(screen.queryByText('dashboard.stackBars')).toBeNull();
+    expect(screen.queryByRole('button', { name: /overlaySettings/ })).toBeNull();
+    expect(document.querySelector('.rounded-xl')).toBeNull();
+
+    fireEvent.click(toggle());
+    expect(expanded()).toBe(true);
+    expect(screen.getByTestId('line-bar-overlay-chevron').className).not.toContain('-rotate-90');
+    expect(screen.getByTestId('line-bar-overlay-summary', { hidden: true }).hidden).toBe(true);
+    expect(screen.getByText('dashboard.overlayFields')).toBeTruthy();
+    expect(screen.queryByText('dashboard.overlayRightAxis')).toBeNull();
   });
 
   it('shows the line title on a bar and reveals the right axis only after a field is chosen', async () => {
@@ -64,7 +83,7 @@ describe('LineBarOverlayFields', () => {
           <LineBarOverlayFields
             t={(key) => key}
             chartType="bar"
-            selectedDataSource={{ id: 1 } as DatasourceItem}
+            selectedDataSource={source}
             options={options}
           />
         </Form>
@@ -72,6 +91,9 @@ describe('LineBarOverlayFields', () => {
     };
     render(<Ready />);
     expect(screen.getByText('dashboard.overlayLineTitle')).toBeTruthy();
+    expect(expanded()).toBe(false);
+    fireEvent.click(toggle());
+    expect(screen.getByText('dashboard.overlayFields')).toBeTruthy();
     expect(screen.queryByText('dashboard.overlayRightAxis')).toBeNull();
     expect(screen.queryByText('dashboard.stackBars')).toBeNull();
 
@@ -81,6 +103,7 @@ describe('LineBarOverlayFields', () => {
     await waitFor(() => {
       expect(screen.getByText('dashboard.overlayRightAxis')).toBeTruthy();
     });
+    expect(expanded()).toBe(true);
     expect(screen.queryByText('dashboard.stackBars')).toBeNull();
     expect(screen.queryByText('topology.nodeConfig.unit')).toBeNull();
 
@@ -93,60 +116,88 @@ describe('LineBarOverlayFields', () => {
     expect(screen.getByText('topology.nodeConfig.unit')).toBeTruthy();
     expect(screen.getAllByText('topology.nodeConfig.customSuffix').length).toBeGreaterThan(0);
     expect(document.querySelector('.grid-cols-2')).toBeTruthy();
-    expect(screen.getByText('dashboard.overlayRightAxis')).toBeTruthy();
+
+    await act(async () => {
+      formApi?.setFieldValue('overlayUnitId', 'none');
+    });
+    await waitFor(() => {
+      expect(screen.queryByText('topology.nodeConfig.customSuffix')).toBeNull();
+    });
+
+    await act(async () => {
+      formApi?.setFieldValue('overlayRightAxis', false);
+    });
+    await waitFor(() => {
+      expect(screen.queryByText('dashboard.rightAxisNumericSettings')).toBeNull();
+    });
+    expect(screen.queryByText('topology.nodeConfig.unit')).toBeNull();
   });
 
-  it('keeps overlay settings expanded until the user collapses them', async () => {
+  it('stays collapsed until the user opens it, then keeps that choice while editing', async () => {
     let formApi: ReturnType<typeof Form.useForm>[0] | undefined;
-    const Ready = () => {
+    const Ready = ({ token }: { token: string }) => {
       const [form] = Form.useForm();
       useEffect(() => {
         formApi = form;
       }, [form]);
       return (
-        <Form form={form} layout="vertical">
+        <Form
+          form={form}
+          initialValues={{ overlayFields: ['desk', 'defect'], overlayRightAxis: true }}
+        >
           <LineBarOverlayFields
             t={(key) => key}
             chartType="line"
-            selectedDataSource={{ id: 1 } as DatasourceItem}
+            selectedDataSource={source}
             options={options}
+            resetToken={token}
           />
         </Form>
       );
     };
-    render(<Ready />);
-    expect(screen.queryByRole('button', { name: /overlaySettingsCollapse/ })).toBeNull();
+    const view = render(<Ready token="open-a" />);
+    expect(expanded()).toBe(false);
+    expect(screen.getByTestId('line-bar-overlay-body').hidden).toBe(true);
+    expect(screen.getByTestId('line-bar-overlay-summary').textContent).toBe('工位 · defect');
+    expect(screen.getByText('dashboard.overlayRightAxis').closest('[hidden]')).toBe(
+      screen.getByTestId('line-bar-overlay-body'),
+    );
+    expect(screen.getByText('dashboard.stackBars').closest('[hidden]')).toBe(
+      screen.getByTestId('line-bar-overlay-body'),
+    );
+    expect(screen.queryByText('未配置')).toBeNull();
 
-    await act(async () => {
-      formApi?.setFieldValue('overlayFields', ['desk']);
-    });
-    await waitFor(() => {
-      expect(screen.getByText('dashboard.overlayRightAxis')).toBeTruthy();
-    });
+    fireEvent.click(toggle());
+    expect(screen.getByText('desk (工位)')).toBeTruthy();
+    expect(document.querySelector('.ant-switch-checked')).toBeTruthy();
+    expect(screen.getByText('dashboard.overlayRightAxis')).toBeTruthy();
     expect(screen.getByText('dashboard.stackBars')).toBeTruthy();
-    expect(screen.getByText('dashboard.overlayFields')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: /overlaySettingsCollapse/ }));
-    expect(screen.queryByText('dashboard.overlayRightAxis')).toBeNull();
-    expect(screen.queryByText('dashboard.stackBars')).toBeNull();
-    expect(screen.queryByText('dashboard.rightAxisNumericSettings')).toBeNull();
-    expect(screen.queryByText(/已开/)).toBeNull();
-    expect(screen.getByText('dashboard.overlayFields')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: /overlaySettingsExpand/ }));
-    expect(screen.getByText('dashboard.overlayRightAxis')).toBeTruthy();
+    expect(screen.getByText('dashboard.sortByValue')).toBeTruthy();
+    expect(screen.getByText('dashboard.displayCount')).toBeTruthy();
+    expect(screen.getByText('dashboard.rightAxisNumericSettings')).toBeTruthy();
+    expect(screen.getByTestId('line-bar-overlay-body').className).toContain('pl-5');
 
     await act(async () => {
-      formApi?.setFieldValue('overlayRightAxis', true);
+      formApi?.setFieldValue('overlayFields', ['defect']);
     });
+    expect(expanded()).toBe(true);
     expect(screen.getByText('dashboard.overlayRightAxis')).toBeTruthy();
-    expect(screen.getByText('dashboard.rightAxisNumericSettings')).toBeTruthy();
+
+    fireEvent.click(toggle());
+    expect(expanded()).toBe(false);
+    expect(screen.getByTestId('line-bar-overlay-summary').textContent).toBe('defect');
+
+    fireEvent.click(toggle());
+    view.rerender(<Ready token="open-b" />);
+    expect(expanded()).toBe(false);
+    expect(screen.getByTestId('line-bar-overlay-summary').textContent).toBe('defect');
   });
 
   it('names the shared numeric settings by whether the right axis is on', () => {
     expect(numericSettingsLabelKey('line', false)).toBe('dashboard.numericSettings');
     expect(numericSettingsLabelKey('bar', false)).toBe('dashboard.numericSettings');
     expect(numericSettingsLabelKey('line', true)).toBe('dashboard.leftAxisNumericSettings');
+    expect(numericSettingsLabelKey('bar', true)).toBe('dashboard.leftAxisNumericSettings');
     expect(numericSettingsLabelKey('pie', true)).toBe('dashboard.numericSettings');
   });
 
@@ -172,7 +223,7 @@ describe('LineBarOverlayFields', () => {
           <LineBarOverlayFields
             t={(key) => key}
             chartType="line"
-            selectedDataSource={{ id: 1 } as DatasourceItem}
+            selectedDataSource={source}
             options={options}
           />
         </Form>
@@ -187,6 +238,47 @@ describe('LineBarOverlayFields', () => {
     });
     expect(formApi?.getFieldValue('overlayRightAxis')).toBe(false);
     expect(formApi?.getFieldValue('overlayUnit')).toBeUndefined();
+    expect(screen.getByTestId('line-bar-overlay-summary').textContent).toBe('');
     expect(document.querySelector('.ant-select-disabled')).toBeTruthy();
+  });
+
+  it('opens a collapsed overlay and scrolls to a right-axis field that failed validation', async () => {
+    let formApi: ReturnType<typeof Form.useForm>[0] | undefined;
+    const Ready = () => {
+      const [form] = Form.useForm();
+      useEffect(() => {
+        formApi = form;
+      }, [form]);
+      return (
+        <Form
+          form={form}
+          initialValues={{
+            overlayFields: ['desk'],
+            overlayRightAxis: true,
+          }}
+        >
+          <LineBarOverlayFields
+            t={(key) => key}
+            chartType="line"
+            selectedDataSource={source}
+            options={options}
+          />
+        </Form>
+      );
+    };
+    render(<Ready />);
+    expect(expanded()).toBe(false);
+    const scroll = vi.spyOn(formApi!, 'scrollToField');
+    await act(async () => {
+      formApi?.setFields([{
+        name: 'overlayConversionFactor',
+        errors: ['bad'],
+      }]);
+    });
+    await waitFor(() => {
+      expect(expanded()).toBe(true);
+    });
+    expect(scroll).toHaveBeenCalledWith('overlayConversionFactor', { block: 'center' });
+    expect(screen.getByText('dashboard.rightAxisNumericSettings')).toBeTruthy();
   });
 });

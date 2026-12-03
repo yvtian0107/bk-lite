@@ -1,6 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { DownOutlined, UpOutlined } from '@ant-design/icons';
-import { Button, Form, InputNumber, Select, Switch } from 'antd';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Form, InputNumber, Select, Switch } from 'antd';
 import type { DatasourceItem } from '@/app/ops-analysis/types/dataSource';
 import { ValueFormatConfigSection } from '@/app/ops-analysis/components/ops-analysis-config-sections';
 import { CHART_DISPLAY_I18N } from '@/app/ops-analysis/utils/chartDisplay';
@@ -10,6 +9,7 @@ import {
 } from '@/app/ops-analysis/utils/lineBarFieldMapping';
 import { ConfigSectionTitle } from '../configTitles';
 import { ChartRoleLabel } from './chartRoleLabel';
+import { FieldControl, OptionalGroup } from '@/app/ops-analysis/components/ops-analysis-config-sections/optional-config-group';
 
 export const numericSettingsLabelKey = (
   chartType: string | undefined,
@@ -33,6 +33,8 @@ interface LineBarOverlayFieldsProps {
   selectedDataSource?: DatasourceItem;
   options: Array<{ label: React.ReactNode; value: string }>;
   loadingFields?: boolean;
+  /** 关闭再打开或换一条配置时变化。用来回到默认收起，不按已选字段自动展开。 */
+  resetToken?: string;
 }
 
 const clearOverlaySettings = {
@@ -44,15 +46,33 @@ const clearOverlaySettings = {
   overlayDecimalPlaces: undefined,
 };
 
+const overlayFieldSummary = (
+  fields: readonly string[],
+  options: ReadonlyArray<{ label: React.ReactNode; value: string }>,
+) => fields.map((field) => {
+  const option = options.find((item) => item.value === field);
+  const label = typeof option?.label === 'string' ? option.label.trim() : '';
+  const prefix = `${field} (`;
+  if (label.startsWith(prefix) && label.endsWith(')')) {
+    const display = label.slice(prefix.length, -1).trim();
+    if (display) return display;
+  }
+  return label || field;
+}).join(' · ');
+
 export const LineBarOverlayFields: React.FC<LineBarOverlayFieldsProps> = ({
   t,
   chartType,
   selectedDataSource,
   options,
   loadingFields = false,
+  resetToken,
 }) => {
   const form = Form.useFormInstance();
-  const [settingsOpen, setSettingsOpen] = useState(true);
+  const [open, setOpen] = useState(false);
+  const revealError = useCallback(() => {
+    setOpen(true);
+  }, []);
   const dimensionValue = Form.useWatch('dimensionField', form);
   const watchedValues = Form.useWatch('valueFields', form);
   const watchedSingle = Form.useWatch('valueField', form);
@@ -90,7 +110,16 @@ export const LineBarOverlayFields: React.FC<LineBarOverlayFieldsProps> = ({
   const title = chartType === 'line'
     ? t('dashboard.overlayBarTitle')
     : t('dashboard.overlayLineTitle');
-  const showBarSide = chartType === 'line' && overlayFields.length > 0 && !seriesLocked;
+  const showSettings = overlayFields.length > 0 && !seriesLocked;
+  const showBarSide = chartType === 'line' && showSettings;
+  const reveal = {
+    open,
+    onInvalid: revealError,
+  };
+
+  useEffect(() => {
+    setOpen(false);
+  }, [resetToken]);
 
   useEffect(() => {
     if (!seriesLocked) return;
@@ -125,47 +154,39 @@ export const LineBarOverlayFields: React.FC<LineBarOverlayFieldsProps> = ({
     }
   }, [dimension, form, occupiedKey, options, selectedKey, seriesLocked]);
 
-  const showSettings = overlayFields.length > 0 && !seriesLocked;
-
   return (
-    <section className="mb-6 mt-4 rounded-xl border border-(--color-border-1) p-3">
-      <div className="mb-3 text-sm font-medium text-(--color-text-1)">{title}</div>
-      <Form.Item
-        label={(
-          <ChartRoleLabel
-            text={t('dashboard.overlayFields')}
-            tip={seriesLocked
-              ? t('dashboard.overlaySeriesLockedTip')
-              : t('dashboard.overlayFieldsTip')}
-          />
-        )}
-        name="overlayFields"
+    <div className="mb-6 mt-4">
+      <OptionalGroup
+        title={title}
+        summary={overlayFieldSummary(overlayFields, options)}
+        open={open}
+        testId="line-bar-overlay"
+        onToggle={() => setOpen((current) => !current)}
       >
-        <Select
-          mode="multiple"
-          allowClear
-          disabled={disabled}
-          optionFilterProp="value"
-          options={available}
-          placeholder={placeholder}
-          showSearch
-        />
-      </Form.Item>
-      {showSettings ? (
-        <div className="mb-2 flex justify-end">
-          <Button
-            type="text"
-            icon={settingsOpen ? <UpOutlined /> : <DownOutlined />}
-            onClick={() => setSettingsOpen((open) => !open)}
-          >
-            {settingsOpen
-              ? t('dashboard.overlaySettingsCollapse')
-              : t('dashboard.overlaySettingsExpand')}
-          </Button>
-        </div>
-      ) : null}
-      {showSettings && settingsOpen ? (
-        <>
+        <Form.Item
+          label={(
+            <ChartRoleLabel
+              text={t('dashboard.overlayFields')}
+              tip={seriesLocked
+                ? t('dashboard.overlaySeriesLockedTip')
+                : t('dashboard.overlayFieldsTip')}
+            />
+          )}
+          name="overlayFields"
+        >
+          <FieldControl reveal={{ ...reveal, name: 'overlayFields' }}>
+            <Select
+              mode="multiple"
+              allowClear
+              disabled={disabled}
+              optionFilterProp="value"
+              options={available}
+              placeholder={placeholder}
+              showSearch
+            />
+          </FieldControl>
+        </Form.Item>
+        {showSettings ? (
           <Form.Item
             label={(
               <ChartRoleLabel
@@ -176,52 +197,67 @@ export const LineBarOverlayFields: React.FC<LineBarOverlayFieldsProps> = ({
             name="overlayRightAxis"
             valuePropName="checked"
           >
-            <Switch />
+            <FieldControl reveal={{ ...reveal, name: 'overlayRightAxis' }}>
+              <Switch />
+            </FieldControl>
           </Form.Item>
-          {rightAxis ? (
-            <div className="mb-4">
-              <ConfigSectionTitle>
-                {t('dashboard.rightAxisNumericSettings')}
-              </ConfigSectionTitle>
-              <ValueFormatConfigSection t={t} names={overlayValueNames} />
-            </div>
-          ) : null}
-          {showBarSide ? (
-            <div className="mt-4 border-t border-(--color-border-1) pt-4">
-              <Form.Item
-                label={(
-                  <ChartRoleLabel
-                    text={t(CHART_DISPLAY_I18N.count)}
-                    tip={t(CHART_DISPLAY_I18N.timeIgnored)}
-                  />
-                )}
-                name="displayLimit"
-              >
+        ) : null}
+        {showSettings && rightAxis ? (
+          <div className="mb-4">
+            <ConfigSectionTitle>
+              {t('dashboard.rightAxisNumericSettings')}
+            </ConfigSectionTitle>
+            <ValueFormatConfigSection
+              t={t}
+              names={overlayValueNames}
+              revealClosed={reveal}
+            />
+          </div>
+        ) : null}
+        {showBarSide ? (
+          <div className={rightAxis
+            ? 'mt-4 border-t border-(--color-border-2) pt-4'
+            : 'mt-4'}
+          >
+            <Form.Item
+              label={(
+                <ChartRoleLabel
+                  text={t(CHART_DISPLAY_I18N.count)}
+                  tip={t(CHART_DISPLAY_I18N.timeIgnored)}
+                />
+              )}
+              name="displayLimit"
+            >
+              <FieldControl reveal={{ ...reveal, name: 'displayLimit' }}>
                 <InputNumber
                   min={1}
                   precision={0}
                   className="w-full"
                   placeholder={t(CHART_DISPLAY_I18N.countPlaceholder)}
                 />
-              </Form.Item>
-              <Form.Item
-                label={t(CHART_DISPLAY_I18N.sort)}
-                name="sortByValue"
-                valuePropName="checked"
-              >
+              </FieldControl>
+            </Form.Item>
+            <Form.Item
+              label={t(CHART_DISPLAY_I18N.sort)}
+              name="sortByValue"
+              valuePropName="checked"
+            >
+              <FieldControl reveal={{ ...reveal, name: 'sortByValue' }}>
                 <Switch />
-              </Form.Item>
-              <Form.Item
-                label={t(CHART_DISPLAY_I18N.stackBars)}
-                name="stackBars"
-                valuePropName="checked"
-              >
+              </FieldControl>
+            </Form.Item>
+            <Form.Item
+              label={t(CHART_DISPLAY_I18N.stackBars)}
+              name="stackBars"
+              valuePropName="checked"
+            >
+              <FieldControl reveal={{ ...reveal, name: 'stackBars' }}>
                 <Switch />
-              </Form.Item>
-            </div>
-          ) : null}
-        </>
-      ) : null}
-    </section>
+              </FieldControl>
+            </Form.Item>
+          </div>
+        ) : null}
+      </OptionalGroup>
+    </div>
   );
 };

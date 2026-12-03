@@ -1548,8 +1548,6 @@
     "numericSettings": "数值设置",
     "leftAxisNumericSettings": "左轴数值设置",
     "rightAxisNumericSettings": "右轴数值设置",
-    "overlaySettingsExpand": "展开",
-    "overlaySettingsCollapse": "收起",
     "dimensionField": "维度",
     "dimensionFieldTipLine": "用这一列的值作为横轴上每个点的名称。",
     "dimensionFieldTipBar": "用这一列的值作为每根柱的名称。",
