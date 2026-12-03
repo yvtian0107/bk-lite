@@ -1,13 +1,31 @@
-import React, { useEffect } from 'react';
-import { Form, Input, InputNumber, Select, Switch } from 'antd';
+import React, { useEffect, useState } from 'react';
+import { DownOutlined, UpOutlined } from '@ant-design/icons';
+import { Button, Form, InputNumber, Select, Switch } from 'antd';
 import type { DatasourceItem } from '@/app/ops-analysis/types/dataSource';
-import { getUnitCategories } from '@/app/ops-analysis/components/ops-analysis-config-sections/runtime';
+import { ValueFormatConfigSection } from '@/app/ops-analysis/components/ops-analysis-config-sections';
 import { CHART_DISPLAY_I18N } from '@/app/ops-analysis/utils/chartDisplay';
 import {
   normalizeLineBarFieldList,
   trimLineBarField,
 } from '@/app/ops-analysis/utils/lineBarFieldMapping';
+import { ConfigSectionTitle } from '../configTitles';
 import { ChartRoleLabel } from './chartRoleLabel';
+
+export const numericSettingsLabelKey = (
+  chartType: string | undefined,
+  rightAxis: boolean,
+) => (
+  (chartType === 'line' || chartType === 'bar') && rightAxis
+    ? 'dashboard.leftAxisNumericSettings'
+    : 'dashboard.numericSettings'
+);
+
+const overlayValueNames = {
+  conversionFactor: 'overlayConversionFactor',
+  decimalPlaces: 'overlayDecimalPlaces',
+  unitId: 'overlayUnitId',
+  unit: 'overlayUnit',
+} as const;
 
 interface LineBarOverlayFieldsProps {
   t: (key: string) => string;
@@ -34,13 +52,13 @@ export const LineBarOverlayFields: React.FC<LineBarOverlayFieldsProps> = ({
   loadingFields = false,
 }) => {
   const form = Form.useFormInstance();
+  const [settingsOpen, setSettingsOpen] = useState(true);
   const dimensionValue = Form.useWatch('dimensionField', form);
   const watchedValues = Form.useWatch('valueFields', form);
   const watchedSingle = Form.useWatch('valueField', form);
   const watchedSeries = Form.useWatch('seriesField', form);
   const watchedOverlay = Form.useWatch('overlayFields', form);
   const rightAxis = Form.useWatch('overlayRightAxis', form) === true;
-  const overlayUnitId = Form.useWatch('overlayUnitId', form);
   const dimension = trimLineBarField(
     typeof dimensionValue === 'string' ? dimensionValue : undefined,
   );
@@ -107,8 +125,10 @@ export const LineBarOverlayFields: React.FC<LineBarOverlayFieldsProps> = ({
     }
   }, [dimension, form, occupiedKey, options, selectedKey, seriesLocked]);
 
+  const showSettings = overlayFields.length > 0 && !seriesLocked;
+
   return (
-    <section className="mb-6 rounded-xl border border-(--color-border-1) p-3">
+    <section className="mb-6 mt-4 rounded-xl border border-(--color-border-1) p-3">
       <div className="mb-3 text-sm font-medium text-(--color-text-1)">{title}</div>
       <Form.Item
         label={(
@@ -131,7 +151,20 @@ export const LineBarOverlayFields: React.FC<LineBarOverlayFieldsProps> = ({
           showSearch
         />
       </Form.Item>
-      {overlayFields.length > 0 && !seriesLocked ? (
+      {showSettings ? (
+        <div className="mb-2 flex justify-end">
+          <Button
+            type="text"
+            icon={settingsOpen ? <UpOutlined /> : <DownOutlined />}
+            onClick={() => setSettingsOpen((open) => !open)}
+          >
+            {settingsOpen
+              ? t('dashboard.overlaySettingsCollapse')
+              : t('dashboard.overlaySettingsExpand')}
+          </Button>
+        </div>
+      ) : null}
+      {showSettings && settingsOpen ? (
         <>
           <Form.Item
             label={(
@@ -146,63 +179,15 @@ export const LineBarOverlayFields: React.FC<LineBarOverlayFieldsProps> = ({
             <Switch />
           </Form.Item>
           {rightAxis ? (
-            <>
-              <Form.Item
-                label={t('topology.nodeConfig.conversionFactor')}
-                name="overlayConversionFactor"
-              >
-                <InputNumber
-                  min={0}
-                  max={100000}
-                  step={0.01}
-                  placeholder={t('common.inputMsg')}
-                  className="w-full"
-                />
-              </Form.Item>
-              <Form.Item
-                label={t('topology.nodeConfig.decimalPlaces')}
-                name="overlayDecimalPlaces"
-              >
-                <InputNumber
-                  min={0}
-                  max={10}
-                  step={1}
-                  placeholder={t('common.inputMsg')}
-                  className="w-full"
-                />
-              </Form.Item>
-              <Form.Item
-                label={t('topology.nodeConfig.unit')}
-                name="overlayUnitId"
-              >
-                <Select
-                  allowClear
-                  placeholder={t('common.selectMsg')}
-                  className="w-full"
-                  options={[
-                    { value: '', label: t('topology.nodeConfig.customSuffix') },
-                    ...getUnitCategories(t).map((category) => ({
-                      label: category.label,
-                      options: category.units.map((unit) => ({
-                        value: unit.id,
-                        label: unit.label,
-                      })),
-                    })),
-                  ]}
-                />
-              </Form.Item>
-              {!overlayUnitId ? (
-                <Form.Item
-                  label={t('topology.nodeConfig.customSuffix')}
-                  name="overlayUnit"
-                >
-                  <Input placeholder={t('common.inputMsg')} className="w-full" />
-                </Form.Item>
-              ) : null}
-            </>
+            <div className="mb-4">
+              <ConfigSectionTitle>
+                {t('dashboard.rightAxisNumericSettings')}
+              </ConfigSectionTitle>
+              <ValueFormatConfigSection t={t} names={overlayValueNames} />
+            </div>
           ) : null}
           {showBarSide ? (
-            <>
+            <div className="mt-4 border-t border-(--color-border-1) pt-4">
               <Form.Item
                 label={(
                   <ChartRoleLabel
@@ -233,7 +218,7 @@ export const LineBarOverlayFields: React.FC<LineBarOverlayFieldsProps> = ({
               >
                 <Switch />
               </Form.Item>
-            </>
+            </div>
           ) : null}
         </>
       ) : null}
