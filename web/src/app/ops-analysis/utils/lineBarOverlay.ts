@@ -206,8 +206,12 @@ export const restyleOverlayComboSeries = (
   });
   series.forEach((item, index) => {
     if (isReferenceGuideSeriesId(item.id)) return;
+    const color = input.palette[index % Math.max(input.palette.length, 1)];
     if (item.type === 'bar') {
       item.z = BAR_Z;
+      if (color) {
+        item.itemStyle = { ...(item.itemStyle ?? {}), color };
+      }
       return;
     }
     if (item.type !== 'line') return;
@@ -217,7 +221,6 @@ export const restyleOverlayComboSeries = (
     item.showAllSymbol = lineMark.showAllSymbol;
     item.symbol = lineMark.symbol;
     item.symbolSize = lineMark.symbolSize;
-    const color = input.palette[index % Math.max(input.palette.length, 1)];
     if (color) {
       item.itemStyle = { color };
       item.lineStyle = {

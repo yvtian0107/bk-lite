@@ -462,6 +462,15 @@ test('overlay lines drop the area fill and use hollow dots; a pure line keeps th
     style,
   });
   assert.ok(pure[0]?.areaStyle);
+  assert.equal(pure[0]?.itemStyle?.color, undefined);
+  const pureBar = buildLineBarSeries({
+    data: { categories: ['2024-01'], values: [4] },
+    role: 'bar',
+    palette: ['#111111'],
+    singleSeriesName: 'value',
+    style,
+  });
+  assert.equal(pureBar[0]?.itemStyle?.color, undefined);
 
   const mixed = buildLineBarSeries({
     data: {
@@ -487,6 +496,47 @@ test('overlay lines drop the area fill and use hollow dots; a pure line keeps th
   assert.equal(mixed[1]?.showSymbol, true);
   assert.ok((mixed[1]?.z ?? 0) > (mixed[0]?.z ?? 0));
   assert.equal(mixed[0]?.type, 'bar');
+  assert.equal(mixed[0]?.itemStyle?.color, '#111111');
+  assert.equal(mixed[1]?.itemStyle?.color, '#222222');
+  assert.equal(mixed[1]?.lineStyle?.color, '#222222');
+
+  const palette = ['#5470C6', '#91CC75', '#FAC858', '#EE6666'];
+  const screenStyle = { ...style, usesScreenChartTheme: true, barShadowBlur: 8, barShadowColor: '#123456' };
+  const combo = buildLineBarSeries({
+    data: {
+      categories: ['2024-08'],
+      series: [
+        { name: '新建工单数', data: [300] },
+        { name: '服务台处理', data: [110] },
+        { name: '产品缺陷', data: [30], overlay: true },
+        { name: '开发修复', data: [6000], overlay: true },
+      ],
+    },
+    role: 'line',
+    overlayRole: 'bar',
+    palette,
+    singleSeriesName: 'value',
+    style: screenStyle,
+  });
+  const untouchedBar = combo[2]?.itemStyle?.borderRadius;
+  restyleOverlayComboSeries(combo, {
+    plotWidth: 640,
+    categoryCount: 1,
+    palette,
+  });
+  combo.forEach((series, index) => {
+    assert.equal(series.itemStyle?.color, palette[index]);
+  });
+  assert.equal(combo[0]?.lineStyle?.color, palette[0]);
+  assert.equal(combo[1]?.lineStyle?.color, palette[1]);
+  assert.equal('areaStyle' in (combo[0] ?? {}), false);
+  assert.deepEqual(combo[2]?.itemStyle?.borderRadius, untouchedBar);
+  assert.equal(combo[3]?.itemStyle?.shadowBlur, 8);
+  assert.equal(combo[3]?.itemStyle?.shadowColor, '#123456');
+  const legendColors = palette.slice(0, combo.length);
+  legendColors.forEach((color, index) => {
+    assert.equal(combo[index]?.itemStyle?.color, color);
+  });
   assert.equal(overlayLegendMark('line'), 'line');
   assert.equal(overlayLegendMark('bar'), undefined);
   assert.equal(overlayCategoryLabelInterval(8), 0);
