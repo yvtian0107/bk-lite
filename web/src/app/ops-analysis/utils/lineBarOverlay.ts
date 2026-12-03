@@ -163,12 +163,8 @@ export const presentConfiguredLineBar = (
   });
 };
 
-/** 类目不多时每个刻度都写出。再密就交给图表自己省略。 */
-export const OVERLAY_CATEGORY_LABEL_CAP = 12;
-
-export const overlayCategoryLabelInterval = (categoryCount: number): 0 | 'auto' => (
-  categoryCount > 0 && categoryCount <= OVERLAY_CATEGORY_LABEL_CAP ? 0 : 'auto'
-);
+/** 与合并图 categoryAxis 相同。放不下的刻度交给图表省略，不强制每个月都画出来。 */
+export const OVERLAY_CATEGORY_LABEL_INTERVAL = 'auto' as const;
 
 export const overlayLegendMark = (seriesType: string | undefined): 'line' | undefined => (
   seriesType === 'line' ? 'line' : undefined

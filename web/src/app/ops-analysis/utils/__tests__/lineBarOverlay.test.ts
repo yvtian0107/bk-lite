@@ -18,7 +18,7 @@ import {
 import {
   dashOverlayValueSplits,
   lineBarTooltipMarkerRadius,
-  overlayCategoryLabelInterval,
+  OVERLAY_CATEGORY_LABEL_INTERVAL,
   overlayDashedPointer,
   overlayLegendMark,
   overlaySeriesStack,
@@ -539,8 +539,7 @@ test('overlay lines drop the area fill and use hollow dots; a pure line keeps th
   });
   assert.equal(overlayLegendMark('line'), 'line');
   assert.equal(overlayLegendMark('bar'), undefined);
-  assert.equal(overlayCategoryLabelInterval(8), 0);
-  assert.equal(overlayCategoryLabelInterval(24), 'auto');
+  assert.equal(OVERLAY_CATEGORY_LABEL_INTERVAL, 'auto');
   const yAxis = [
     { splitLine: { show: true, lineStyle: { type: 'solid', color: '#ccc' } } },
     { splitLine: { show: true, lineStyle: { type: 'solid' } } },

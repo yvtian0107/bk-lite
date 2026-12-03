@@ -14,7 +14,7 @@ import {
   hasOverlaySeries,
   lineBarPointFormat,
   lineBarTooltipMarkerRadius,
-  overlayCategoryLabelInterval,
+  OVERLAY_CATEGORY_LABEL_INTERVAL,
   overlayDashedPointer,
   overlayLegendMark,
   overlaySeriesStack,
@@ -272,7 +272,7 @@ const BarChart: React.FC<BarChartProps> = ({
           },
           rotate: 0,
           interval: hasOverlaySeries(chartData)
-            ? overlayCategoryLabelInterval(chartData?.categories.length ?? 0)
+            ? OVERLAY_CATEGORY_LABEL_INTERVAL
             : 'auto',
           formatter: function (value: string) {
             return value;

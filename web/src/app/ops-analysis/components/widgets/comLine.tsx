@@ -11,7 +11,7 @@ import {
   hasOverlaySeries,
   lineBarPointFormat,
   lineBarTooltipMarkerRadius,
-  overlayCategoryLabelInterval,
+  OVERLAY_CATEGORY_LABEL_INTERVAL,
   overlayLegendMark,
   overlaySeriesStack,
   overlayValueFormat,
@@ -368,7 +368,7 @@ const TrendLine: React.FC<TrendLineProps> = ({
           },
           rotate: 0,
           interval: hasOverlaySeries(chartData)
-            ? overlayCategoryLabelInterval(chartData?.categories.length ?? 0)
+            ? OVERLAY_CATEGORY_LABEL_INTERVAL
             : 'auto',
           formatter: function (value: string) {
             return value;
