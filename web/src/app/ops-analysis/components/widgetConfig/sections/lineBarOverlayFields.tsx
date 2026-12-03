@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Form, InputNumber, Select, Switch } from 'antd';
+import { Form, Select, Switch } from 'antd';
 import type { DatasourceItem } from '@/app/ops-analysis/types/dataSource';
 import { ValueFormatConfigSection } from '@/app/ops-analysis/components/ops-analysis-config-sections';
-import { CHART_DISPLAY_I18N } from '@/app/ops-analysis/utils/chartDisplay';
 import {
   normalizeLineBarFieldList,
   trimLineBarField,
 } from '@/app/ops-analysis/utils/lineBarFieldMapping';
 import { ConfigSectionTitle } from '../configTitles';
+import { BarSideDisplayRow } from './chartDisplayFields';
 import { ChartRoleLabel } from './chartRoleLabel';
 import { FieldControl, OptionalGroup } from '@/app/ops-analysis/components/ops-analysis-config-sections/optional-config-group';
 
@@ -219,42 +219,7 @@ export const LineBarOverlayFields: React.FC<LineBarOverlayFieldsProps> = ({
             ? 'mt-4 border-t border-(--color-border-2) pt-4'
             : 'mt-4'}
           >
-            <Form.Item
-              label={(
-                <ChartRoleLabel
-                  text={t(CHART_DISPLAY_I18N.count)}
-                  tip={t(CHART_DISPLAY_I18N.timeIgnored)}
-                />
-              )}
-              name="displayLimit"
-            >
-              <FieldControl reveal={{ ...reveal, name: 'displayLimit' }}>
-                <InputNumber
-                  min={1}
-                  precision={0}
-                  className="w-full"
-                  placeholder={t(CHART_DISPLAY_I18N.countPlaceholder)}
-                />
-              </FieldControl>
-            </Form.Item>
-            <Form.Item
-              label={t(CHART_DISPLAY_I18N.sort)}
-              name="sortByValue"
-              valuePropName="checked"
-            >
-              <FieldControl reveal={{ ...reveal, name: 'sortByValue' }}>
-                <Switch />
-              </FieldControl>
-            </Form.Item>
-            <Form.Item
-              label={t(CHART_DISPLAY_I18N.stackBars)}
-              name="stackBars"
-              valuePropName="checked"
-            >
-              <FieldControl reveal={{ ...reveal, name: 'stackBars' }}>
-                <Switch />
-              </FieldControl>
-            </Form.Item>
+            <BarSideDisplayRow t={t} countTip reveal={reveal} />
           </div>
         ) : null}
       </OptionalGroup>

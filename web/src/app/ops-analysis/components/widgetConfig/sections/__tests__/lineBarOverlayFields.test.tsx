@@ -174,6 +174,17 @@ describe('LineBarOverlayFields', () => {
     expect(screen.getByText('dashboard.stackBars')).toBeTruthy();
     expect(screen.getByText('dashboard.sortByValue')).toBeTruthy();
     expect(screen.getByText('dashboard.displayCount')).toBeTruthy();
+    const count = screen.getByPlaceholderText('dashboard.displayCountPlaceholder');
+    const barRow = count.closest('.grid');
+    expect(barRow?.className).toContain('grid-cols-4');
+    expect(barRow?.className).toContain('[&_.ant-form-item]:!mb-0');
+    expect(count.closest('.ant-form-item')?.className).toContain('col-span-2');
+    expect(screen.getByText('dashboard.sortByValue').closest('.ant-form-item')?.className).toContain('col-span-1');
+    expect(screen.getByText('dashboard.stackBars').closest('.ant-form-item')?.className).toContain('col-span-1');
+    expect(screen.getByLabelText('dashboard.chartDisplayTimeIgnored')).toBeTruthy();
+    expect(count.closest('[data-testid="line-bar-overlay-body"]')).toBeTruthy();
+    expect(barRow?.parentElement?.className).toContain('border-t');
+    expect(barRow?.closest('.rounded-xl')).toBeNull();
     expect(screen.getByText('dashboard.rightAxisNumericSettings')).toBeTruthy();
     expect(screen.getByTestId('line-bar-overlay-body').className).toContain('pl-5');
 
