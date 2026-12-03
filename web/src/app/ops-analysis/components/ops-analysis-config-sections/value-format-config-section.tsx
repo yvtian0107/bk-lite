@@ -25,22 +25,11 @@ const prefixed = (namePrefix: NamePath | undefined, name: string): NamePath => (
     : [...(Array.isArray(namePrefix) ? namePrefix : [namePrefix]), name]
 );
 
-const hasSavedSuffix = (value: unknown) => (
-  typeof value === 'string' && value.trim() !== ''
-);
-
 export const ValueFormatConfigSection: React.FC<
   ValueFormatConfigSectionProps
 > = ({ t, readonly = false, namePrefix, names }) => {
-  const form = Form.useFormInstance();
   const field = (key: keyof ValueFormatNames) => names?.[key] ?? prefixed(namePrefix, key);
-  const unitIdName = field('unitId');
-  const unitName = field('unit');
-  const watchedUnitId = Form.useWatch(unitIdName, form);
-  const watchedUnit = Form.useWatch(unitName, form);
-  const unitId = watchedUnitId === undefined ? form.getFieldValue(unitIdName) : watchedUnitId;
-  const unitText = watchedUnit === undefined ? form.getFieldValue(unitName) : watchedUnit;
-  const showCustomSuffix = unitId === '' || ((unitId == null) && hasSavedSuffix(unitText));
+  const unitId = Form.useWatch(field('unitId'));
   return (
     <div className="grid grid-cols-2 gap-x-4 gap-y-4 [&_.ant-form-item]:!mb-0">
       <Form.Item
@@ -93,7 +82,7 @@ export const ValueFormatConfigSection: React.FC<
         />
       </Form.Item>
 
-      {showCustomSuffix ? (
+      {!unitId ? (
         <Form.Item
           label={t('topology.nodeConfig.customSuffix')}
           name={field('unit')}

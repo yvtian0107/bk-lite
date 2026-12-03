@@ -23,10 +23,8 @@ beforeAll(() => {
 afterEach(cleanup);
 
 const Harness = ({
-  initialValues,
   onReady,
 }: {
-  initialValues?: Record<string, unknown>;
   onReady?: (form: ReturnType<typeof Form.useForm>[0]) => void;
 }) => {
   const [form] = Form.useForm();
@@ -34,26 +32,25 @@ const Harness = ({
     onReady?.(form);
   }, [form, onReady]);
   return (
-    <Form form={form} layout="vertical" initialValues={initialValues}>
+    <Form form={form} layout="vertical">
       <ValueFormatConfigSection t={(key) => key} />
     </Form>
   );
 };
 
+const suffixCount = () => screen.getAllByText('topology.nodeConfig.customSuffix').length;
+
 describe('ValueFormatConfigSection', () => {
-  it('hides the custom suffix until the unit is set to custom', async () => {
+  it('shows the custom suffix whenever unitId is empty, including the custom option', async () => {
     let formApi: ReturnType<typeof Form.useForm>[0] | undefined;
     render(<Harness onReady={(form) => { formApi = form; }} />);
-    expect(screen.getByText('topology.nodeConfig.conversionFactor')).toBeTruthy();
-    expect(screen.getByText('topology.nodeConfig.decimalPlaces')).toBeTruthy();
-    expect(screen.getByText('topology.nodeConfig.unit')).toBeTruthy();
-    expect(screen.queryByText('topology.nodeConfig.customSuffix')).toBeNull();
+    expect(suffixCount()).toBeGreaterThan(0);
 
     await act(async () => {
       formApi?.setFieldValue('unitId', '');
     });
     await waitFor(() => {
-      expect(screen.getAllByText('topology.nodeConfig.customSuffix').length).toBeGreaterThan(0);
+      expect(suffixCount()).toBeGreaterThan(0);
     });
 
     await act(async () => {
@@ -62,10 +59,12 @@ describe('ValueFormatConfigSection', () => {
     await waitFor(() => {
       expect(screen.queryByText('topology.nodeConfig.customSuffix')).toBeNull();
     });
-  });
 
-  it('keeps a saved custom suffix visible when no unit id is chosen', () => {
-    render(<Harness initialValues={{ unit: '次' }} />);
-    expect(screen.getByText('topology.nodeConfig.customSuffix')).toBeTruthy();
+    await act(async () => {
+      formApi?.setFieldValue('unitId', 'none');
+    });
+    await waitFor(() => {
+      expect(screen.queryByText('topology.nodeConfig.customSuffix')).toBeNull();
+    });
   });
 });

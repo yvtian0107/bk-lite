@@ -91,7 +91,7 @@ describe('LineBarOverlayFields', () => {
       expect(screen.getByText('dashboard.rightAxisNumericSettings')).toBeTruthy();
     });
     expect(screen.getByText('topology.nodeConfig.unit')).toBeTruthy();
-    expect(screen.queryByText('topology.nodeConfig.customSuffix')).toBeNull();
+    expect(screen.getAllByText('topology.nodeConfig.customSuffix').length).toBeGreaterThan(0);
     expect(document.querySelector('.grid-cols-2')).toBeTruthy();
     expect(screen.getByText('dashboard.overlayRightAxis')).toBeTruthy();
   });
