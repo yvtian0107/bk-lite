@@ -712,6 +712,7 @@ export class ChartDataTransformer {
     };
   }
 
+  /** 另一边已按系列拆开时，这一侧按分类加总。空单元格不计入，全部为空则该点为空。 */
   private static repeatedCategoryMeasure(
     rows: Array<Record<string, unknown>>,
     dimensionField: string,
@@ -751,16 +752,11 @@ export class ChartDataTransformer {
       samples.set(key, list);
     });
     const data = categories.map(({ key }) => {
-      const list = samples.get(key) ?? [];
-      const first = list[0]?.numeric;
-      if (
-        list.length === 0
-        || typeof first !== 'number'
-        || list.some((item) => item.numeric !== first)
-      ) {
-        return null;
-      }
-      return first;
+      const numbers = (samples.get(key) ?? [])
+        .map((item) => item.numeric)
+        .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      if (numbers.length === 0) return null;
+      return numbers.reduce((sum, value) => sum + value, 0);
     });
     const points = categories.map((category) => {
       const list = samples.get(category.key) ?? [];
