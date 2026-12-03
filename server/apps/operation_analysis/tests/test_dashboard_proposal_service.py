@@ -583,8 +583,10 @@ def test_capabilities_cover_datasource_widgets_and_exclude_scene_widgets():
     assert payload["schemaVersion"] == "1.0"
     assert "single" in AI_CHART_TYPES
     assert "topologyMap" in AI_CHART_TYPES
+    assert "composedLineBar" in AI_CHART_TYPES
     assert "networkStatusTopology" not in AI_CHART_TYPES
-    assert len(AI_CHART_TYPES) == 14
+    assert payload["gridColumns"] == 24
+    assert len(AI_CHART_TYPES) == 15
 
 
 def test_list_visible_briefs_keeps_only_current_org(monkeypatch):
@@ -1055,7 +1057,12 @@ def test_revise_renames_keeps_position_and_reflows_width():
                 "y": 3,
                 "w": 12,
                 "h": 3,
-                "valueConfig": {"chartType": "table", "dataSource": 4, "selectedFields": ["name"]},
+                "valueConfig": {
+                    "chartType": "table",
+                    "dataSource": 4,
+                    "selectedFields": ["name"],
+                    "tableConfig": {"columns": [{"key": "name"}]},
+                },
             },
         ],
         "filters": [{"id": "org", "name": "组织"}],
@@ -1087,7 +1094,7 @@ def test_revise_renames_keeps_position_and_reflows_width():
         renamed,
         [
             brief,
-            {"id": 3, "name": "分布", "chart_type": ["pie"], "fields": [{"name": "name"}], "params": []},
+            {"id": 3, "name": "分布", "chart_type": ["pie"], "fields": [{"name": "name"}, {"name": "count"}], "params": []},
             {"id": 4, "name": "明细", "chart_type": ["table"], "fields": [{"name": "name"}], "params": []},
         ],
     )
@@ -1114,7 +1121,11 @@ def test_prepare_defaults_extreme_heights_and_keeps_a_requested_height():
             "y": y,
             "w": 4,
             "h": height,
-            "valueConfig": {"chartType": chart, "dataSource": source_id, "selectedFields": ["value"] if chart != "table" else ["name"]},
+            "valueConfig": {
+                "chartType": chart,
+                "dataSource": source_id,
+                **({"tableConfig": {"columns": [{"key": "name"}]}} if chart == "table" else {"selectedFields": ["value"]}),
+            },
         }
 
     prepared = prepare_dashboard_proposal(
@@ -1172,7 +1183,22 @@ def test_overflowing_model_widths_snap_to_the_row_count_and_valid_rows_stay():
         briefs,
     )
     assert overflowing["ok"] is True
-    assert [(item["x"], item["y"], item["w"]) for item in overflowing["proposal"]["layout"]] == [(0, 0, 4), (4, 0, 4), (8, 0, 4)]
+    assert [(item["x"], item["y"], item["w"]) for item in overflowing["proposal"]["layout"]] == [(0, 0, 7), (7, 0, 7), (14, 0, 6)]
+
+    wider = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                widget(1, 2, 0, 0, 10),
+                widget(2, 3, 10, 0, 10),
+                widget(3, 4, 20, 0, 10),
+            ],
+            "filters": [],
+        },
+        briefs,
+    )
+    assert wider["ok"] is True
+    assert [(item["x"], item["w"]) for item in wider["proposal"]["layout"]] == [(0, 8), (8, 8), (16, 8)]
 
     four_wide = fit_layout_to_grid(
         [

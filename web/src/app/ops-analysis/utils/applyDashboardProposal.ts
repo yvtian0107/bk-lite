@@ -1,4 +1,3 @@
-import type { CardListConfig } from '@/app/ops-analysis/utils/cardList';
 import type { InputControlConfig, ParamItem } from '@/app/ops-analysis/types/dataSource';
 import { isSceneWidgetType } from '@/app/ops-analysis/types/sceneWidgetCapability';
 import { sanitizeComponentSwitchParams } from '@/app/ops-analysis/utils/componentParamSwitch';
@@ -58,7 +57,24 @@ export interface DashboardProposalWidget {
   h?: number;
   name?: string;
   description?: string;
+  /** 写了才改所属分组。null 表示移出分组，省略则保留。 */
+  groupId?: string | null;
+  /** 明确删除这张卡。省略一张普通数据卡仍然会把它从画布拿掉。 */
+  removed?: boolean;
   valueConfig?: ValueConfig;
+}
+
+export interface DashboardProposalGroup {
+  i?: string;
+  id?: string;
+  name?: string;
+  description?: string;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  /** 解散这一组。组内的卡留下，并退出该组。 */
+  removed?: boolean;
 }
 
 export interface DashboardProposalFilter {
@@ -79,6 +95,7 @@ export interface DashboardProposal {
   dashboardId?: string;
   layout?: DashboardProposalWidget[];
   filters?: DashboardProposalFilter[];
+  groups?: DashboardProposalGroup[];
   otherConfig?: OtherConfig;
   refreshInterval?: number;
 }
@@ -132,24 +149,22 @@ const isProposalSceneWidget = (item: DashboardProposalWidget) =>
 
 const sorted = (values: string[]) => [...values].sort();
 
-const columnKeys = (config: ValueConfig | undefined) =>
-  sorted((config?.tableConfig?.columns || []).map((column) => column.key).filter(Boolean));
-
-const cardListFields = (cardList: CardListConfig | undefined) => ({
-  titleField: cardList?.titleField || '',
-  descriptionField: cardList?.descriptionField || '',
-  leadingField: cardList?.leading?.type === 'field' ? cardList.leading.field : '',
-  leadingType: cardList?.leading?.type || '',
-  badgeField: cardList?.badgeField || '',
-  trailingPrimaryField: cardList?.trailingPrimaryField || '',
-  trailingSecondaryField: cardList?.trailingSecondaryField || '',
-});
-
 const paramNames = (config: ValueConfig | undefined) =>
   sorted((config?.dataSourceParams || []).map((param) => param.name).filter(Boolean));
 
-const bindingKeys = (config: ValueConfig | undefined) =>
-  sorted(Object.entries(config?.filterBindings || {}).flatMap(([key, enabled]) => (enabled ? [key] : [])));
+const sourceIdentities = (config: ValueConfig | undefined) => (
+  Array.isArray(config?.sources) ? config.sources.map((source) => {
+    if (!isRecord(source)) return null;
+    return {
+      chartType: typeof source.chartType === 'string' ? source.chartType : '',
+      dataSource: source.dataSource == null ? '' : String(source.dataSource),
+      dimensionField: typeof source.dimensionField === 'string' ? source.dimensionField : '',
+      valueField: typeof source.valueField === 'string' ? source.valueField : '',
+      valueFields: source.valueFields ?? [],
+      seriesField: typeof source.seriesField === 'string' ? source.seriesField : '',
+    };
+  }) : []
+);
 
 export const widgetContractDigest = (config: ValueConfig | undefined): string => stable({
   chartType: config?.chartType || '',
@@ -177,15 +192,8 @@ export const widgetContractDigest = (config: ValueConfig | undefined): string =>
     statusField: config?.eventTimeline?.statusField || '',
     linkField: config?.eventTimeline?.linkField || '',
   },
-  radarFields: {
-    indicators: sorted((config?.radar?.indicators || []).map((item) => item.key).filter(Boolean)),
-    arrayNameField: config?.radar?.arrayNameField || '',
-    arrayValueField: config?.radar?.arrayValueField || '',
-  },
-  columnKeys: columnKeys(config),
-  cardListFields: cardListFields(config?.cardList),
   paramNames: paramNames(config),
-  bindingKeys: bindingKeys(config),
+  sources: sourceIdentities(config),
 });
 
 const controlOf = (filter: { inputConfig?: InputControlConfig; inputMode?: string }) =>
@@ -210,29 +218,84 @@ export const filterContractDigest = (filter: {
   optionsSource: optionsSourceIdentity(filter.inputConfig),
 });
 
+const overlayInputConfig = (
+  stored: ParamItem['inputConfig'],
+  proposal: ParamItem['inputConfig'],
+): ParamItem['inputConfig'] => {
+  if (!proposal) return stored;
+  if (!stored || !isRecord(proposal)) return proposal;
+  const next = { ...stored, ...proposal };
+  const storedRecord = stored as { componentSwitch?: boolean };
+  if (!hasOwn(proposal, 'componentSwitch') && hasOwn(storedRecord, 'componentSwitch')) {
+    return { ...next, componentSwitch: storedRecord.componentSwitch } as ParamItem['inputConfig'];
+  }
+  return next;
+};
+
 const overlayParams = (stored: ParamItem[] | undefined, proposal: ParamItem[] | undefined): ParamItem[] => {
   const proposalByName = new Map((proposal || []).map((param) => [param.name, param]));
   return (stored || []).map((param) => {
     const next = proposalByName.get(param.name);
     if (!next) return param;
-    return { ...param, ...next, name: param.name };
+    const inputConfig = hasOwn(next, 'inputConfig')
+      ? overlayInputConfig(param.inputConfig, next.inputConfig)
+      : param.inputConfig;
+    return { ...param, ...next, name: param.name, inputConfig };
   });
+};
+
+const withoutRemovedFlag = <T extends { removed?: boolean }>(column: T): T => {
+  if (!hasOwn(column, 'removed')) return column;
+  const next = { ...column };
+  delete next.removed;
+  return next;
 };
 
 const overlayColumns = (stored: ValueConfig, proposal: ValueConfig): ValueConfig['tableConfig'] => {
   if (!proposal.tableConfig) return stored.tableConfig;
   const storedColumns = stored.tableConfig?.columns || [];
-  const proposalColumns = new Map((proposal.tableConfig.columns || []).map((column) => [column.key, column]));
-  const columns = storedColumns.map((column) => {
-    const next = proposalColumns.get(column.key);
-    return next ? { ...column, ...next, key: column.key } : column;
+  const proposalColumns = proposal.tableConfig.columns;
+  if (!proposalColumns) {
+    return { ...stored.tableConfig, ...proposal.tableConfig, columns: stored.tableConfig?.columns };
+  }
+  const proposalByKey = new Map(proposalColumns.map((column) => [column.key, column]));
+  const storedKeys = new Set(storedColumns.map((column) => column.key));
+  const columns = storedColumns.flatMap((column) => {
+    const next = proposalByKey.get(column.key);
+    if (next?.removed) return [];
+    return [withoutRemovedFlag(next ? { ...column, ...next, key: column.key } : column)];
+  });
+  proposalColumns.forEach((column) => {
+    if (!column.key || column.removed || storedKeys.has(column.key)) return;
+    columns.push(withoutRemovedFlag(column));
   });
   return {
     ...stored.tableConfig,
     ...proposal.tableConfig,
-    columns: proposal.tableConfig.columns ? columns : stored.tableConfig?.columns,
+    columns,
   };
 };
+
+const overlaySources = (stored: ValueConfig, proposal: ValueConfig): ValueConfig['sources'] => {
+  if (!Array.isArray(proposal.sources)) return stored.sources;
+  const previous = Array.isArray(stored.sources) ? stored.sources : [];
+  return proposal.sources.map((source, index) => {
+    const prior = previous[index];
+    if (!isRecord(source) || !isRecord(prior)) return source;
+    const merged = { ...prior, ...source };
+    if (Array.isArray(source.dataSourceParams)) {
+      merged.dataSourceParams = overlayParams(
+        Array.isArray(prior.dataSourceParams) ? prior.dataSourceParams : undefined,
+        source.dataSourceParams,
+      );
+    } else if (Array.isArray(prior.dataSourceParams)) {
+      merged.dataSourceParams = prior.dataSourceParams;
+    }
+    return merged;
+  });
+};
+
+const OVERLAY_WHEN_PRESENT = ['interaction', 'singleStyle', 'scalarCalc', 'filterBindings'] as const;
 
 const overlayValueConfig = (stored: ValueConfig, proposal: ValueConfig): ValueConfig => {
   const next: ValueConfig = { ...stored };
@@ -246,23 +309,53 @@ const overlayValueConfig = (stored: ValueConfig, proposal: ValueConfig): ValueCo
       (next as Record<string, unknown>)[key] = proposal[key];
     }
   });
+  OVERLAY_WHEN_PRESENT.forEach((key) => {
+    if (hasOwn(proposal, key)) {
+      (next as Record<string, unknown>)[key] = proposal[key];
+    }
+  });
   if (proposal.dataSourceParams) {
     next.dataSourceParams = overlayParams(stored.dataSourceParams, proposal.dataSourceParams);
   }
   if (proposal.tableConfig) {
     next.tableConfig = overlayColumns(stored, proposal);
   }
+  if (hasOwn(proposal, 'sources')) {
+    next.sources = overlaySources(stored, proposal);
+  }
   if (proposal.eventTimeline) {
     next.eventTimeline = { ...stored.eventTimeline, ...proposal.eventTimeline };
   }
   if (proposal.radar) {
-    next.radar = { ...stored.radar, ...proposal.radar, indicators: stored.radar?.indicators };
+    const radar = { ...stored.radar, ...proposal.radar };
+    if (!hasOwn(proposal.radar, 'indicators')) {
+      radar.indicators = stored.radar?.indicators;
+    }
+    next.radar = radar;
   }
   if (proposal.cardList) {
-    next.cardList = { ...stored.cardList, ...proposal.cardList, titleField: stored.cardList?.titleField || proposal.cardList.titleField };
+    const cardList = { ...stored.cardList, ...proposal.cardList };
+    if (!hasOwn(proposal.cardList, 'titleField')) {
+      cardList.titleField = stored.cardList?.titleField || proposal.cardList.titleField;
+    }
+    next.cardList = cardList;
   }
   return next;
 };
+
+const stripRemovedColumns = (config: ValueConfig): ValueConfig => {
+  const columns = config.tableConfig?.columns;
+  if (!columns?.some((column) => column.removed)) return config;
+  return {
+    ...config,
+    tableConfig: {
+      ...config.tableConfig,
+      columns: columns.filter((column) => !column.removed).map((column) => withoutRemovedFlag(column)),
+    },
+  };
+};
+
+const isComposedValue = (config: ValueConfig | undefined) => config?.chartType === 'composedLineBar';
 
 const readNumber = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 
@@ -562,30 +655,74 @@ export const applyDashboardProposal = (
     return { ok: false, reason: 'schema' };
   }
 
+  const proposalGroups = Array.isArray(input.proposal.groups) ? input.proposal.groups : undefined;
+  const removedGroupIds = new Set((proposalGroups || []).flatMap((group) => {
+    const id = group.i || group.id;
+    return group.removed && id ? [id] : [];
+  }));
   const proposalWidgets = packProposalWidgets(
     input.proposal.layout
-      .filter((item) => !isProposalSceneWidget(item))
+      .filter((item) => !isProposalSceneWidget(item) && item.removed !== true)
       .map((item) => ({ ...item, i: item.i || item.id })),
   );
+  const removedWidgetIds = new Set(input.proposal.layout.flatMap((item) => {
+    const id = item.i || item.id;
+    return item.removed && id ? [id] : [];
+  }));
   const proposalById = new Map(proposalWidgets.flatMap((item) => (item.i ? [[item.i, item] as const] : [])));
   const appliedIds = new Set<string>();
   const nextLayout: DashboardLayoutItem[] = [];
 
+  const groupIdFor = (
+    storedGroupId: string | null | undefined,
+    proposal: DashboardProposalWidget,
+  ) => {
+    const explicit = hasOwn(proposal, 'groupId') ? proposal.groupId ?? null : storedGroupId ?? null;
+    if (explicit && removedGroupIds.has(explicit)) return null;
+    return explicit;
+  };
+
   input.layout.forEach((item) => {
-    if (isDashboardGroupItem(item) || (isDashboardWidgetItem(item) && isSceneLayoutItem(item))) {
+    if (isDashboardGroupItem(item)) {
+      if (removedGroupIds.has(item.i)) return;
+      const update = proposalGroups?.find((group) => (group.i || group.id) === item.i && !group.removed);
+      if (!update) {
+        nextLayout.push(item);
+        return;
+      }
+      nextLayout.push({
+        ...item,
+        name: typeof update.name === 'string' && update.name.trim() ? update.name : item.name,
+        description: hasOwn(update, 'description') ? update.description : item.description,
+        x: readNumber(update.x) ?? item.x,
+        y: readNumber(update.y) ?? item.y,
+        w: readNumber(update.w) ?? item.w,
+        h: readNumber(update.h) ?? item.h,
+      });
+      return;
+    }
+    if (isDashboardWidgetItem(item) && isSceneLayoutItem(item)) {
       nextLayout.push(item);
       return;
     }
     if (!isDashboardWidgetItem(item)) return;
+    if (removedWidgetIds.has(item.i)) return;
     const proposal = proposalById.get(item.i);
-    if (!proposal?.valueConfig) return;
+    if (!proposal?.valueConfig) {
+      if (isComposedValue(item.valueConfig)) {
+        const groupId = item.groupId && removedGroupIds.has(item.groupId) ? null : item.groupId;
+        nextLayout.push(groupId === item.groupId ? item : { ...item, groupId });
+      }
+      return;
+    }
     appliedIds.add(item.i);
     const sameContract = widgetContractDigest(item.valueConfig) === widgetContractDigest(proposal.valueConfig);
     nextLayout.push(applyPosition({
       ...item,
+      groupId: groupIdFor(item.groupId, proposal),
       valueConfig: sameContract
         ? overlayValueConfig(item.valueConfig || {}, proposal.valueConfig)
-        : proposal.valueConfig,
+        : stripRemovedColumns(proposal.valueConfig),
     }, proposal));
   });
 
@@ -599,24 +736,56 @@ export const applyDashboardProposal = (
       i: id,
       x: readNumber(proposal.x) ?? 0,
       y: readNumber(proposal.y) ?? 0,
-      w: readNumber(proposal.w) ?? 4,
+      w: readNumber(proposal.w) ?? DASHBOARD_PROPOSAL_CELL_WIDTH,
       h: readNumber(proposal.h) ?? scaleDashboardGridHeight(3),
-      groupId: null,
+      groupId: groupIdFor(null, proposal),
       name: proposal.name || proposal.valueConfig.chartType,
       description: proposal.description,
-      valueConfig: proposal.valueConfig,
+      valueConfig: stripRemovedColumns(proposal.valueConfig),
     };
     nextLayout.push(widget);
   });
 
+  const knownGroupIds = new Set(nextLayout.flatMap((item) => (
+    isDashboardGroupItem(item) ? [item.i] : []
+  )));
+  let groupAnchor = nextLayout.reduce((maxY, item) => Math.max(maxY, item.y + item.h), 0);
+  (proposalGroups || []).forEach((group) => {
+    if (group.removed) return;
+    const preferred = group.i || group.id;
+    if (preferred && knownGroupIds.has(preferred)) return;
+    const name = typeof group.name === 'string' ? group.name.trim() : '';
+    if (!name) return;
+    const id = input.allocateId(preferred, usedIds);
+    usedIds.add(id);
+    knownGroupIds.add(id);
+    const height = readNumber(group.h) ?? scaleDashboardGridHeight(1);
+    const y = readNumber(group.y) ?? groupAnchor;
+    nextLayout.push({
+      i: id,
+      itemType: 'group',
+      x: readNumber(group.x) ?? 0,
+      y,
+      w: readNumber(group.w) ?? DASHBOARD_GRID_COLS,
+      h: height,
+      name,
+      description: group.description,
+    });
+    groupAnchor = Math.max(groupAnchor, y + height);
+  });
+
   const warnings: string[] = [];
-  const filters = enforceOptionsQueryGraph(mergeFilters(
-    input.filters,
-    Array.isArray(input.proposal.filters) ? input.proposal.filters : [],
-    usedIds,
-    input.allocateId,
-    warnings,
-  ), warnings);
+  const proposalFilters = input.proposal.filters;
+  const filtersSpecified = Array.isArray(proposalFilters);
+  const filters = filtersSpecified
+    ? enforceOptionsQueryGraph(mergeFilters(
+      input.filters,
+      proposalFilters,
+      usedIds,
+      input.allocateId,
+      warnings,
+    ), warnings)
+    : input.filters;
   const layoutWithQueryParams = sanitizeLayoutQueryParams(nextLayout, filters, warnings);
   const otherConfig = isRecord(input.proposal.otherConfig) && Object.keys(input.proposal.otherConfig).length > 0
     ? input.proposal.otherConfig
@@ -628,7 +797,9 @@ export const applyDashboardProposal = (
     ok: true,
     layout: layoutWithQueryParams,
     filters,
-    filterValues: mergeFilterValues(input.filters, filters, input.filterValues),
+    filterValues: filtersSpecified
+      ? mergeFilterValues(input.filters, filters, input.filterValues)
+      : input.filterValues,
     ...(otherConfig ? { otherConfig } : {}),
     ...(refreshInterval != null ? { refreshInterval } : {}),
     ...(warnings.length ? { warnings } : {}),

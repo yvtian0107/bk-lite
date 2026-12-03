@@ -23,8 +23,8 @@ _PROPOSAL_SCHEMA_HINT = (
     'proposal 必须是 schemaVersion 为 "1.0" 的对象。'
     "组件放在 layout，每项用 valueConfig.chartType 和 valueConfig.dataSource；"
     "dataSource 只能填 search_data_sources 返回的数字 id。"
-    "single 和 gauge 的 valueConfig.selectedFields 必须填写该数据源 fields 里的一个 name，不能为空。"
-    "pie 填写 dimensionField 与 valueField，table 的 selectedFields 填写要展示的列。"
+    "single 和 gauge 没有 scalarCalc 时，selectedFields 必须填写该数据源 fields 里的一个 name，不能为空。"
+    "pie 的 dimensionField 与 valueField 成对。table 和 eventTable 用 tableConfig.columns 写列，不要用 selectedFields。"
     "禁止使用 title、panels、chart_type、data_source_id。"
     "按这个结构改完再调用一次，不要原样重试。"
 )
@@ -33,10 +33,10 @@ _SEARCH_HINT = (
     "dataSource 只能填 candidates[].id，字段只能填 fields[].name，禁止编造数字或字段名。"
     "组件 name 用 fields[].title 的中文，description 用 fields[].description，不要把英文字段名当成标题。"
     "chartType 必须属于该数据源的 chart_type。一张盘要混用目录里实际支持的 single、gauge、line、bar、pie、table、topN，不要全部做成 single。"
-    "single 和 gauge 的 selectedFields 必须包含一个字段，不能为空。pie 用 dimensionField 和 valueField。"
-    "layout 是扁平数组，禁止 row、children。"
-    "画布固定 12 列。同一行 w 之和不得超过 12，且每个组件 x+w 不超过 12。"
-    "一行 N 个时 w 为 12//N，不能整除时把余数分给靠前的组件。用户说几列就按几列排。"
+    "single 和 gauge 没有 scalarCalc 时 selectedFields 必须包含一个字段，不能为空。pie 的 dimensionField 与 valueField 成对。table 用 tableConfig.columns。"
+    "layout 是扁平数组，禁止 row、children。filters 不写就保留现有筛选，写 [] 才清空。groups 不写就保留分组。"
+    "画布固定 24 列。同一行 w 之和不得超过 24，且每个组件 x+w 不超过 24。已写好的坐标能放进 24 列就原样保留，不要再乘 2。"
+    "一行 N 个时 w 为 24//N，不能整除时把余数分给靠前的组件。没写坐标的新组件按一行三个、每个宽 8 排列。用户说几列就按几列排。"
     "没有特别要求时，single 和 gauge 的 h 用 3，line、bar、pie、topN、table 的 h 用 4。用户指定某个组件高度时，按该数字写 h。"
     "按这份目录调用一次 prepare_dashboard_proposal，页面会写入画布。"
     "不要反复检索，不要只写文字，不要让用户手工添加。"
@@ -304,9 +304,31 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
         "校验并应用运营分析仪表盘方案。通过后页面直接写入当前画布，不要再次调用。"
         'proposal.schemaVersion 固定为 "1.0"。layout 是扁平组件数组，禁止 row、children。'
         "dataSource 只能填 search_data_sources 返回的数字 id，字段只能填该数据源 fields 里的 name。"
-        "chartType 必须属于该数据源的 chart_type。single 和 gauge 的 selectedFields 必须有一个字段。"
-        "pie 填写 dimensionField 与 valueField。画布 12 列，同一行宽度之和不得超过 12。"
+        "chartType 必须属于该数据源的 chart_type。composedLineBar 例外：它不要求数据源声明这个类型，sources 恰好两路，每路只能是 line 或 bar，并带上该路 dataSource 和完整字段映射，不能嵌套合成图。"
+        "省略已有合成图会保留它。拆开时用原组件 i 写成一张折线或柱状，再写另一张。删除任何组件都写 removed:true，不要靠省略合成图来删除。"
+        "single、gauge 没有 scalarCalc 时 selectedFields 必须有一个字段。scalarCalc.method 可以是 count、avg、max、min、sum、latest，latest 还要 timeField。"
+        "single 可写 descriptionField 和 singleStyle（showIcon、iconKey、iconPosition 为 left 或 right、iconSize、align）。"
+        "gauge 可写 gaugeMin、gaugeMax、gaugeShape（semicircle 或 circle）。同时写了最小和最大时，最大必须大于最小。"
+        "line、bar 写 dimensionField，数值用 valueField 或 valueFields。seriesField 不能和两个及以上 valueFields 同时写。"
+        "可写 displayLimit、sortByValue、stackBars（仅 bar）、referenceLines。"
+        "pie 的 dimensionField 与 valueField 成对，或 pieScalarFields 至少两项。可写 displayLimit、sortByValue，以及 unit、decimalPlaces、conversionFactor。"
+        "table、eventTable 用 tableConfig.columns，字段是 key、title、visible、order、width。"
+        "table 还可写 cellType、valueMappings、cellThresholdColors。eventTable 不要写单元格样式。"
+        "列按 key 更新，没写到的原列保留。新 key 是新增列。删除列写 removed:true。可写 tableConfig.filterFields。不要把 table 的列写成 selectedFields。"
+        "topN 写 topNLabelField、topNValueField，可写 displayLimit。不要写 topNScalarFields、barMode、barMax。"
+        "multiValue 写 multiValueLabelField、multiValueValueField。"
+        "eventTimeline 的 timeField 和 titleField 必填，description、category、status、link 可选，sortOrder 为 asc 或 desc，缺省 desc。"
+        "radar 写 indicators，或同时写 arrayNameField 与 arrayValueField，可写 min、max。"
+        "cardList 的 titleField 必填，可写 leading、descriptionField、badgeField、trailingPrimaryField、trailingSecondaryField、layout。"
+        "nodeGraph 的 identityMode 为 ip 或 service。source、target、value 必填，service 还要 targetPort。"
+        "topologyMap 只写数据源、查询参数、filterBindings 和标题链接，没有字段角色。"
+        "interaction、singleStyle、scalarCalc、filterBindings 写了就覆盖，不写就保留。名称和说明可写，标题可以插入筛选变量。"
+        "画布 24 列，同一行宽度之和不得超过 24。没写坐标的新组件每个宽 8。已有坐标能放进 24 列就原样保留。"
         "没有特别要求时，single 和 gauge 的 h 用 3，其余图表 h 用 4。用户指定高度时按该数字写 h。"
+        "filters 不写就保留画布筛选，写 [] 才清空。groups 不写就保留分组和入组关系。新建或改名写入 groups 的 i 和 name。解散一组写 removed:true。组件 groupId 写了才入组，null 才移出。"
+        "refreshInterval 只能是 0、60000、300000、600000，不写则保持原值。"
+        "otherConfig.dataVariables 可写数据变量，字段是 id、name、dataSourceId、valueField、params、filterBindings、paramInputs。"
+        "写了会替换整份变量列表。不写 otherConfig 则保留已有变量。不要写 timeSelector。"
         "dashboard_id 用 current。用户要求搭建时必须调用本工具，不能只输出文字方案。"
         "参数下拉只保留你写入的 optionsSource；sourceId 必须是检索到的选项源，valueField 和 labelField 必须是该源字段。"
     )
@@ -370,6 +392,12 @@ def prepare_dashboard_proposal(
         hint = _unknown_field_hint(result)
     elif result.get("reason") == "chart_type":
         hint = _PROPOSAL_SCHEMA_HINT + "layout 每一项都要有 valueConfig.chartType，不要用 row 或 children 包一层。"
+    elif result.get("reason") == "incomplete_widget":
+        hint = "组件字段不符合编辑器要求。按 pending.missing 补字段。single 和 gauge 不能提交空的 selectedFields，除非写了 scalarCalc。合成图 sources 必须是两路 line 或 bar。"
+    elif result.get("reason") == "data_variable":
+        hint = "dataVariables 不合法。dataSourceId 必须是检索到的数字 id，valueField 必须是该源字段。不改变量时不要写 otherConfig。"
+    elif result.get("reason") == "group":
+        hint = "groups 必须是对象数组。不改分组时不要写 groups。"
     elif result.get("ok") is False:
         hint = "方案未应用。根据 reason 和 pending 修正对应组件后再调用，禁止原样重试，也不要换成未检索到的 id。"
     elif result.get("ok") is True and isinstance(result.get("pageAction"), dict):

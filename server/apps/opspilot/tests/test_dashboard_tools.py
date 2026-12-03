@@ -37,6 +37,23 @@ def test_dashboard_tool_does_not_assemble_or_backfill():
     assert not hasattr(tools, "dashboard_fallback_messages")
 
 
+def test_prepare_and_search_hints_match_the_editor_contract():
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import _SEARCH_HINT, prepare_dashboard_proposal, search_data_sources
+
+    text = prepare_dashboard_proposal.description
+    assert "composedLineBar" in text
+    assert "tableConfig.columns" in text
+    assert "24 列" in text
+    assert "filters 不写就保留" in text
+    assert "60000" in text
+    assert "dataVariables" in text
+    assert "12 列" not in text
+    assert "selectedFields 填写要展示的列" not in text
+    assert "12 列" not in _SEARCH_HINT
+    assert "tableConfig.columns" in _SEARCH_HINT
+    assert "24 列" in search_data_sources.description or "24 列" in _SEARCH_HINT
+
+
 def test_search_uses_explicit_requirements_and_operation_analysis_rpc(monkeypatch):
     from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
 

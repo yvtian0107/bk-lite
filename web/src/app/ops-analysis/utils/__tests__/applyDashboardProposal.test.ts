@@ -185,7 +185,7 @@ test('rejects a proposal whose schema version is not 1.0', () => {
   assert.deepEqual(result, { ok: false, reason: 'schema' });
 });
 
-test('matches widgets written with id and treats omitted filters as an empty set', () => {
+test('matches widgets written with id and keeps filters the proposal does not mention', () => {
   const result = applyDashboardProposal({
     layout: layout(),
     filters: filters(),
@@ -209,7 +209,9 @@ test('matches widgets written with id and treats omitted filters as an empty set
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(result.layout.filter((item) => item.i === 'card-1').length, 1);
-  assert.equal(result.filters.length, 0);
+  assert.equal(result.filters.length, 1);
+  assert.equal(result.filters[0].id, 'filter_organization');
+  assert.equal(result.filterValues.filter_organization, 'org-live');
   assert.ok(result.layout.some((item) => item.i === 'topo-1'));
 });
 
@@ -695,6 +697,656 @@ test('keeps a component-param ref when its name matches a global filter key', ()
     room_id: { ref: 'site_id__string' },
   });
   assert.equal(result.warnings?.some((warning) => warning.includes('ambiguous')) ?? false, false);
+});
+
+const composedCard = (): DashboardLayoutItem => ({
+  i: 'mix',
+  x: 0,
+  y: 8,
+  w: 16,
+  h: 6,
+  name: '请求与错误',
+  valueConfig: {
+    chartType: 'composedLineBar',
+    sources: [
+      {
+        chartType: 'line',
+        dataSource: 1,
+        dimensionField: 'day',
+        valueField: 'requests',
+        mergeTitle: '请求',
+        x: 0,
+        y: 8,
+        w: 8,
+        h: 6,
+        groupId: null,
+      },
+      {
+        chartType: 'bar',
+        dataSource: 2,
+        dimensionField: 'day',
+        valueField: 'errors',
+        mergeTitle: '错误',
+        x: 8,
+        y: 8,
+        w: 8,
+        h: 6,
+        groupId: null,
+      },
+    ],
+  },
+});
+
+test('keeps a composed chart the proposal does not mention', () => {
+  const result = applyDashboardProposal({
+    layout: [...layout(), composedCard()],
+    filters: filters(),
+    filterValues: { filter_organization: 'org-live' },
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-1',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 23,
+          selectedFields: ['value'],
+          dataSourceParams: [{ name: 'organization_id', value: 'org-001' }],
+          filterBindings: { filter_organization: true },
+        },
+      }],
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const mix = result.layout.find((item) => item.i === 'mix');
+  assert.equal(mix && 'valueConfig' in mix && mix.valueConfig?.chartType, 'composedLineBar');
+  assert.equal(mix && 'x' in mix && mix.x, 0);
+  assert.equal(mix && 'w' in mix && mix.w, 16);
+  assert.ok(result.layout.some((item) => item.i === 'topo-1'));
+});
+
+test('splits a composed chart when the same id becomes a line and another bar is added', () => {
+  const result = applyDashboardProposal({
+    layout: [composedCard()],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [
+        {
+          i: 'mix',
+          valueConfig: {
+            chartType: 'line',
+            dataSource: 1,
+            dimensionField: 'day',
+            valueField: 'requests',
+          },
+        },
+        {
+          i: 'mix-bar',
+          x: 8,
+          y: 8,
+          w: 8,
+          h: 6,
+          name: '错误',
+          valueConfig: {
+            chartType: 'bar',
+            dataSource: 2,
+            dimensionField: 'day',
+            valueField: 'errors',
+          },
+        },
+      ],
+      filters: [],
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const line = result.layout.find((item) => item.i === 'mix');
+  const bar = result.layout.find((item) => item.i === 'mix-bar');
+  assert.equal(line && 'valueConfig' in line && line.valueConfig?.chartType, 'line');
+  assert.equal(line && 'x' in line && line.x, 0);
+  assert.equal(line && 'w' in line && line.w, 16);
+  assert.equal(bar && 'valueConfig' in bar && bar.valueConfig?.chartType, 'bar');
+  assert.equal(bar && 'x' in bar && bar.x, 8);
+  assert.equal(result.layout.some((item) => (
+    'valueConfig' in item && item.valueConfig?.chartType === 'composedLineBar'
+  )), false);
+});
+
+test('drops a composed chart only when the proposal marks it removed', () => {
+  const result = applyDashboardProposal({
+    layout: [composedCard()],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{ i: 'mix', removed: true }],
+      filters: [],
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.layout.some((item) => item.i === 'mix'), false);
+});
+
+test('ungroups an omitted composed chart when its group is removed', () => {
+  const card = composedCard();
+  const result = applyDashboardProposal({
+    layout: [
+      { i: 'group-1', itemType: 'group', x: 0, y: 0, w: 24, h: 2, name: '分组' },
+      { ...card, groupId: 'group-1' },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [],
+      groups: [{ i: 'group-1', removed: true }],
+      filters: [],
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const mix = result.layout.find((item) => item.i === 'mix');
+  assert.equal(mix && 'valueConfig' in mix && mix.valueConfig?.chartType, 'composedLineBar');
+  assert.equal(mix && 'groupId' in mix ? mix.groupId : 'missing', null);
+  assert.equal(result.layout.some((item) => item.i === 'group-1'), false);
+});
+
+test('keeps a composed source component switch when the proposal params omit it', () => {
+  const stored = composedCard();
+  if (!('valueConfig' in stored) || !Array.isArray(stored.valueConfig?.sources)) return;
+  const sources = stored.valueConfig.sources.map((source) => (
+    source && typeof source === 'object'
+      ? {
+        ...source,
+        dataSourceParams: [{
+          name: 'organization',
+          value: 'org-001',
+          inputConfig: { control: 'select', componentSwitch: { enabled: true } },
+        }],
+      }
+      : source
+  ));
+  const result = applyDashboardProposal({
+    layout: [{ ...stored, valueConfig: { ...stored.valueConfig, sources } }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'mix',
+        valueConfig: {
+          chartType: 'composedLineBar',
+          sources: [
+            {
+              chartType: 'line',
+              dataSource: 1,
+              dimensionField: 'day',
+              valueField: 'requests',
+              dataSourceParams: [{ name: 'organization', value: 'org-002', inputConfig: { control: 'input' } }],
+            },
+            {
+              chartType: 'bar',
+              dataSource: 2,
+              dimensionField: 'day',
+              valueField: 'errors',
+            },
+          ],
+        },
+      }],
+      filters: [],
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const mix = result.layout.find((item) => item.i === 'mix');
+  const nextSources = mix && 'valueConfig' in mix && Array.isArray(mix.valueConfig?.sources)
+    ? mix.valueConfig.sources
+    : [];
+  const first = nextSources[0] as { dataSourceParams?: Array<{ value?: string; inputConfig?: { componentSwitch?: { enabled?: boolean } } }> };
+  const second = nextSources[1] as { dataSourceParams?: Array<{ inputConfig?: { componentSwitch?: { enabled?: boolean } } }> };
+  assert.equal(first.dataSourceParams?.[0]?.value, 'org-002');
+  assert.equal(first.dataSourceParams?.[0]?.inputConfig?.componentSwitch?.enabled, true);
+  assert.equal(second.dataSourceParams?.[0]?.inputConfig?.componentSwitch?.enabled, true);
+});
+
+test('overlays interaction, style, calculation and bindings when the contract stays', () => {
+  const stored = layout();
+  const card = stored[1];
+  if (!('valueConfig' in card) || !card.valueConfig) return;
+  card.valueConfig = {
+    ...card.valueConfig,
+    interaction: { kind: 'title', name: '详情', url: 'https://old.example/a', openMode: 'sameTab' },
+    singleStyle: { showIcon: true, iconKey: 'host', align: 'left' },
+    scalarCalc: { method: 'avg', field: 'value' },
+  };
+  const result = applyDashboardProposal({
+    layout: stored,
+    filters: filters(),
+    filterValues: { filter_organization: 'org-live' },
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-1',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 23,
+          selectedFields: ['value'],
+          decimalPlaces: 1,
+          dataSourceParams: [{ name: 'organization_id', value: 'org-001' }],
+        },
+      }],
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const next = result.layout.find((item) => item.i === 'card-1');
+  assert.equal(next && 'valueConfig' in next && next.valueConfig?.decimalPlaces, 1);
+  assert.equal(next && 'valueConfig' in next && next.valueConfig?.interaction?.url, 'https://old.example/a');
+  assert.equal(next && 'valueConfig' in next && next.valueConfig?.singleStyle?.iconKey, 'host');
+  assert.equal(next && 'valueConfig' in next && next.valueConfig?.scalarCalc?.method, 'avg');
+  assert.deepEqual(next && 'valueConfig' in next && next.valueConfig?.filterBindings, { filter_organization: true });
+  assert.deepEqual(next && 'valueConfig' in next && next.valueConfig?.thresholdColors, [{ value: '10', color: 'red' }]);
+
+  const replaced = applyDashboardProposal({
+    layout: stored,
+    filters: filters(),
+    filterValues: { filter_organization: 'org-live' },
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-1',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 23,
+          selectedFields: ['value'],
+          interaction: { kind: 'data', name: '下钻', url: 'https://new.example/b', openMode: 'newTab' },
+          singleStyle: { showIcon: false, align: 'center' },
+          scalarCalc: { method: 'latest', field: 'value', timeField: 'ts' },
+          filterBindings: { filter_region: true },
+          dataSourceParams: [{ name: 'organization_id', value: 'org-001' }],
+        },
+      }],
+    },
+  });
+  assert.equal(replaced.ok, true);
+  if (!replaced.ok) return;
+  const written = replaced.layout.find((item) => item.i === 'card-1');
+  assert.equal(written && 'valueConfig' in written && written.valueConfig?.interaction?.url, 'https://new.example/b');
+  assert.equal(written && 'valueConfig' in written && written.valueConfig?.singleStyle?.align, 'center');
+  assert.equal(written && 'valueConfig' in written && written.valueConfig?.scalarCalc?.method, 'latest');
+  assert.deepEqual(written && 'valueConfig' in written && written.valueConfig?.filterBindings, { filter_region: true });
+  assert.deepEqual(written && 'valueConfig' in written && written.valueConfig?.thresholdColors, [{ value: '10', color: 'red' }]);
+});
+
+test('keeps a saved component switch when the proposal inputConfig omits it', () => {
+  const stored = layout();
+  const card = stored[1];
+  if (!('valueConfig' in card) || !card.valueConfig) return;
+  card.valueConfig.dataSourceParams = [{
+    name: 'organization_id',
+    alias_name: '组织',
+    value: 'org-001',
+    inputConfig: {
+      control: 'select',
+      componentSwitch: true,
+      optionsSource: { type: 'dynamic', sourceId: 35, valueField: 'id', labelField: 'name' },
+    },
+  }];
+  const result = applyDashboardProposal({
+    layout: stored,
+    filters: filters(),
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-1',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 23,
+          selectedFields: ['value'],
+          filterBindings: { filter_organization: true },
+          dataSourceParams: [{
+            name: 'organization_id',
+            value: 'org-002',
+            inputConfig: {
+              control: 'select',
+              optionsSource: { type: 'dynamic', sourceId: 36, valueField: 'id', labelField: 'title' },
+            },
+          }],
+        },
+      }],
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const next = result.layout.find((item) => item.i === 'card-1');
+  const param = next && 'valueConfig' in next
+    ? next.valueConfig?.dataSourceParams?.find((item) => item.name === 'organization_id')
+    : undefined;
+  assert.equal(param?.value, 'org-002');
+  assert.equal(param?.inputConfig && 'componentSwitch' in param.inputConfig
+    ? param.inputConfig.componentSwitch
+    : undefined, true);
+  assert.equal(param?.inputConfig && param.inputConfig.control === 'select'
+    && param.inputConfig.optionsSource.type === 'dynamic'
+    ? param.inputConfig.optionsSource.sourceId
+    : undefined, 36);
+});
+
+test('updates radar indicators and a card title when the proposal writes them', () => {
+  const result = applyDashboardProposal({
+    layout: [
+      {
+        i: 'radar-1',
+        x: 0,
+        y: 0,
+        w: 8,
+        h: 6,
+        name: '雷达',
+        valueConfig: {
+          chartType: 'radar',
+          dataSource: 9,
+          radar: {
+            min: 0,
+            max: 100,
+            indicators: [{ key: 'cpu', label: 'CPU' }],
+            arrayNameField: 'name',
+            arrayValueField: 'value',
+          },
+          interaction: { kind: 'title', name: '说明', url: 'https://radar.example', openMode: 'sameTab' },
+        },
+      },
+      {
+        i: 'cards-1',
+        x: 8,
+        y: 0,
+        w: 8,
+        h: 6,
+        name: '卡片',
+        valueConfig: {
+          chartType: 'cardList',
+          dataSource: 9,
+          cardList: { titleField: 'old_title', descriptionField: 'desc' },
+        },
+      },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [
+        {
+          i: 'radar-1',
+          valueConfig: {
+            chartType: 'radar',
+            dataSource: 9,
+            radar: {
+              indicators: [{ key: 'mem', label: '内存' }],
+            },
+          },
+        },
+        {
+          i: 'cards-1',
+          valueConfig: {
+            chartType: 'cardList',
+            dataSource: 9,
+            cardList: { titleField: 'new_title' },
+          },
+        },
+      ],
+      filters: [],
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const radar = result.layout.find((item) => item.i === 'radar-1');
+  const cards = result.layout.find((item) => item.i === 'cards-1');
+  assert.deepEqual(radar && 'valueConfig' in radar && radar.valueConfig?.radar?.indicators, [{ key: 'mem', label: '内存' }]);
+  assert.equal(radar && 'valueConfig' in radar && radar.valueConfig?.radar?.max, 100);
+  assert.equal(radar && 'valueConfig' in radar && radar.valueConfig?.interaction?.url, 'https://radar.example');
+  assert.equal(cards && 'valueConfig' in cards && cards.valueConfig?.cardList?.titleField, 'new_title');
+  assert.equal(cards && 'valueConfig' in cards && cards.valueConfig?.cardList?.descriptionField, 'desc');
+});
+
+test('adds a table column and drops one only when that column is marked removed', () => {
+  const result = applyDashboardProposal({
+    layout: [{
+      i: 'table-1',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 6,
+      name: '明细',
+      valueConfig: {
+        chartType: 'table',
+        dataSource: 4,
+        tableConfig: {
+          columns: [
+            { key: 'name', title: '名称', visible: true, order: 0 },
+            { key: 'count', title: '数量', visible: true, order: 1, width: 80 },
+          ],
+        },
+      },
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'table-1',
+        valueConfig: {
+          chartType: 'table',
+          dataSource: 4,
+          tableConfig: {
+            columns: [
+              { key: 'count', title: '次数', visible: true, order: 0 },
+              { key: 'name', removed: true },
+              { key: 'owner', title: '负责人', visible: true, order: 2 },
+            ],
+          },
+        },
+      }],
+      filters: [],
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const table = result.layout.find((item) => item.i === 'table-1');
+  const columns = table && 'valueConfig' in table ? table.valueConfig?.tableConfig?.columns : undefined;
+  assert.deepEqual(columns?.map((column) => [column.key, column.title, column.width]), [
+    ['count', '次数', 80],
+    ['owner', '负责人', undefined],
+  ]);
+});
+
+test('keeps groups until the proposal renames, creates, assigns or removes one', () => {
+  const kept = applyDashboardProposal({
+    layout: layout(),
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-1',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 23,
+          selectedFields: ['value'],
+          filterBindings: { filter_organization: true },
+          dataSourceParams: [{ name: 'organization_id', value: 'org-001' }],
+        },
+      }],
+      filters: [],
+    },
+  });
+  assert.equal(kept.ok, true);
+  if (!kept.ok) return;
+  const keptCard = kept.layout.find((item) => item.i === 'card-1');
+  const keptGroup = kept.layout.find((item) => item.i === 'group-1');
+  assert.equal(keptCard && 'groupId' in keptCard && keptCard.groupId, 'group-1');
+  assert.equal(keptGroup && 'name' in keptGroup && keptGroup.name, '分组');
+
+  const edited = applyDashboardProposal({
+    layout: layout(),
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [
+        {
+          i: 'card-1',
+          groupId: 'group-2',
+          valueConfig: {
+            chartType: 'single',
+            dataSource: 23,
+            selectedFields: ['value'],
+            filterBindings: { filter_organization: true },
+            dataSourceParams: [{ name: 'organization_id', value: 'org-001' }],
+          },
+        },
+        {
+          i: 'pie-2',
+          groupId: 'group-1',
+          name: '分布',
+          valueConfig: { chartType: 'pie', dataSource: 24, dimensionField: 'type', valueField: 'count' },
+        },
+      ],
+      groups: [
+        { i: 'group-1', name: '资产组' },
+        { i: 'group-2', name: '新组' },
+      ],
+      filters: [],
+    },
+  });
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+  assert.equal(edited.layout.find((item) => item.i === 'group-1' && 'name' in item && item.name === '资产组')?.w, 12);
+  const created = edited.layout.find((item) => item.i === 'group-2');
+  assert.equal(created && 'name' in created && created.name, '新组');
+  assert.equal(created && 'w' in created && created.w, 24);
+  assert.equal(edited.layout.find((item) => item.i === 'card-1' && 'groupId' in item)?.groupId, 'group-2');
+  assert.equal(edited.layout.find((item) => item.i === 'pie-2' && 'groupId' in item)?.groupId, 'group-1');
+
+  const dissolved = applyDashboardProposal({
+    layout: layout(),
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-1',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 23,
+          selectedFields: ['value'],
+          filterBindings: { filter_organization: true },
+          dataSourceParams: [{ name: 'organization_id', value: 'org-001' }],
+        },
+      }],
+      groups: [{ i: 'group-1', removed: true }],
+      filters: [],
+    },
+  });
+  assert.equal(dissolved.ok, true);
+  if (!dissolved.ok) return;
+  assert.equal(dissolved.layout.some((item) => item.i === 'group-1'), false);
+  assert.equal(dissolved.layout.find((item) => item.i === 'card-1' && 'groupId' in item)?.groupId, null);
+});
+
+test('leaves an explicit 12-column width in place and defaults a missing width to 8', () => {
+  const result = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [
+        { i: 'narrow', x: 0, y: 0, w: 4, h: 3, valueConfig: { chartType: 'line', dataSource: 1 } },
+        { i: 'plain', x: 4, y: 0, valueConfig: { chartType: 'line', dataSource: 2 } },
+      ],
+      filters: [],
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(
+    result.layout.map((item) => [item.i, item.x, item.w]),
+    [
+      ['narrow', 0, 4],
+      ['plain', 4, 8],
+    ],
+  );
+});
+
+test('returns data variables and leaves otherConfig untouched when the proposal omits it', () => {
+  const written = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{ i: 'a', valueConfig: { chartType: 'single', dataSource: 1, selectedFields: ['value'] } }],
+      filters: [],
+      otherConfig: {
+        dataVariables: [{
+          id: 'dv_region',
+          name: '区域',
+          dataSourceId: 12,
+          valueField: 'region',
+          params: { limit: 20 },
+          filterBindings: { filter_organization: true },
+          paramInputs: { region: { control: 'input' } },
+        }],
+      },
+    },
+  });
+  assert.equal(written.ok, true);
+  if (!written.ok) return;
+  assert.equal(written.otherConfig?.dataVariables?.[0]?.id, 'dv_region');
+  assert.equal(written.otherConfig?.timeSelector, undefined);
+
+  const omitted = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{ i: 'a', valueConfig: { chartType: 'single', dataSource: 1, selectedFields: ['value'] } }],
+      filters: [],
+    },
+  });
+  assert.equal(omitted.ok, true);
+  if (!omitted.ok) return;
+  assert.equal(omitted.otherConfig, undefined);
 });
 
 test('directory node id matches the open dashboard numeric id', () => {

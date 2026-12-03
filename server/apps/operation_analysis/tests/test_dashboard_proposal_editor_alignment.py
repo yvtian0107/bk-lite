@@ -1,0 +1,656 @@
+from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal
+
+
+def _proposal(layout, **extra):
+    return {"schemaVersion": "1.0", "layout": layout, **extra}
+
+
+def _trend(source_id, name="趋势"):
+    return {
+        "id": source_id,
+        "name": name,
+        "chart_type": ["line", "bar"],
+        "fields": [
+            {"name": "day", "type": "string"},
+            {"name": "region", "type": "string"},
+            {"name": "requests", "type": "number"},
+            {"name": "errors", "type": "number"},
+        ],
+        "params": [],
+    }
+
+
+def _single(source_id=1):
+    return {
+        "id": source_id,
+        "name": "总数",
+        "chart_type": ["single", "gauge"],
+        "fields": [{"name": "value", "type": "number"}, {"name": "ts", "type": "time"}],
+        "params": [],
+    }
+
+
+def test_composed_line_bar_accepts_two_sources_and_rejects_editor_violations():
+    briefs = [_trend(1, "请求"), _trend(2, "错误")]
+    prepared = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "i": "mix",
+                    "name": "请求与错误",
+                    "x": 0,
+                    "y": 0,
+                    "w": 16,
+                    "h": 6,
+                    "valueConfig": {
+                        "chartType": "composedLineBar",
+                        "sources": [
+                            {"chartType": "line", "dataSource": 1, "dimensionField": "day", "valueField": "requests"},
+                            {"chartType": "bar", "dataSource": 2, "dimensionField": "day", "valueField": "errors"},
+                        ],
+                    },
+                }
+            ]
+        ),
+        briefs,
+    )
+
+    assert prepared["ok"] is True
+    widget = prepared["proposal"]["layout"][0]
+    config = widget["valueConfig"]
+    assert config["chartType"] == "composedLineBar"
+    assert "dataSource" not in config
+    assert [source["chartType"] for source in config["sources"]] == ["line", "bar"]
+    assert config["sources"][0]["dataSource"] == 1
+    assert config["sources"][1]["x"] == 0
+    assert config["sources"][1]["y"] == 6
+    assert config["sources"][1]["w"] == 16
+
+    beside = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "i": "mix",
+                    "x": 0,
+                    "y": 0,
+                    "w": 8,
+                    "h": 6,
+                    "valueConfig": {
+                        "chartType": "composedLineBar",
+                        "sources": [
+                            {"chartType": "line", "dataSource": 1, "dimensionField": "day", "valueField": "requests"},
+                            {"chartType": "bar", "dataSource": 2, "dimensionField": "day", "valueField": "errors"},
+                        ],
+                    },
+                }
+            ]
+        ),
+        briefs,
+    )
+    assert beside["proposal"]["layout"][0]["valueConfig"]["sources"][1]["x"] == 8
+    assert beside["proposal"]["layout"][0]["valueConfig"]["sources"][1]["y"] == 0
+    assert "_geometryDefault" not in config["sources"][0]
+
+    nested = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "composedLineBar",
+                        "sources": [
+                            {"chartType": "composedLineBar", "dataSource": 1},
+                            {"chartType": "bar", "dataSource": 2, "dimensionField": "day", "valueField": "errors"},
+                        ],
+                    }
+                }
+            ]
+        ),
+        briefs,
+    )
+    assert nested["ok"] is False
+    assert nested["reason"] == "incomplete_widget"
+
+    partial = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "composedLineBar",
+                        "sources": [
+                            {"chartType": "line", "dataSource": 1, "dimensionField": "day"},
+                            {"chartType": "bar", "dataSource": 2, "dimensionField": "day", "valueField": "errors"},
+                        ],
+                    }
+                }
+            ]
+        ),
+        briefs,
+    )
+    assert partial["reason"] == "incomplete_widget"
+    assert partial["pending"][0]["missing"] == ["mapping"]
+
+    conflict = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "composedLineBar",
+                        "sources": [
+                            {
+                                "chartType": "line",
+                                "dataSource": 1,
+                                "dimensionField": "day",
+                                "valueFields": ["requests", "errors"],
+                                "seriesField": "region",
+                            },
+                            {"chartType": "bar", "dataSource": 2, "dimensionField": "day", "valueField": "errors"},
+                        ],
+                    }
+                }
+            ]
+        ),
+        briefs,
+    )
+    assert conflict["reason"] == "incomplete_widget"
+    assert conflict["pending"][0]["missing"] == ["series_conflict"]
+
+    unknown = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "message", "dataSource": 1}}]),
+        briefs,
+    )
+    assert unknown["reason"] == "chart_type"
+
+    scene = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "networkStatusTopology"}}]),
+        briefs,
+    )
+    assert scene["reason"] == "chart_type"
+
+
+def test_removed_stub_is_not_packed_and_new_cards_use_24_columns():
+    briefs = [_single(1), _single(2), _single(3)]
+    removed = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {"i": "old-card", "removed": True},
+                {"valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["value"]}},
+            ]
+        ),
+        briefs,
+    )
+    assert removed["ok"] is True
+    stub = removed["proposal"]["layout"][-1]
+    assert stub == {"i": "old-card", "removed": True}
+    assert [(item["x"], item["w"]) for item in removed["proposal"]["layout"][:-1]] == [(0, 8)]
+
+    packed = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {"valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["value"]}},
+                {"valueConfig": {"chartType": "single", "dataSource": 2, "selectedFields": ["value"]}},
+                {"valueConfig": {"chartType": "single", "dataSource": 3, "selectedFields": ["value"]}},
+            ]
+        ),
+        briefs,
+    )
+    assert [(item["x"], item["w"]) for item in packed["proposal"]["layout"]] == [(0, 8), (8, 8), (16, 8)]
+
+    kept = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "i": "narrow",
+                    "x": 0,
+                    "y": 0,
+                    "w": 4,
+                    "h": 3,
+                    "valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["value"]},
+                }
+            ]
+        ),
+        briefs,
+    )
+    assert kept["proposal"]["layout"][0]["w"] == 4
+    assert kept["proposal"]["layout"][0]["x"] == 0
+
+
+def test_editor_field_rules_reject_empty_scalar_and_incomplete_charts():
+    single = _single()
+    empty = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": []}}]),
+        [single],
+    )
+    assert empty["ok"] is False
+    assert empty["reason"] == "incomplete_widget"
+    assert "selectedFields" in empty["pending"][0]["missing"]
+
+    counted = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "gauge",
+                        "dataSource": 1,
+                        "scalarCalc": {"method": "count"},
+                        "gaugeShape": "semicircle",
+                    }
+                }
+            ]
+        ),
+        [single],
+    )
+    assert counted["ok"] is True
+    assert counted["proposal"]["layout"][0]["valueConfig"]["scalarCalc"]["method"] == "count"
+
+    inverted = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "gauge",
+                        "dataSource": 1,
+                        "scalarCalc": {"method": "count"},
+                        "gaugeMin": 80,
+                        "gaugeMax": 80,
+                    }
+                }
+            ]
+        ),
+        [single],
+    )
+    assert inverted["reason"] == "incomplete_widget"
+    assert "gaugeMax" in inverted["pending"][0]["missing"]
+
+    latest = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "single", "dataSource": 1, "scalarCalc": {"method": "latest"}}}]),
+        [single],
+    )
+    assert latest["reason"] == "incomplete_widget"
+    assert "scalarCalc.timeField" in latest["pending"][0]["missing"]
+
+    pie = {
+        "id": 9,
+        "name": "分布",
+        "chart_type": ["pie"],
+        "fields": [{"name": "name", "type": "string"}, {"name": "count", "type": "number"}],
+        "params": [],
+    }
+    half = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "pie", "dataSource": 9, "dimensionField": "name"}}]),
+        [{**pie, "fields": [{"name": "name", "type": "string"}]}],
+    )
+    assert half["reason"] == "incomplete_widget"
+    assert "pie" in half["pending"][0]["missing"]
+    one_scalar = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "pie",
+                        "dataSource": 9,
+                        "pieScalarFields": [{"field": "count"}],
+                    }
+                }
+            ]
+        ),
+        [pie],
+    )
+    assert one_scalar["reason"] == "incomplete_widget"
+
+    table = {
+        "id": 10,
+        "name": "明细",
+        "chart_type": ["table", "eventTable"],
+        "fields": [{"name": "name", "type": "string"}],
+        "params": [],
+    }
+    columns = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "table", "dataSource": 10, "selectedFields": ["name"]}}]),
+        [table],
+    )
+    assert columns["reason"] == "incomplete_widget"
+    assert "tableConfig.columns" in columns["pending"][0]["missing"]
+
+    event = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "eventTable",
+                        "dataSource": 10,
+                        "tableConfig": {
+                            "columns": [
+                                {
+                                    "key": "name",
+                                    "cellType": "badge",
+                                    "valueMappings": [{"value": "a"}],
+                                    "cellThresholdColors": [{"color": "red"}],
+                                }
+                            ]
+                        },
+                    }
+                }
+            ]
+        ),
+        [table],
+    )
+    assert event["ok"] is True
+    column = event["proposal"]["layout"][0]["valueConfig"]["tableConfig"]["columns"][0]
+    assert column["key"] == "name"
+    assert "cellType" not in column
+    assert "valueMappings" not in column
+
+    line = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "line",
+                        "dataSource": 1,
+                        "dimensionField": "day",
+                        "valueFields": ["requests", "errors"],
+                        "seriesField": "region",
+                    }
+                }
+            ]
+        ),
+        [_trend(1)],
+    )
+    assert line["reason"] == "incomplete_widget"
+
+    empty_line = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "line", "dataSource": 1}}]),
+        [_trend(1)],
+    )
+    assert empty_line["ok"] is True
+
+
+def test_timeline_radar_card_node_and_topology_follow_the_editor():
+    timeline_source = {
+        "id": 11,
+        "name": "事件",
+        "chart_type": ["eventTimeline"],
+        "fields": [{"name": "ts", "type": "time"}, {"name": "title", "type": "string"}, {"name": "detail", "type": "string"}],
+        "params": [],
+    }
+    timeline = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "eventTimeline",
+                        "dataSource": 11,
+                        "eventTimeline": {"timeField": "ts", "titleField": "title", "descriptionField": "detail"},
+                    }
+                }
+            ]
+        ),
+        [timeline_source],
+    )
+    assert timeline["ok"] is True
+    assert timeline["proposal"]["layout"][0]["valueConfig"]["eventTimeline"]["sortOrder"] == "desc"
+
+    missing_title = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "eventTimeline", "dataSource": 11, "eventTimeline": {"timeField": "ts"}}}]),
+        [timeline_source],
+    )
+    assert missing_title["reason"] == "incomplete_widget"
+
+    radar_source = {
+        "id": 12,
+        "name": "雷达",
+        "chart_type": ["radar"],
+        "fields": [{"name": "metric", "type": "string"}, {"name": "score", "type": "number"}],
+        "params": [],
+    }
+    radar = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "radar",
+                        "dataSource": 12,
+                        "radar": {"indicators": [{"key": "cpu", "name": "CPU"}], "min": 0, "max": 100},
+                    }
+                }
+            ]
+        ),
+        [radar_source],
+    )
+    assert radar["ok"] is True
+    assert radar["proposal"]["layout"][0]["valueConfig"]["radar"]["indicators"][0]["key"] == "cpu"
+    range_only = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "radar", "dataSource": 12, "radar": {"max": 80}}}]),
+        [radar_source],
+    )
+    assert range_only["ok"] is True
+    empty_indicators = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "radar", "dataSource": 12, "radar": {"indicators": []}}}]),
+        [radar_source],
+    )
+    assert empty_indicators["reason"] == "incomplete_widget"
+
+    bad_range = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "radar",
+                        "dataSource": 12,
+                        "radar": {"arrayNameField": "metric", "arrayValueField": "score", "min": 10, "max": 10},
+                    }
+                }
+            ]
+        ),
+        [radar_source],
+    )
+    assert bad_range["reason"] == "incomplete_widget"
+
+    card_source = {
+        "id": 13,
+        "name": "卡片",
+        "chart_type": ["cardList"],
+        "fields": [{"name": "title", "type": "string"}, {"name": "owner", "type": "string"}],
+        "params": [],
+    }
+    omitted_title = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "cardList", "dataSource": 13, "cardList": {"descriptionField": "owner"}}}]),
+        [card_source],
+    )
+    assert omitted_title["ok"] is True
+    missing_card = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "cardList", "dataSource": 13, "cardList": {"titleField": ""}}}]),
+        [card_source],
+    )
+    assert missing_card["reason"] == "incomplete_widget"
+    card = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "cardList",
+                        "dataSource": 13,
+                        "cardList": {"titleField": "title", "descriptionField": "owner"},
+                    }
+                }
+            ]
+        ),
+        [card_source],
+    )
+    assert card["ok"] is True
+
+    graph_source = {
+        "id": 14,
+        "name": "关系",
+        "chart_type": ["nodeGraph"],
+        "fields": [
+            {"name": "src", "type": "string"},
+            {"name": "dst", "type": "string"},
+            {"name": "bytes", "type": "number"},
+            {"name": "port", "type": "number"},
+        ],
+        "params": [],
+    }
+    service = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "nodeGraph",
+                        "dataSource": 14,
+                        "nodeGraphIdentityMode": "service",
+                        "nodeGraphSourceField": "src",
+                        "nodeGraphTargetField": "dst",
+                        "nodeGraphValueField": "bytes",
+                    }
+                }
+            ]
+        ),
+        [graph_source],
+    )
+    assert service["reason"] == "incomplete_widget"
+    ip_graph = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "nodeGraph",
+                        "dataSource": 14,
+                        "nodeGraphSourceField": "src",
+                        "nodeGraphTargetField": "dst",
+                        "nodeGraphValueField": "bytes",
+                    }
+                }
+            ]
+        ),
+        [graph_source],
+    )
+    assert ip_graph["ok"] is True
+    assert ip_graph["proposal"]["layout"][0]["valueConfig"]["nodeGraphIdentityMode"] == "ip"
+
+    topology = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "topologyMap", "dataSource": 15}}]),
+        [{"id": 15, "name": "拓扑", "chart_type": ["topologyMap"], "fields": [], "params": []}],
+    )
+    assert topology["ok"] is True
+    assert topology["proposal"]["layout"][0]["valueConfig"]["chartType"] == "topologyMap"
+
+    multi = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "multiValue", "dataSource": 16}}]),
+        [{"id": 16, "name": "多值", "chart_type": ["multiValue"], "fields": [], "params": []}],
+    )
+    assert multi["reason"] == "incomplete_widget"
+
+
+def test_omitted_filters_stay_absent_and_groups_pass_through():
+    brief = _single()
+    omitted = prepare_dashboard_proposal(
+        _proposal([{"i": "card", "valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["value"]}}]),
+        [brief],
+    )
+    assert omitted["ok"] is True
+    assert "filters" not in omitted["proposal"]
+    assert "groups" not in omitted["proposal"]
+    assert "otherConfig" not in omitted["proposal"]
+
+    cleared = prepare_dashboard_proposal(
+        _proposal(
+            [{"i": "card", "valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["value"]}}],
+            filters=[],
+        ),
+        [brief],
+    )
+    assert cleared["proposal"]["filters"] == []
+
+    grouped = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {"i": "group-1", "type": "group", "name": "旧组", "x": 0, "y": 0, "w": 24, "h": 2},
+                {
+                    "i": "card",
+                    "groupId": "group-1",
+                    "x": 0,
+                    "y": 2,
+                    "w": 8,
+                    "h": 3,
+                    "valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["value"]},
+                },
+            ],
+            groups=[{"i": "group-2", "name": "新组"}],
+        ),
+        [brief],
+    )
+    assert grouped["ok"] is True
+    assert grouped["proposal"]["layout"][0]["groupId"] == "group-1"
+    assert {item["i"] for item in grouped["proposal"]["groups"]} == {"group-2", "group-1"}
+
+    invalid = prepare_dashboard_proposal(
+        _proposal(
+            [{"valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["value"]}}],
+            groups="group-1",
+        ),
+        [brief],
+    )
+    assert invalid["reason"] == "group"
+
+
+def test_data_variables_are_checked_and_declared_switch_does_not_cover_a_written_input():
+    brief = {
+        "id": 1,
+        "name": "总数",
+        "chart_type": ["single"],
+        "fields": [{"name": "value", "type": "number"}],
+        "params": [
+            {
+                "name": "organization",
+                "inputConfig": {"control": "select", "componentSwitch": {"enabled": True}},
+            }
+        ],
+    }
+    written = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "single",
+                        "dataSource": 1,
+                        "selectedFields": ["value"],
+                        "dataSourceParams": [{"name": "organization", "value": "org-1", "inputConfig": {"control": "input"}}],
+                    }
+                }
+            ],
+            otherConfig={
+                "displayMode": "compact",
+                "dataVariables": [
+                    {
+                        "id": "host_count",
+                        "name": "主机数",
+                        "dataSourceId": 1,
+                        "valueField": "value",
+                        "params": {"organization": "org-1"},
+                        "filterBindings": {"organization": True},
+                        "paramInputs": {"organization": {"mode": "fixed"}},
+                    }
+                ],
+            },
+            refreshInterval=60000,
+        ),
+        [brief],
+    )
+    assert written["ok"] is True
+    assert written["proposal"]["otherConfig"]["displayMode"] == "compact"
+    assert written["proposal"]["otherConfig"]["dataVariables"][0]["valueField"] == "value"
+    assert written["proposal"]["refreshInterval"] == 60000
+    param = written["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"][0]
+    assert param["inputConfig"] == {"control": "input"}
+    assert "componentSwitch" not in param["inputConfig"]
+
+    unknown = prepare_dashboard_proposal(
+        _proposal(
+            [{"valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["value"]}}],
+            otherConfig={"dataVariables": [{"id": "bad", "dataSourceId": 1, "valueField": "missing"}]},
+        ),
+        [brief],
+    )
+    assert unknown["ok"] is False
+    assert unknown["reason"] == "data_variable"
