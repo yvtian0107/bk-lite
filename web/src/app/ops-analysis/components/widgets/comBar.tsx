@@ -372,7 +372,8 @@ const BarChart: React.FC<BarChartProps> = ({
         barShadowColor: chartTheme.barShadowColor,
       },
     });
-    if (axisPlan.mode === 'overlay') {
+    // 右轴关掉后 yAxis 回到单个对象。系列不写 yAxisIndex 时，ECharts 从双轴切回来会报 yAxis "0" not found。
+    if (chartData?.series) {
       built.series.forEach((series: { yAxisIndex?: number }, index: number) => {
         series.yAxisIndex = axisPlan.yAxisIndex[index] ?? 0;
       });

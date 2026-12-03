@@ -27,6 +27,7 @@ import {
   restyleOverlayComboSeries,
 } from '@/app/ops-analysis/utils/lineBarOverlay';
 import { buildLineBarSeries, lineBarSeriesKeys, type LineBarSeriesStyle } from '@/app/ops-analysis/utils/lineBarSeries';
+import * as echarts from 'echarts';
 import { buildLineBarCsvTable } from '@/app/ops-analysis/utils/widgetCsvExport';
 import { isMergeableLineBarConfig, listMergeCandidates } from '@/app/ops-analysis/composedLineBar/merge';
 import { buildDashboardWidgetMenuKeys } from '@/app/ops-analysis/utils/widgetCsvMenu';
@@ -698,6 +699,61 @@ test('overlay lines drop the area fill and use hollow dots; a pure line keeps th
   assert.equal(yAxis[1]?.splitLine.show, false);
   assert.equal(overlayDashedPointer('#888', 1).type, 'line');
   assert.equal(overlayDashedPointer('#888', 1).lineStyle.type, 'dashed');
+});
+
+test('a long table with no series on either side keeps every row, matching the chart without overlay', () => {
+  const longRows = [
+    { business: '支付', count: 10 },
+    { business: '支付', count: 30 },
+    { business: '订单', count: 5 },
+  ];
+  const plain = ChartDataTransformer.transformToLineBarData(longRows, {
+    dimensionField: 'business',
+    valueField: 'count',
+  });
+  const overlaid = ChartDataTransformer.transformToLineBarData(longRows, {
+    dimensionField: 'business',
+    valueField: 'count',
+    overlayFields: ['count'],
+  });
+  assert.deepEqual(plain.values, [10, 30, 5]);
+  assert.deepEqual(overlaid.series?.map((series) => series.overlay === true), [false, true]);
+  assert.deepEqual(overlaid.series?.[0]?.data, [10, 30, 5]);
+  assert.deepEqual(overlaid.series?.[1]?.data, [10, 30, 5]);
+  assert.deepEqual(overlaid.categories, plain.categories);
+});
+
+test('turning the right axis off still leaves yAxis 0 for every series', () => {
+  const xAxis = { type: 'category' as const, data: ['支付', '订单'] };
+  const open = {
+    xAxis,
+    yAxis: [{ type: 'value' as const }, { type: 'value' as const }],
+    series: [
+      { id: 'main:count', name: 'main:count', type: 'bar' as const, data: [10, 5], yAxisIndex: 0 },
+      { id: 'overlay:count', name: 'overlay:count', type: 'line' as const, data: [10, 5], yAxisIndex: 1 },
+    ],
+    legend: { show: false, selected: {} },
+  };
+  const closed = {
+    xAxis,
+    yAxis: { type: 'value' as const },
+    series: [
+      { id: 'main:count', name: 'main:count', type: 'bar' as const, data: [10, 5], yAxisIndex: 0 },
+      { id: 'overlay:count', name: 'overlay:count', type: 'line' as const, data: [10, 5], yAxisIndex: 0 },
+    ],
+    legend: { show: false, selected: {} },
+  };
+  const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 400, height: 300 });
+  try {
+    chart.setOption(open);
+    chart.renderToSVGString();
+    chart.setOption(closed, { notMerge: false, replaceMerge: ['series', 'xAxis', 'yAxis', 'legend'] });
+    chart.renderToSVGString();
+    assert.equal(chart.getModel().getComponent('yAxis', 0) != null, true);
+    assert.equal(chart.getModel().getSeriesCount(), 2);
+  } finally {
+    chart.dispose();
+  }
 });
 
 test('the contract digest changes when an overlay field changes', () => {

@@ -691,6 +691,27 @@ export class ChartDataTransformer {
    * 不拆系列的数值是分类上的读数，不是「分类 + 系列」格子。
    * 同一分类多行时，空单元格不算一次；非空数值都相同就用这个数，不同才留空。
    */
+  /** 与 transformMappedSingleSeries 同一条轴：一行一个点，不因为分类重复就把读数留空。 */
+  private static rowMeasureSeries(
+    rows: Array<Record<string, unknown>>,
+    dimensionField: string,
+    valueField: string,
+    labels: Record<string, string> | undefined,
+    side: string,
+  ): LineBarChartData {
+    const chart = this.transformMappedSingleSeries(rows, dimensionField, valueField);
+    const name = seriesLabelForField(valueField, labels);
+    return {
+      categories: chart.categories,
+      series: [{
+        id: `${side}:${valueField}`,
+        name,
+        data: chart.values ?? [],
+        points: chart.points?.map((point) => ({ ...point, seriesName: name })),
+      }],
+    };
+  }
+
   private static repeatedCategoryMeasure(
     rows: Array<Record<string, unknown>>,
     dimensionField: string,
@@ -848,6 +869,16 @@ export class ChartDataTransformer {
       || overlayPlan.kind === 'wide'
       || overlayPlan.kind === 'long'
     ) {
+      // 两边都不拆系列时，沿用未叠加的逐行画点。按分类收成一格会把长表里不同的读数留空。
+      if (
+        (plan.kind === 'legacy' || plan.kind === 'single')
+        && (overlayPlan.kind === 'legacy' || overlayPlan.kind === 'single')
+      ) {
+        return this.combineOverlayCharts(
+          this.rowMeasureSeries(rows, plan.dimensionField, plan.valueField, mapping?.fieldLabels, 'main'),
+          this.rowMeasureSeries(rows, overlayPlan.dimensionField, overlayPlan.valueField, mapping?.fieldLabels, 'overlay'),
+        );
+      }
       return this.combineOverlayCharts(
         this.chartFromPlan(rows, plan, mapping?.fieldLabels, 'main'),
         this.chartFromPlan(rows, overlayPlan, mapping?.fieldLabels, 'overlay'),
