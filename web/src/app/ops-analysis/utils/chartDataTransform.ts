@@ -10,6 +10,7 @@ import {
   activeOverlayFields,
   hasExplicitLineBarMapping,
   implicitNameValueSeriesMapping,
+  lineBarCellIsEmpty,
   lineBarValueFieldsParse,
   planLineBarMapping,
   planOverlayMapping,
@@ -35,6 +36,8 @@ export interface ChartDataItem {
 }
 
 export interface SeriesDataItem {
+  /** 稳定系列键。同名的主系列和叠加系列靠它分开。 */
+  id?: string;
   name: string;
   data: Array<number | null>;
   points?: ChartLinkPoint[];
@@ -678,9 +681,83 @@ export class ChartDataTransformer {
           });
         });
         return slot.overlay
-          ? { name: slot.name, data, points, overlay: true as const }
-          : { name: slot.name, data, points };
+          ? { id: slot.id, name: slot.name, data, points, overlay: true as const }
+          : { id: slot.id, name: slot.name, data, points };
       }),
+    };
+  }
+
+  /**
+   * 不拆系列的数值是分类上的读数，不是「分类 + 系列」格子。
+   * 同一分类多行时，空单元格不算一次；非空数值都相同就用这个数，不同才留空。
+   */
+  private static repeatedCategoryMeasure(
+    rows: Array<Record<string, unknown>>,
+    dimensionField: string,
+    valueField: string,
+    name: string,
+    id: string,
+  ): LineBarChartData {
+    const shouldFormatAsTime = this.shouldFormatAsTimeDimension(
+      rows.map((row) => row[dimensionField]),
+    );
+    const categories: Array<{ key: string; label: string; raw: unknown }> = [];
+    const seen = new Set<string>();
+    const samples = new Map<string, Array<{
+      numeric: number | null;
+      raw: unknown;
+      row: Record<string, unknown>;
+    }>>();
+    rows.forEach((row) => {
+      const rawDimension = row[dimensionField];
+      const key = this.rawCategoryKey(rawDimension);
+      if (!seen.has(key)) {
+        seen.add(key);
+        categories.push({
+          key,
+          label: this.formatDimensionValue(rawDimension, shouldFormatAsTime),
+          raw: rawDimension,
+        });
+      }
+      const rawValue = row[valueField];
+      if (lineBarCellIsEmpty(rawValue)) return;
+      const list = samples.get(key) ?? [];
+      list.push({
+        numeric: coerceTopNNumericValue(rawValue),
+        raw: rawValue,
+        row,
+      });
+      samples.set(key, list);
+    });
+    const data = categories.map(({ key }) => {
+      const list = samples.get(key) ?? [];
+      const first = list[0]?.numeric;
+      if (
+        list.length === 0
+        || typeof first !== 'number'
+        || list.some((item) => item.numeric !== first)
+      ) {
+        return null;
+      }
+      return first;
+    });
+    const points = categories.map((category) => {
+      const list = samples.get(category.key) ?? [];
+      const first = list[0];
+      const numeric = data[categories.indexOf(category)];
+      return this.linkPoint({
+        seriesName: name,
+        dimension: category.raw,
+        dimensionKey: dimensionField || undefined,
+        isTime: shouldFormatAsTime,
+        numeric,
+        raw: first?.raw,
+        row: first?.row,
+      });
+    });
+    return {
+      categories: categories.map((category) => category.label),
+      series: [{ id, name, data, points }],
     };
   }
 
@@ -701,7 +778,16 @@ export class ChartDataTransformer {
         null,
       );
     }
-    const fields = plan.kind === 'wide' ? plan.valueFields : [plan.valueField].filter(Boolean);
+    if (plan.kind === 'single' || plan.kind === 'legacy') {
+      return this.repeatedCategoryMeasure(
+        rows,
+        plan.dimensionField,
+        plan.valueField,
+        seriesLabelForField(plan.valueField, labels),
+        `${side}:${plan.valueField}`,
+      );
+    }
+    const fields = plan.valueFields;
     const slots = fields.map((field) => ({
       id: `${side}:${field}`,
       name: seriesLabelForField(field, labels),

@@ -455,6 +455,7 @@ const presentSeries = (
   const next: SeriesDataItem = points
     ? { name: series.name, data, points }
     : { name: series.name, data };
+  if (series.id) next.id = series.id;
   if (series.overlay) next.overlay = true;
   return next;
 };

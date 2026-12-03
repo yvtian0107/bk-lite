@@ -26,7 +26,7 @@ import {
   presentConfiguredLineBar,
   restyleOverlayComboSeries,
 } from '@/app/ops-analysis/utils/lineBarOverlay';
-import { buildLineBarSeries, type LineBarSeriesStyle } from '@/app/ops-analysis/utils/lineBarSeries';
+import { buildLineBarSeries, lineBarSeriesKeys, type LineBarSeriesStyle } from '@/app/ops-analysis/utils/lineBarSeries';
 import { buildLineBarCsvTable } from '@/app/ops-analysis/utils/widgetCsvExport';
 import { isMergeableLineBarConfig, listMergeCandidates } from '@/app/ops-analysis/composedLineBar/merge';
 import { buildDashboardWidgetMenuKeys } from '@/app/ops-analysis/utils/widgetCsvMenu';
@@ -223,7 +223,8 @@ test('the same metric can be both a line and a bar with different colors', () =>
   });
   assert.deepEqual(chart.series?.map((series) => series.name), ['created', 'created']);
   assert.deepEqual(chart.series?.map((series) => series.overlay === true), [false, true]);
-  assert.deepEqual(chart.series?.[0]?.data, chart.series?.[1]?.data);
+  assert.deepEqual(chart.series?.[0]?.data, [2, 9, 4]);
+  assert.deepEqual(chart.series?.[1]?.data, [2, 9, 4]);
   const painted = buildLineBarSeries({
     data: chart,
     role: 'line',
@@ -240,6 +241,15 @@ test('the same metric can be both a line and a bar with different colors', () =>
   assert.equal(painted[0]?.itemStyle?.color, '#111111');
   assert.equal(painted[1]?.itemStyle?.color, '#222222');
   assert.notEqual(painted[0]?.itemStyle?.color, painted[1]?.itemStyle?.color);
+  assert.notEqual(painted[0]?.name, painted[1]?.name);
+  assert.equal(painted[0]?.displayName, 'created');
+  assert.equal(painted[1]?.displayName, 'created');
+  assert.equal(painted[0]?.type, 'line');
+  assert.equal(painted[1]?.type, 'bar');
+  assert.deepEqual(lineBarSeriesKeys([
+    { name: 'created', id: 'main:created' },
+    { name: 'desk', id: 'overlay:desk' },
+  ]), ['created', 'desk']);
 });
 
 test('overlay can split by its own series field, including a different one from the main chart', () => {
@@ -254,11 +264,36 @@ test('overlay can split by its own series field, including a different one from 
     overlayFields: ['desk'],
     overlaySeriesField: 'team',
   });
+  assert.deepEqual(overlaySeries.categories, ['一月', '二月']);
   assert.deepEqual(overlaySeries.series?.map((series) => [series.name, series.overlay === true]), [
     ['created', false],
     ['甲', true],
     ['乙', true],
   ]);
+  assert.deepEqual(overlaySeries.series?.[0]?.data, [1, 2]);
+  assert.deepEqual(overlaySeries.series?.[1]?.data, [3, 5]);
+  assert.deepEqual(overlaySeries.series?.[2]?.data, [4, null]);
+  const blankCell = ChartDataTransformer.transformToLineBarData([
+    { month: '一月', created: 1, team: '甲', desk: 3 },
+    { month: '一月', created: '', team: '乙', desk: 4 },
+    { month: '二月', created: 2, team: '甲', desk: 5 },
+  ], {
+    dimensionField: 'month',
+    valueField: 'created',
+    overlayFields: ['desk'],
+    overlaySeriesField: 'team',
+  });
+  assert.deepEqual(blankCell.series?.[0]?.data, [1, 2]);
+  const disagreed = ChartDataTransformer.transformToLineBarData([
+    { month: '一月', created: 1, team: '甲' },
+    { month: '一月', created: 9, team: '乙' },
+  ], {
+    dimensionField: 'month',
+    valueField: 'created',
+    overlayFields: ['created'],
+    overlaySeriesField: 'team',
+  });
+  assert.deepEqual(disagreed.series?.[0]?.data, [null]);
   const bothSeries = ChartDataTransformer.transformToLineBarData(longRows, {
     dimensionField: 'month',
     valueField: 'created',

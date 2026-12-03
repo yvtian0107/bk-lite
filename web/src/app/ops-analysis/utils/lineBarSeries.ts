@@ -23,6 +23,8 @@ export interface LineBarSeriesStyle {
 export interface BuiltLineBarSeries {
   id?: string;
   name: string;
+  /** 图例和 tooltip 上的原名。name 在同名系列里改成稳定键。 */
+  displayName?: string;
   type: 'line' | 'bar';
   data: unknown;
   triggerEvent?: string;
@@ -163,6 +165,31 @@ const paletteColor = (palette: readonly string[], index: number) => (
  * Series geometry only. Stack and reference guides stay in applyBarLineGuides.
  * Ordinary lines assign the 20× axis after this returns.
  */
+/** 同名系列用各自的 id 当 ECharts 系列名，避免图例按 name 把两条当成一条。 */
+export const lineBarSeriesKeys = (
+  series: ReadonlyArray<{ name: string; id?: string }>,
+): string[] => {
+  const counts = new Map<string, number>();
+  series.forEach((item) => {
+    counts.set(item.name, (counts.get(item.name) ?? 0) + 1);
+  });
+  return series.map((item, index) => (
+    (counts.get(item.name) ?? 0) > 1
+      ? (item.id || `${index}:${item.name}`)
+      : item.name
+  ));
+};
+
+export const lineBarSeriesTooltipLabel = (
+  series: ReadonlyArray<{ name?: string; displayName?: string }> | undefined,
+  seriesIndex: number | undefined,
+  fallback: string,
+): string => {
+  if (typeof seriesIndex !== 'number' || !series) return fallback;
+  const item = series[seriesIndex];
+  return item?.displayName || item?.name || fallback;
+};
+
 export const buildLineBarSeries = ({
   data,
   role,
@@ -172,11 +199,18 @@ export const buildLineBarSeries = ({
   style,
 }: BuildLineBarSeriesInput): BuiltLineBarSeries[] => {
   if (data.series) {
+    const keys = lineBarSeriesKeys(data.series);
     return data.series.map((item, index) => {
       const painted = item.overlay && overlayRole ? overlayRole : role;
-      return painted === 'line'
-        ? lineSeries(item.name, item.data, item.points, paletteColor(palette, index), style)
-        : barSeries(item.name, item.data, item.points, style);
+      const key = keys[index] || item.name;
+      const series = painted === 'line'
+        ? lineSeries(key, item.data, item.points, paletteColor(palette, index), style)
+        : barSeries(key, item.data, item.points, style);
+      if (key !== item.name) {
+        series.id = key;
+        series.displayName = item.name;
+      }
+      return series;
     });
   }
   const raw = data.values ?? [];

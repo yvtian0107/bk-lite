@@ -5,7 +5,7 @@ import { randomColorForLegend } from '@/app/ops-analysis/utils/randomColorForCha
 import { applyBarLineGuides, withoutReferenceGuideSeries } from '@/app/ops-analysis/utils/barLineGuides';
 import { ChartDataTransformer } from '@/app/ops-analysis/utils/chartDataTransform';
 import { CHART_DISPLAY_I18N, readChartDisplay } from '@/app/ops-analysis/utils/chartDisplay';
-import { buildLineBarSeries } from '@/app/ops-analysis/utils/lineBarSeries';
+import { buildLineBarSeries, lineBarSeriesTooltipLabel } from '@/app/ops-analysis/utils/lineBarSeries';
 import {
   dashOverlayValueSplits,
   hasOverlaySeries,
@@ -245,6 +245,7 @@ const TrendLine: React.FC<TrendLineProps> = ({
   }, [isDataReady, scheduleActivateDataZoomSelect]);
 
   const option = useMemo(() => {
+    const tooltipSeries: Array<{ name?: string; displayName?: string }> = [];
     const built: any = {
       color: chartColors,
       animation: false,
@@ -331,7 +332,7 @@ const TrendLine: React.FC<TrendLineProps> = ({
             content += `
               <div ${ECHARTS_AXIS_TOOLTIP_SERIES_ATTR}="${Number.isInteger(param.seriesIndex) ? param.seriesIndex : ''}" style="${axisTooltipSeriesColorStyle(param.color)}display: flex; align-items: center; margin-bottom: ${scaleScreenMetric(AXIS_TOOLTIP_ROW_GAP_PX, screenRenderContext)}px;">
                 <span style="display: inline-block; width: ${markerSize}px; height: ${markerSize}px; background-color: ${param.color}; border-radius: ${hasOverlaySeries(chartData) ? lineBarTooltipMarkerRadius(param.seriesType, scaleScreenMetric(2, screenRenderContext)) : '50%'}; margin-right: ${markerGap}px;"></span>
-                <span>${param.seriesName}: ${formatVisibleChartValue(param.value, hasOverlaySeries(chartData) ? lineBarPointFormat(config, chartData?.series?.[param.seriesIndex]) : config)}</span>
+                <span>${lineBarSeriesTooltipLabel(tooltipSeries, param.seriesIndex, param.seriesName)}: ${formatVisibleChartValue(param.value, hasOverlaySeries(chartData) ? lineBarPointFormat(config, chartData?.series?.[param.seriesIndex]) : config)}</span>
               </div>`;
           });
 
@@ -539,6 +540,7 @@ const TrendLine: React.FC<TrendLineProps> = ({
       dashOverlayValueSplits(built.yAxis);
     }
 
+    tooltipSeries.splice(0, tooltipSeries.length, ...built.series);
     return built;
   }, [
     chartColors,
@@ -562,8 +564,14 @@ const TrendLine: React.FC<TrendLineProps> = ({
     zoomRange,
   ]);
 
-  const legendData = withoutReferenceGuideSeries(option.series).map((item: { id?: string; name?: string; type?: string }) => ({
+  const legendData = withoutReferenceGuideSeries(option.series).map((item: {
+    id?: string;
+    name?: string;
+    displayName?: string;
+    type?: string;
+  }) => ({
     name: item.name || t('topology.treeValueTitle'),
+    ...(item.displayName ? { label: item.displayName } : {}),
     ...(hasOverlaySeries(chartData) ? { mark: overlayLegendMark(item.type) } : {}),
   }));
 
