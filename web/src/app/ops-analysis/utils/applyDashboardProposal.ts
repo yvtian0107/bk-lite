@@ -22,6 +22,12 @@ import { optionsSourceIdentity } from '@/app/ops-analysis/utils/optionsSourceIde
 import { normalizeInputConfigResult } from '@/app/ops-analysis/utils/paramInputConfigUtils';
 import { CHART_DISPLAY_KEYS } from '@/app/ops-analysis/utils/chartDisplay';
 import {
+  activeOverlayFields,
+  persistLineBarOverlay,
+  planOverlayMapping,
+} from '@/app/ops-analysis/utils/lineBarFieldMapping';
+import { LINE_BAR_OVERLAY_KEYS } from '@/app/ops-analysis/utils/lineBarOverlay';
+import {
   collectOptionsQueryParamIssues,
   dynamicQueryParamsOf,
   withoutRejectedQueryParams,
@@ -177,13 +183,6 @@ export const widgetContractDigest = (config: ValueConfig | undefined): string =>
   valueField: config?.valueField || '',
   valueFields: config?.valueFields || [],
   seriesField: config?.seriesField || '',
-  overlayFields: config?.overlayFields || [],
-  overlaySeriesField: config?.overlaySeriesField || '',
-  overlayRightAxis: config?.overlayRightAxis === true,
-  overlayUnit: config?.overlayUnit || '',
-  overlayUnitId: config?.overlayUnitId || '',
-  overlayConversionFactor: config?.overlayConversionFactor ?? null,
-  overlayDecimalPlaces: config?.overlayDecimalPlaces ?? null,
   multiValueLabelField: config?.multiValueLabelField || '',
   multiValueValueField: config?.multiValueValueField || '',
   nodeGraphIdentityMode: config?.nodeGraphIdentityMode || '',
@@ -304,7 +303,91 @@ const overlaySources = (stored: ValueConfig, proposal: ValueConfig): ValueConfig
 
 const OVERLAY_WHEN_PRESENT = ['interaction', 'singleStyle', 'scalarCalc', 'filterBindings'] as const;
 
-const overlayValueConfig = (stored: ValueConfig, proposal: ValueConfig): ValueConfig => {
+const BAR_SIDE_ON_LINE = ['displayLimit', 'sortByValue', 'stackBars'] as const;
+
+const overlayKeysTouched = (proposal: ValueConfig) => (
+  LINE_BAR_OVERLAY_KEYS.some((key) => hasOwn(proposal, key))
+);
+
+/**
+ * 叠加键按编辑器的 persistLineBarOverlay 合并。
+ * 没写的键留着；写了的键覆盖。overlayFields 明确为空时删掉全部 7 个键。
+ * 折线清空叠加后，条数、排序和堆叠不再属于这张图。
+ */
+const mergedOverlayInput = (stored: ValueConfig, proposal: ValueConfig, next: ValueConfig) => {
+  const values: Record<string, unknown> = {
+    dimensionField: next.dimensionField,
+    valueField: next.valueField,
+    valueFields: next.valueFields,
+  };
+  LINE_BAR_OVERLAY_KEYS.forEach((key) => {
+    values[key] = hasOwn(proposal, key) ? proposal[key] : stored[key];
+  });
+  return values;
+};
+
+const writePersistedOverlay = (record: Record<string, unknown>, persisted: Record<string, unknown>) => {
+  LINE_BAR_OVERLAY_KEYS.forEach((key) => {
+    if (persisted[key] === undefined) delete record[key];
+    else record[key] = persisted[key];
+  });
+};
+
+const dropLineBarSide = (record: Record<string, unknown>) => {
+  BAR_SIDE_ON_LINE.forEach((key) => {
+    delete record[key];
+  });
+};
+
+const mergeLineBarOverlay = (
+  stored: ValueConfig,
+  proposal: ValueConfig,
+  next: ValueConfig,
+  warnings: string[],
+) => {
+  const chartType = next.chartType;
+  if (chartType !== 'line' && chartType !== 'bar') return;
+  if (!overlayKeysTouched(proposal)) return;
+  const record = next as Record<string, unknown>;
+  const clearing = hasOwn(proposal, 'overlayFields') && activeOverlayFields({
+    dimensionField: next.dimensionField,
+    overlayFields: proposal.overlayFields,
+  }).length === 0;
+  if (clearing) {
+    LINE_BAR_OVERLAY_KEYS.forEach((key) => {
+      delete record[key];
+    });
+    if (chartType === 'line') dropLineBarSide(record);
+    return;
+  }
+  const values = mergedOverlayInput(stored, proposal, next);
+  if (planOverlayMapping(values).kind === 'conflict') {
+    warnings.push('overlay_series_conflict');
+    return;
+  }
+  writePersistedOverlay(record, persistLineBarOverlay(values) as Record<string, unknown>);
+};
+
+const stripComposedOverlay = (config: ValueConfig): ValueConfig => {
+  if (!isComposedValue(config) || !Array.isArray(config.sources)) return config;
+  return {
+    ...config,
+    sources: config.sources.map((source) => {
+      if (!isRecord(source)) return source;
+      const next = { ...source };
+      LINE_BAR_OVERLAY_KEYS.forEach((key) => {
+        delete next[key];
+      });
+      return next;
+    }),
+  };
+};
+
+const overlayValueConfig = (
+  stored: ValueConfig,
+  proposal: ValueConfig,
+  warnings: string[],
+): ValueConfig => {
   const next: ValueConfig = { ...stored };
   FORMAT_VALUE_CONFIG_KEYS.forEach((key) => {
     if (hasOwn(proposal, key)) {
@@ -347,7 +430,19 @@ const overlayValueConfig = (stored: ValueConfig, proposal: ValueConfig): ValueCo
     }
     next.cardList = cardList;
   }
-  return next;
+  mergeLineBarOverlay(stored, proposal, next, warnings);
+  return stripComposedOverlay(next);
+};
+
+const materializeValueConfig = (config: ValueConfig): ValueConfig => {
+  const stripped = stripComposedOverlay(stripRemovedColumns(config));
+  if (stripped.chartType !== 'line' && stripped.chartType !== 'bar') return stripped;
+  const record = { ...stripped } as Record<string, unknown>;
+  writePersistedOverlay(record, persistLineBarOverlay(stripped) as Record<string, unknown>);
+  if (stripped.chartType === 'line' && activeOverlayFields(record).length === 0) {
+    dropLineBarSide(record);
+  }
+  return record as ValueConfig;
 };
 
 const stripRemovedColumns = (config: ValueConfig): ValueConfig => {
@@ -678,6 +773,7 @@ export const applyDashboardProposal = (
   }));
   const proposalById = new Map(proposalWidgets.flatMap((item) => (item.i ? [[item.i, item] as const] : [])));
   const appliedIds = new Set<string>();
+  const warnings: string[] = [];
   const nextLayout: DashboardLayoutItem[] = [];
 
   const groupIdFor = (
@@ -723,13 +819,20 @@ export const applyDashboardProposal = (
       return;
     }
     appliedIds.add(item.i);
+    if (isComposedValue(proposal.valueConfig) && activeOverlayFields(item.valueConfig).length > 0) {
+      nextLayout.push(applyPosition({
+        ...item,
+        groupId: groupIdFor(item.groupId, proposal),
+      }, proposal));
+      return;
+    }
     const sameContract = widgetContractDigest(item.valueConfig) === widgetContractDigest(proposal.valueConfig);
     nextLayout.push(applyPosition({
       ...item,
       groupId: groupIdFor(item.groupId, proposal),
       valueConfig: sameContract
-        ? overlayValueConfig(item.valueConfig || {}, proposal.valueConfig)
-        : stripRemovedColumns(proposal.valueConfig),
+        ? overlayValueConfig(item.valueConfig || {}, proposal.valueConfig, warnings)
+        : materializeValueConfig(proposal.valueConfig),
     }, proposal));
   });
 
@@ -748,7 +851,7 @@ export const applyDashboardProposal = (
       groupId: groupIdFor(null, proposal),
       name: proposal.name || proposal.valueConfig.chartType,
       description: proposal.description,
-      valueConfig: stripRemovedColumns(proposal.valueConfig),
+      valueConfig: materializeValueConfig(proposal.valueConfig),
     };
     nextLayout.push(widget);
   });
@@ -781,7 +884,6 @@ export const applyDashboardProposal = (
     groupAnchor = Math.max(groupAnchor, y + height);
   });
 
-  const warnings: string[] = [];
   const proposalFilters = input.proposal.filters;
   const filtersSpecified = Array.isArray(proposalFilters);
   const filters = filtersSpecified

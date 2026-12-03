@@ -654,3 +654,147 @@ def test_data_variables_are_checked_and_declared_switch_does_not_cover_a_written
     )
     assert unknown["ok"] is False
     assert unknown["reason"] == "data_variable"
+
+
+def _line(overlay):
+    return {
+        "i": "trend",
+        "name": "趋势",
+        "valueConfig": {
+            "chartType": "line",
+            "dataSource": 1,
+            "dimensionField": "day",
+            "valueField": "requests",
+            **overlay,
+        },
+    }
+
+
+def test_line_bar_overlay_follows_the_editor():
+    briefs = [_trend(1)]
+    saved = prepare_dashboard_proposal(
+        _proposal(
+            [
+                _line(
+                    {
+                        "overlayFields": ["requests", "errors"],
+                        "overlayRightAxis": True,
+                        "overlayUnit": "次",
+                        "overlayUnitId": "count",
+                        "overlayConversionFactor": 1,
+                        "overlayDecimalPlaces": 0,
+                        "displayLimit": 5,
+                        "sortByValue": True,
+                        "stackBars": True,
+                    }
+                )
+            ]
+        ),
+        briefs,
+    )
+    assert saved["ok"] is True
+    config = saved["proposal"]["layout"][0]["valueConfig"]
+    assert config["chartType"] == "line"
+    assert config["overlayFields"] == ["requests", "errors"]
+    assert config["overlayRightAxis"] is True
+    assert config["overlayUnit"] == "次"
+    assert config["displayLimit"] == 5
+    assert config["stackBars"] is True
+    assert "overlaySeriesField" not in config
+
+    closed = prepare_dashboard_proposal(
+        _proposal([_line({"overlayFields": ["errors"], "overlayRightAxis": False, "overlayUnit": "次"})]),
+        briefs,
+    )
+    assert closed["ok"] is True
+    closed_config = closed["proposal"]["layout"][0]["valueConfig"]
+    assert closed_config["overlayFields"] == ["errors"]
+    assert "overlayRightAxis" not in closed_config
+    assert "overlayUnit" not in closed_config
+
+    cleared = prepare_dashboard_proposal(_proposal([_line({"overlayFields": []})]), briefs)
+    assert cleared["ok"] is True
+    assert cleared["proposal"]["layout"][0]["valueConfig"]["overlayFields"] == []
+
+    partial = prepare_dashboard_proposal(
+        _proposal([_line({"overlayRightAxis": True, "overlayUnit": "次"})]),
+        briefs,
+    )
+    assert partial["ok"] is True
+    partial_config = partial["proposal"]["layout"][0]["valueConfig"]
+    assert "overlayFields" not in partial_config
+    assert partial_config["overlayRightAxis"] is True
+    assert partial_config["overlayUnit"] == "次"
+
+    bare = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "bar", "dataSource": 1, "dimensionField": "day", "valueField": "requests"}}]),
+        briefs,
+    )
+    assert bare["ok"] is True
+    assert "overlayFields" not in bare["proposal"]["layout"][0]["valueConfig"]
+
+    missing_main = prepare_dashboard_proposal(
+        _proposal([{"valueConfig": {"chartType": "line", "dataSource": 1, "overlayFields": ["errors"]}}]),
+        briefs,
+    )
+    assert missing_main["ok"] is False
+    assert missing_main["reason"] == "incomplete_widget"
+    assert "mapping" in missing_main["pending"][0]["missing"]
+
+    conflict = prepare_dashboard_proposal(
+        _proposal([_line({"overlayFields": ["errors", "requests"], "overlaySeriesField": "region"})]),
+        briefs,
+    )
+    assert conflict["ok"] is False
+    assert conflict["reason"] == "incomplete_widget"
+    assert conflict["pending"][0]["missing"] == ["overlay_series_conflict"]
+
+    unknown = prepare_dashboard_proposal(_proposal([_line({"overlayFields": ["missing"]})]), briefs)
+    assert unknown["ok"] is False
+    assert unknown["reason"] == "unknown_field"
+
+    pie = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "pie",
+                        "dataSource": 1,
+                        "dimensionField": "day",
+                        "valueField": "requests",
+                        "overlayFields": ["errors"],
+                    }
+                }
+            ]
+        ),
+        [{**briefs[0], "chart_type": ["line", "bar", "pie"]}],
+    )
+    assert pie["ok"] is False
+    assert pie["reason"] == "incomplete_widget"
+    assert pie["pending"][0]["missing"] == ["overlay"]
+
+    composed = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "valueConfig": {
+                        "chartType": "composedLineBar",
+                        "sources": [
+                            {
+                                "chartType": "line",
+                                "dataSource": 1,
+                                "dimensionField": "day",
+                                "valueField": "requests",
+                                "overlayFields": ["errors"],
+                            },
+                            {"chartType": "bar", "dataSource": 1, "dimensionField": "day", "valueField": "errors"},
+                        ],
+                    }
+                }
+            ]
+        ),
+        briefs,
+    )
+    assert composed["ok"] is False
+    assert composed["reason"] == "incomplete_widget"
+    assert composed["pending"][0]["missing"] == ["overlay"]

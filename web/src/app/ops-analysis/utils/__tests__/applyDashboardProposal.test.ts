@@ -1349,6 +1349,307 @@ test('returns data variables and leaves otherConfig untouched when the proposal 
   assert.equal(omitted.otherConfig, undefined);
 });
 
+const overlaidLine = () => ({
+  i: 'trend-1',
+  x: 0,
+  y: 0,
+  w: 8,
+  h: 6,
+  name: '趋势',
+  valueConfig: {
+    chartType: 'line' as const,
+    dataSource: 1,
+    dimensionField: 'day',
+    valueField: 'requests',
+    overlayFields: ['errors'],
+    overlaySeriesField: 'region',
+    overlayRightAxis: true as const,
+    overlayUnit: '次',
+    overlayUnitId: 'count',
+    overlayConversionFactor: 1,
+    overlayDecimalPlaces: 0,
+    displayLimit: 5,
+    sortByValue: true as const,
+    stackBars: true as const,
+  },
+});
+
+test('keeps a line overlay when the proposal only changes the title', () => {
+  const result = applyDashboardProposal({
+    layout: [overlaidLine()],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'trend-1',
+        name: '请求趋势',
+        valueConfig: {
+          chartType: 'line',
+          dataSource: 1,
+          dimensionField: 'day',
+          valueField: 'requests',
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'trend-1');
+  assert.ok(card && 'valueConfig' in card && card.valueConfig);
+  if (!card || !('valueConfig' in card) || !card.valueConfig) return;
+  assert.equal(card.name, '请求趋势');
+  assert.deepEqual(card.valueConfig.overlayFields, ['errors']);
+  assert.equal(card.valueConfig.overlaySeriesField, 'region');
+  assert.equal(card.valueConfig.overlayRightAxis, true);
+  assert.equal(card.valueConfig.overlayUnit, '次');
+  assert.equal(card.valueConfig.overlayUnitId, 'count');
+  assert.equal(card.valueConfig.overlayConversionFactor, 1);
+  assert.equal(card.valueConfig.overlayDecimalPlaces, 0);
+  assert.equal(card.valueConfig.displayLimit, 5);
+  assert.equal(card.valueConfig.sortByValue, true);
+  assert.equal(card.valueConfig.stackBars, true);
+});
+
+test('overwrites a written overlay and keeps keys the proposal omits', () => {
+  const result = applyDashboardProposal({
+    layout: [overlaidLine()],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'trend-1',
+        valueConfig: {
+          chartType: 'line',
+          dataSource: 1,
+          dimensionField: 'day',
+          valueField: 'requests',
+          overlayFields: ['requests'],
+          overlayDecimalPlaces: 2,
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'trend-1');
+  assert.ok(card && 'valueConfig' in card && card.valueConfig);
+  if (!card || !('valueConfig' in card) || !card.valueConfig) return;
+  assert.deepEqual(card.valueConfig.overlayFields, ['requests']);
+  assert.equal(card.valueConfig.overlayDecimalPlaces, 2);
+  assert.equal(card.valueConfig.overlayRightAxis, true);
+  assert.equal(card.valueConfig.overlayUnit, '次');
+  assert.equal(card.valueConfig.overlaySeriesField, 'region');
+});
+
+test('refuses a second overlay column when the stored series would conflict', () => {
+  const result = applyDashboardProposal({
+    layout: [overlaidLine()],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'trend-1',
+        name: '请求趋势',
+        valueConfig: {
+          chartType: 'line',
+          dataSource: 1,
+          dimensionField: 'day',
+          valueField: 'requests',
+          overlayFields: ['requests', 'errors'],
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'trend-1');
+  assert.ok(card && 'valueConfig' in card && card.valueConfig);
+  if (!card || !('valueConfig' in card) || !card.valueConfig) return;
+  assert.equal(card.name, '请求趋势');
+  assert.deepEqual(card.valueConfig.overlayFields, ['errors']);
+  assert.equal(card.valueConfig.overlaySeriesField, 'region');
+  assert.ok(result.warnings?.includes('overlay_series_conflict'));
+});
+
+test('an empty overlayFields list clears the overlay the way the editor save does', () => {
+  const line = applyDashboardProposal({
+    layout: [overlaidLine()],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'trend-1',
+        valueConfig: {
+          chartType: 'line',
+          dataSource: 1,
+          dimensionField: 'day',
+          valueField: 'requests',
+          overlayFields: [],
+          displayLimit: 5,
+        },
+      }],
+    },
+  });
+  assert.equal(line.ok, true);
+  if (!line.ok) return;
+  const cleared = line.layout.find((item) => item.i === 'trend-1');
+  assert.ok(cleared && 'valueConfig' in cleared && cleared.valueConfig);
+  if (!cleared || !('valueConfig' in cleared) || !cleared.valueConfig) return;
+  assert.equal('overlayFields' in cleared.valueConfig, false);
+  assert.equal('overlaySeriesField' in cleared.valueConfig, false);
+  assert.equal('overlayRightAxis' in cleared.valueConfig, false);
+  assert.equal('overlayUnit' in cleared.valueConfig, false);
+  assert.equal('overlayUnitId' in cleared.valueConfig, false);
+  assert.equal('overlayConversionFactor' in cleared.valueConfig, false);
+  assert.equal('overlayDecimalPlaces' in cleared.valueConfig, false);
+  assert.equal('displayLimit' in cleared.valueConfig, false);
+  assert.equal('sortByValue' in cleared.valueConfig, false);
+  assert.equal('stackBars' in cleared.valueConfig, false);
+  assert.equal(cleared.valueConfig.valueField, 'requests');
+
+  const bar = applyDashboardProposal({
+    layout: [{
+      ...overlaidLine(),
+      valueConfig: { ...overlaidLine().valueConfig, chartType: 'bar' },
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'trend-1',
+        valueConfig: {
+          chartType: 'bar',
+          dataSource: 1,
+          dimensionField: 'day',
+          valueField: 'requests',
+          overlayFields: [],
+        },
+      }],
+    },
+  });
+  assert.equal(bar.ok, true);
+  if (!bar.ok) return;
+  const kept = bar.layout.find((item) => item.i === 'trend-1');
+  assert.ok(kept && 'valueConfig' in kept && kept.valueConfig);
+  if (!kept || !('valueConfig' in kept) || !kept.valueConfig) return;
+  assert.equal('overlayFields' in kept.valueConfig, false);
+  assert.equal(kept.valueConfig.displayLimit, 5);
+  assert.equal(kept.valueConfig.sortByValue, true);
+  assert.equal(kept.valueConfig.stackBars, true);
+});
+
+test('does not turn a chart that already overlays into a composed chart', () => {
+  const result = applyDashboardProposal({
+    layout: [overlaidLine()],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'trend-1',
+        name: '不要合成',
+        x: 8,
+        valueConfig: {
+          chartType: 'composedLineBar',
+          sources: [
+            { chartType: 'line', dataSource: 1, dimensionField: 'day', valueField: 'requests' },
+            { chartType: 'bar', dataSource: 1, dimensionField: 'day', valueField: 'errors' },
+          ],
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'trend-1');
+  assert.ok(card && 'valueConfig' in card && card.valueConfig);
+  if (!card || !('valueConfig' in card) || !card.valueConfig) return;
+  assert.equal(card.valueConfig.chartType, 'line');
+  assert.deepEqual(card.valueConfig.overlayFields, ['errors']);
+  assert.equal(card.name, '不要合成');
+  assert.equal(card.x, 8);
+  assert.equal(result.layout.filter((item) => item.i === 'trend-1').length, 1);
+});
+
+test('a new line stores an overlay only when the editor would write one', () => {
+  const created = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'fresh',
+        valueConfig: {
+          chartType: 'line',
+          dataSource: 1,
+          dimensionField: 'day',
+          valueField: 'requests',
+          overlayFields: ['errors'],
+          overlayRightAxis: false,
+          overlayUnit: '次',
+          displayLimit: 4,
+          stackBars: true,
+        },
+      }],
+    },
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const card = created.layout.find((item) => item.i === 'fresh');
+  assert.ok(card && 'valueConfig' in card && card.valueConfig);
+  if (!card || !('valueConfig' in card) || !card.valueConfig) return;
+  assert.deepEqual(card.valueConfig.overlayFields, ['errors']);
+  assert.equal('overlayRightAxis' in card.valueConfig, false);
+  assert.equal('overlayUnit' in card.valueConfig, false);
+  assert.equal(card.valueConfig.displayLimit, 4);
+  assert.equal(card.valueConfig.stackBars, true);
+
+  const cleared = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'bare',
+        valueConfig: {
+          chartType: 'line',
+          dataSource: 1,
+          dimensionField: 'day',
+          valueField: 'requests',
+          overlayFields: [],
+          displayLimit: 4,
+          sortByValue: true,
+          stackBars: true,
+        },
+      }],
+    },
+  });
+  assert.equal(cleared.ok, true);
+  if (!cleared.ok) return;
+  const bare = cleared.layout.find((item) => item.i === 'bare');
+  assert.ok(bare && 'valueConfig' in bare && bare.valueConfig);
+  if (!bare || !('valueConfig' in bare) || !bare.valueConfig) return;
+  assert.equal('overlayFields' in bare.valueConfig, false);
+  assert.equal('displayLimit' in bare.valueConfig, false);
+  assert.equal('sortByValue' in bare.valueConfig, false);
+  assert.equal('stackBars' in bare.valueConfig, false);
+});
+
 test('directory node id matches the open dashboard numeric id', () => {
   assert.equal(proposalTargetsDashboard('current', 426), true);
   assert.equal(proposalTargetsDashboard('dashboard_426', 426), true);

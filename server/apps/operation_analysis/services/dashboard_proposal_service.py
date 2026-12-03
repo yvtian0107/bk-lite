@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -399,6 +400,8 @@ def _widget_fields(config: dict) -> set[str]:
         "nodeGraphValueField",
         "nodeGraphTargetPortField",
         "pieScalarFields",
+        "overlayFields",
+        "overlaySeriesField",
     ):
         _add_field_name(names, config.get(key))
     calc = config.get("scalarCalc")
@@ -434,6 +437,106 @@ def _proposal_grid_columns() -> int:
 
 
 _SCALAR_METHODS = frozenset({"count", "avg", "max", "min", "sum", "latest"})
+
+_OVERLAY_KEYS = (
+    "overlayFields",
+    "overlaySeriesField",
+    "overlayRightAxis",
+    "overlayUnit",
+    "overlayUnitId",
+    "overlayConversionFactor",
+    "overlayDecimalPlaces",
+)
+
+
+def _string_list(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    names = []
+    for item in raw:
+        text = item.strip() if isinstance(item, str) else ""
+        if text and text not in names:
+            names.append(text)
+    return names
+
+
+def _overlay_value_fields(config: dict) -> list[str]:
+    dimension = _clean_text(config.get("dimensionField"))
+    return [field for field in _string_list(config.get("overlayFields")) if field != dimension]
+
+
+def _has_overlay_key(config: dict) -> bool:
+    return any(key in config for key in _OVERLAY_KEYS)
+
+
+def _overlay_issue(config: dict, chart_type: str) -> str | None:
+    """跟编辑器保存同一条叠加规则。空的 overlayFields 是明确清空，不是缺字段。"""
+    if not _has_overlay_key(config):
+        return None
+    if chart_type not in {"line", "bar"}:
+        return "overlay"
+    # 没写 overlayFields 是局部修改，画布上的叠加列由页面保留。
+    if "overlayFields" not in config:
+        return None
+    fields = _overlay_value_fields(config)
+    if not fields:
+        return None
+    if _line_bar_issue(config, require_complete=True):
+        return "mapping"
+    raw_series = _clean_text(config.get("overlaySeriesField"))
+    dimension = _clean_text(config.get("dimensionField"))
+    series = "" if raw_series and (raw_series == dimension or raw_series in fields) else raw_series
+    if len(fields) >= 2 and series:
+        return "overlay_series_conflict"
+    return None
+
+
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
+def _normalize_overlay(config: dict, chart_type: str) -> None:
+    """没有叠加数值时不留下这 7 个键。右轴没打开时不写右轴单位。"""
+    if chart_type not in {"line", "bar"} or not _has_overlay_key(config):
+        return
+    if "overlayFields" not in config:
+        if "overlayRightAxis" in config and config.get("overlayRightAxis") is not True:
+            config.pop("overlayRightAxis", None)
+            for key in ("overlayUnit", "overlayUnitId", "overlayConversionFactor", "overlayDecimalPlaces"):
+                config.pop(key, None)
+        return
+    fields = _overlay_value_fields(config)
+    explicit = True
+    raw_series = _clean_text(config.get("overlaySeriesField"))
+    right_axis = config.get("overlayRightAxis") is True
+    unit = _clean_text(config.get("overlayUnit"))
+    unit_id = _clean_text(config.get("overlayUnitId"))
+    conversion = _finite_number(config.get("overlayConversionFactor"))
+    places = _finite_number(config.get("overlayDecimalPlaces"))
+    for key in _OVERLAY_KEYS:
+        config.pop(key, None)
+    if not fields:
+        if explicit:
+            config["overlayFields"] = []
+        return
+    config["overlayFields"] = fields
+    dimension = _clean_text(config.get("dimensionField"))
+    series = "" if not raw_series or raw_series == dimension or raw_series in fields else raw_series
+    if series:
+        config["overlaySeriesField"] = series
+    if not right_axis:
+        return
+    config["overlayRightAxis"] = True
+    if unit:
+        config["overlayUnit"] = unit
+    if unit_id:
+        config["overlayUnitId"] = unit_id
+    if conversion is not None:
+        config["overlayConversionFactor"] = conversion
+    if places is not None:
+        config["overlayDecimalPlaces"] = places
 
 
 def _line_bar_issue(config: dict, *, require_complete: bool) -> str | None:
@@ -567,9 +670,14 @@ def _editor_gaps(config: dict, chart_type: str) -> list[str]:
     """编辑器保存会拒绝的字段。推不出角色的 topN、空的折线/饼图仍按现有补全结果放行。"""
     if chart_type in {"single", "gauge"}:
         return _scalar_gaps(config, chart_type)
+    if chart_type not in {"line", "bar"} and _has_overlay_key(config):
+        return ["overlay"]
     if chart_type in {"line", "bar"}:
         issue = _line_bar_issue(config, require_complete=False)
-        return [issue] if issue else []
+        if issue:
+            return [issue]
+        overlay = _overlay_issue(config, chart_type)
+        return [overlay] if overlay else []
     checks = {
         "pie": _pie_gaps,
         "table": _table_gaps,
@@ -1021,6 +1129,15 @@ def _prepare_composed_widget(item: dict, config: dict, by_id: dict, index: int) 
                 },
             }
         chart = source.get("chartType")
+        if any(key in source for key in _OVERLAY_KEYS):
+            return {
+                "status": "fail",
+                "payload": {
+                    "ok": False,
+                    "reason": "incomplete_widget",
+                    "pending": [{"index": index, "slot": slot, "chartType": "composedLineBar", "missing": ["overlay"]}],
+                },
+            }
         if chart not in {"line", "bar"}:
             return {
                 "status": "fail",
@@ -1276,6 +1393,7 @@ def _take_datasource_widget(item: dict, config: dict, chart_type, index: int, by
     gaps = _editor_gaps(config, chart)
     if gaps:
         return {"ok": False, "reason": "incomplete_widget", "pending": [{"index": index, "chartType": chart_type, "missing": gaps}]}
+    _normalize_overlay(config, chart)
     layout.append(_label_widget({**item, "valueConfig": config}, config, source))
     return None
 

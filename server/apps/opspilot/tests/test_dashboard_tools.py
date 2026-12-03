@@ -47,6 +47,8 @@ def test_prepare_and_search_hints_match_the_editor_contract():
     assert "filters 不写就保留" in text
     assert "60000" in text
     assert "dataVariables" in text
+    assert "overlayFields" in text
+    assert "overlayRightAxis" in text
     assert "12 列" not in text
     assert "selectedFields 填写要展示的列" not in text
     assert "12 列" not in _SEARCH_HINT
