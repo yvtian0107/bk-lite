@@ -64,6 +64,13 @@ def test_prepare_and_search_hints_match_the_editor_contract():
     assert "不写这个键不会删掉" in text
     assert "会留下画布上的旧上游" in text
     assert "queryParams: {}" in text
+    assert "control=radio" in text
+    assert "type:static" in text
+    assert "选项值不能重复" in text
+    assert "单选不要写 multiple" in text
+    assert "componentSwitch: true" in text
+    assert "componentSwitch: false" in text
+    assert "不能开组件内切换" in text
     assert "12 列" not in text
     assert "selectedFields 填写要展示的列" not in text
     assert "12 列" not in _SEARCH_HINT
@@ -204,6 +211,29 @@ def test_invalid_options_source_skip_does_not_say_the_widget_was_left_out(monkey
     assert "其它 inputConfig 仍写入" in hint
     assert "没有放进将要应用的方案" not in hint
     assert result["data"]["pageAction"]["value"]["skips"][0]["reason"] == "options-source-invalid"
+
+
+def test_static_options_and_component_switch_skips_do_not_say_the_widget_was_left_out(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = {"schemaVersion": "1.0", "layout": [{"i": "card-9", "valueConfig": {"chartType": "single"}}]}
+
+    def fake_run(method, **kwargs):
+        return {
+            "ok": True,
+            "proposal": proposal,
+            "pending": [],
+            "skipped": [
+                {"i": "card-9", "name": "机房", "reason": "static-options-invalid"},
+                {"i": "card-9", "name": "关键字", "reason": "component-switch-control"},
+            ],
+        }
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    hint = prepare_dashboard_proposal.func(proposal, "current", _config())["_next_step_hint"]
+    assert "这次的 optionsSource 已去掉" in hint
+    assert "组件内切换没有写上" in hint
+    assert "没有放进将要应用的方案" not in hint
 
 
 def test_search_catalog_fits_in_the_model_window_and_keeps_real_ids(monkeypatch):

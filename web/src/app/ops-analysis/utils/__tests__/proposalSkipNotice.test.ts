@@ -98,6 +98,33 @@ test('an existing filter or parameter keeps its options source, a new one does n
   ), true);
 });
 
+test('component switch and static options use their own sentences', () => {
+  assert.equal(
+    sentence({ i: 'note', name: '机房', reason: 'component-switch-unsupported', kept: true }),
+    '机房 (note) 这种图不能用组件内切换，没有写上组件内切换。',
+  );
+  assert.equal(
+    sentence({ i: 'card-9', name: '机房', reason: 'component-switch-extra', kept: true }),
+    '机房 (card-9) 每个组件最多只能配置一个组件内切换，没有写上这个参数的组件内切换。',
+  );
+  assert.equal(
+    sentence({ i: 'card-9', name: '机房', reason: 'component-switch-control', kept: true }),
+    '机房 (card-9) 只有下拉或单选才能开启组件内切换，没有写上组件内切换。',
+  );
+  assert.equal(
+    sentence({ i: 'device_id__string', name: '设备', reason: 'static-options-invalid', kept: true }),
+    '设备 (device_id__string) 自定义选项不完整或选项值重复，没有改上，仍保持原样。',
+  );
+  assert.equal(
+    sentence({ i: 'card-9', name: 'device_id', reason: 'static-options-invalid', kept: false }),
+    'device_id (card-9) 自定义选项不完整或选项值重复，没有写选项。',
+  );
+  assert.equal(
+    sentence({ i: 'note', name: '机房', reason: 'component-switch-unsupported', kept: true }).includes('部分查询入参无效'),
+    false,
+  );
+});
+
 test('an overlay conflict uses its own sentence and does not mention a removed card', () => {
   const text = sentence({
     i: 'trend-1',

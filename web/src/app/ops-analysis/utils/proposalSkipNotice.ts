@@ -16,7 +16,11 @@ export type ProposalSkipReason =
   | 'query-cycle'
   | 'query-depth'
   | 'query-invalid'
-  | 'options-source-invalid';
+  | 'options-source-invalid'
+  | 'static-options-invalid'
+  | 'component-switch-unsupported'
+  | 'component-switch-extra'
+  | 'component-switch-control';
 
 export interface ProposalSkip {
   i?: string;
@@ -102,6 +106,22 @@ const NOTICE_KEYS: Record<ProposalSkipReason, { added: string; kept: string }> =
   'options-source-invalid': {
     added: 'dashboard.aiSkipOptionsSourceAdded',
     kept: 'dashboard.aiSkipOptionsSourceKept',
+  },
+  'static-options-invalid': {
+    added: 'dashboard.aiSkipStaticOptionsAdded',
+    kept: 'dashboard.aiSkipStaticOptionsKept',
+  },
+  'component-switch-unsupported': {
+    added: 'dashboard.aiSkipComponentSwitchUnsupported',
+    kept: 'dashboard.aiSkipComponentSwitchUnsupported',
+  },
+  'component-switch-extra': {
+    added: 'dashboard.aiSkipComponentSwitchExtra',
+    kept: 'dashboard.aiSkipComponentSwitchExtra',
+  },
+  'component-switch-control': {
+    added: 'dashboard.aiSkipComponentSwitchControl',
+    kept: 'dashboard.aiSkipComponentSwitchControl',
   },
 };
 

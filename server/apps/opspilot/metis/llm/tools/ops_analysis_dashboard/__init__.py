@@ -42,14 +42,18 @@ _SEARCH_HINT = (
     "按这份目录调用一次 prepare_dashboard_proposal，页面会写入画布。"
     "不要反复检索，不要只写文字，不要让用户手工添加。"
 )
-_OPTION_SOURCE_HINT = (
-    "参数要不要从列表里选，由你根据参数别名、说明和 optionSources 的名称、说明决定。"
-    "需要下拉时，在该参数 inputConfig 写 control=select，optionsSource 为 "
-    "{type:dynamic, sourceId:optionSources 里的 id, valueField, labelField}，"
-    "两个字段必须是该选项源 fields[].name。自由文本不要写 optionsSource。服务端不会替你选列表。"
-    "选项查询要带上游参数时，在 optionsSource.queryParams 写 {参数名: {ref: 其它参数name}}，整值引用，禁止把 $name$ 和字面量拼成一个字符串。"
+_INPUT_CONTROL_HINT = (
+    "参数控件可以是下拉 control=select，或单选 control=radio。自由文本不要写 optionsSource。单选不要写 multiple。"
+    "选项可以是检索到的动态源 {type:dynamic, sourceId, valueField, labelField}。sourceId 必须来自检索结果，两个字段必须是该源 fields[].name。"
+    "也可以是自定义选项 {type:static, staticItems:[{label, value}, ...]}。不用检索，也不要写 sourceId。"
+    "自定义选项至少一项，每项 label 和 value 都要填，选项值不能重复。"
+    "选项查询要带上游时，在 optionsSource.queryParams 写 {参数名: {ref: 其它参数name}}，整值引用，禁止把 $name$ 和字面量拼成一个字符串。"
     "改选项源时若不写 queryParams，会留下画布上的旧上游。要清空上游，写 queryParams: {}。"
+    "组件上的字符串下拉或单选可写 componentSwitch: true，一张卡最多一个。不支持的图不要写。"
+    "不写 componentSwitch 会保留画布上的开关，关掉写 componentSwitch: false。"
+    "筛选参数可以配下拉、单选和自定义选项，但不能开组件内切换。"
 )
+_OPTION_SOURCE_HINT = ("参数要不要从列表里选，由你根据参数别名、说明和 optionSources 的名称、说明决定。服务端不会替你选列表。") + _INPUT_CONTROL_HINT
 _DATASOURCE_MISS_HINT = (
     "这些 dataSource 不存在。不要改试 1、2、10、20、100、200 或其他未列出的数字。"
     "只能使用 sources 里的 id，selectedFields 只能填该条 fields 里的名字。"
@@ -303,7 +307,14 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
 
 def _applied_with_skips_hint(skipped) -> str:
     reasons = {item.get("reason") for item in skipped if isinstance(item, dict)}
-    noted = {"dashboard-no-auto-scroll", "options-source-invalid"}
+    noted = {
+        "dashboard-no-auto-scroll",
+        "options-source-invalid",
+        "static-options-invalid",
+        "component-switch-unsupported",
+        "component-switch-extra",
+        "component-switch-control",
+    }
     parts = []
     if reasons - noted:
         parts.append("部分组件因缺必填没有放进将要应用的方案，原因在 skipped，页面也会提示。" "其余已经返回页面应用动作。不要把被跳过的组件原样再提交。")
@@ -311,6 +322,10 @@ def _applied_with_skips_hint(skipped) -> str:
         parts.append("仪表盘没有自动滚动。autoScroll 和 scrollSeconds 已去掉，组件其余配置已写入。" "用户若点名要自动滚动，告诉他要到大屏画布里使用，不要再写这两项。")
     if "options-source-invalid" in reasons:
         parts.append("选项源不在检索结果里，或 valueField、labelField 不是该源字段。" "这次的 optionsSource 已去掉，control 等其它 inputConfig 仍写入。不要再提交这个无效来源。")
+    if "static-options-invalid" in reasons:
+        parts.append("自定义选项为空、缺 label 或 value，或选项值重复。" "这次的 optionsSource 已去掉，其它 inputConfig 仍写入。不要再交这份选项。")
+    if reasons & {"component-switch-unsupported", "component-switch-extra", "component-switch-control"}:
+        parts.append("组件内切换没有写上。这种图不能用、控件不是下拉或单选，或筛选参数不能开。" "其它配置已写入。不写 componentSwitch 会保留画布上的开关，关掉要写 false。")
     return "".join(parts)
 
 
@@ -365,9 +380,8 @@ def _applied_with_skips_hint(skipped) -> str:
         "otherConfig.dataVariables 可写数据变量，字段是 id、name、dataSourceId、valueField、params、filterBindings、paramInputs。"
         "写了会替换整份变量列表。不写 otherConfig 则保留已有变量。不要写 timeSelector。"
         "dashboard_id 用 current。用户要求搭建时必须调用本工具，不能只输出文字方案。"
-        "参数下拉只保留你写入的 optionsSource；sourceId 必须是检索到的选项源，valueField 和 labelField 必须是该源字段。"
-        "改选项源时若不写 queryParams，会留下画布上的旧上游。要清空上游，写 queryParams: {}。"
     )
+    + _INPUT_CONTROL_HINT
 )
 def prepare_dashboard_proposal(
     proposal: dict,

@@ -1255,7 +1255,8 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           const incomingSkips = [...(action.skips || []), ...composedSkips, ...(applied.skips || [])]
             .filter((skip) => skip.reason !== 'filter-remove-ignored' || (skip.i != null && knownFilters.has(skip.i)))
             .map((skip) => (
-              skip.reason === 'options-source-invalid' && skip.kept === undefined
+              (skip.reason === 'options-source-invalid' || skip.reason === 'static-options-invalid')
+                && skip.kept === undefined
                 ? { ...skip, kept: optionsSourceSkipKept(skip, current.definitions, current.layout) }
                 : skip
             ));

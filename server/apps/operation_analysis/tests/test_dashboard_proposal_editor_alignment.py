@@ -933,6 +933,88 @@ def test_invalid_options_source_is_stripped_without_failing_the_proposal():
     assert kept_multiple["proposal"]["filters"][0]["inputConfig"] == {"multiple": True}
 
 
+def test_invalid_static_options_and_component_switch_do_not_fail_the_proposal():
+    brief = _single()
+    brief["params"] = [
+        {"name": "room_id", "type": "string", "filterType": "params"},
+        {"name": "keyword", "type": "string", "filterType": "params"},
+        {"name": "zone", "type": "string", "filterType": "params"},
+    ]
+    prepared = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "i": "total",
+                    "name": "总数",
+                    "valueConfig": {
+                        "chartType": "single",
+                        "dataSource": 1,
+                        "selectedFields": ["value"],
+                        "dataSourceParams": [
+                            {
+                                "name": "room_id",
+                                "inputConfig": {
+                                    "control": "select",
+                                    "multiple": True,
+                                    "optionsSource": {"type": "static", "staticItems": []},
+                                },
+                            },
+                            {
+                                "name": "keyword",
+                                "inputConfig": {"control": "input", "componentSwitch": True},
+                            },
+                            {
+                                "name": "zone",
+                                "inputConfig": {
+                                    "control": "radio",
+                                    "optionsSource": {
+                                        "type": "static",
+                                        "staticItems": [{"label": "一区", "value": "a"}, {"label": "二区", "value": "b"}],
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                }
+            ],
+            filters=[
+                {
+                    "id": "site__string",
+                    "key": "site",
+                    "name": "站点",
+                    "inputConfig": {
+                        "control": "radio",
+                        "componentSwitch": True,
+                        "optionsSource": {
+                            "type": "static",
+                            "staticItems": [{"label": "甲", "value": "x"}, {"label": "乙", "value": "x"}],
+                        },
+                    },
+                }
+            ],
+        ),
+        [brief],
+    )
+    assert prepared["ok"] is True
+    params = {item["name"]: item for item in prepared["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
+    assert params["room_id"]["inputConfig"]["control"] == "select"
+    assert params["room_id"]["inputConfig"]["multiple"] is True
+    assert "optionsSource" not in params["room_id"]["inputConfig"]
+    assert params["keyword"]["inputConfig"] == {"control": "input", "componentSwitch": False}
+    assert params["zone"]["inputConfig"]["control"] == "radio"
+    assert params["zone"]["inputConfig"]["optionsSource"]["staticItems"] == [
+        {"label": "一区", "value": "a"},
+        {"label": "二区", "value": "b"},
+    ]
+    written_filter = prepared["proposal"]["filters"][0]["inputConfig"]
+    assert written_filter["control"] == "radio"
+    assert "optionsSource" not in written_filter
+    assert written_filter["componentSwitch"] is False
+    reasons = {item["reason"] for item in prepared["skipped"]}
+    assert reasons == {"static-options-invalid", "component-switch-control", "component-switch-unsupported"}
+    assert prepared["pending"] == []
+
+
 def test_retired_topn_fields_are_stripped_without_failing():
     prepared = prepare_dashboard_proposal(
         _proposal(

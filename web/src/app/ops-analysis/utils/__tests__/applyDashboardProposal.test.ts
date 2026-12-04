@@ -2868,6 +2868,450 @@ test('drops dashboard auto-scroll and names the card without dropping the rest',
   assert.equal(result.warnings, undefined);
 });
 
+test('drops a component switch on a chart that cannot use one without a query warning', () => {
+  const result = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'note',
+        name: '说明',
+        valueConfig: {
+          chartType: 'text',
+          dataSourceParams: [{
+            name: 'room_id',
+            alias_name: '机房',
+            type: 'string',
+            filterType: 'params',
+            value: 'a',
+            inputConfig: {
+              control: 'select',
+              componentSwitch: true,
+              optionsSource: { type: 'static', staticItems: [{ label: '一区', value: 'a' }] },
+            },
+          }],
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'note');
+  const config = card && 'valueConfig' in card
+    ? card.valueConfig?.dataSourceParams?.[0]?.inputConfig
+    : undefined;
+  assert.equal(config && 'componentSwitch' in config ? config.componentSwitch : undefined, undefined);
+  assert.equal(config?.control, 'select');
+  assert.deepEqual(
+    config?.optionsSource?.type === 'static' ? config.optionsSource.staticItems : undefined,
+    [{ label: '一区', value: 'a' }],
+  );
+  assert.deepEqual(result.skips, [{
+    i: 'note',
+    name: '机房',
+    reason: 'component-switch-unsupported',
+    kept: true,
+  }]);
+  assert.equal(result.warnings, undefined);
+});
+
+test('keeps the first component switch and names the extra parameter', () => {
+  const optionsSource = { type: 'static' as const, staticItems: [{ label: '一区', value: 'a' }] };
+  const param = (name: string, alias: string) => ({
+    name,
+    alias_name: alias,
+    type: 'string' as const,
+    filterType: 'params' as const,
+    value: null,
+    inputConfig: { control: 'select' as const, componentSwitch: true, optionsSource },
+  });
+  const result = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-9',
+        name: '设备',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 9,
+          selectedFields: ['value'],
+          dataSourceParams: [param('room_id', '机房'), param('site_id', '站点')],
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const params = result.layout.find((item) => item.i === 'card-9');
+  const written = params && 'valueConfig' in params ? params.valueConfig?.dataSourceParams : undefined;
+  assert.equal(written?.[0]?.inputConfig && 'componentSwitch' in written[0].inputConfig
+    ? written[0].inputConfig.componentSwitch
+    : undefined, true);
+  assert.equal(written?.[1]?.inputConfig && 'componentSwitch' in written[1].inputConfig
+    ? written[1].inputConfig.componentSwitch
+    : undefined, undefined);
+  assert.deepEqual(result.skips, [{
+    i: 'card-9',
+    name: '站点',
+    reason: 'component-switch-extra',
+    kept: true,
+  }]);
+  assert.equal(result.warnings, undefined);
+});
+
+test('drops a component switch written on a plain input and keeps the control', () => {
+  const result = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-9',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 9,
+          selectedFields: ['value'],
+          dataSourceParams: [{
+            name: 'keyword',
+            alias_name: '机房',
+            type: 'string',
+            filterType: 'params',
+            value: 'east',
+            inputConfig: { control: 'input', componentSwitch: true },
+          }],
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'card-9');
+  const config = card && 'valueConfig' in card
+    ? card.valueConfig?.dataSourceParams?.[0]?.inputConfig
+    : undefined;
+  assert.equal(config?.control, 'input');
+  assert.equal(config && 'componentSwitch' in config ? config.componentSwitch : undefined, undefined);
+  assert.deepEqual(result.skips, [{
+    i: 'card-9',
+    name: '机房',
+    reason: 'component-switch-control',
+    kept: true,
+  }]);
+  assert.equal(result.warnings, undefined);
+});
+
+test('keeps an omitted component switch and turns it off only when false is written', () => {
+  const stored = [{
+    i: 'card-9',
+    x: 0,
+    y: 0,
+    w: 8,
+    h: 6,
+    name: '设备',
+    valueConfig: {
+      chartType: 'single' as const,
+      dataSource: 9,
+      selectedFields: ['value'],
+      dataSourceParams: [{
+        name: 'room_id',
+        alias_name: '机房',
+        type: 'string' as const,
+        filterType: 'params' as const,
+        value: null,
+        inputConfig: {
+          control: 'select' as const,
+          componentSwitch: true,
+          multiple: true,
+          optionsSource: {
+            type: 'dynamic' as const,
+            sourceId: 35,
+            valueField: 'id',
+            labelField: 'name',
+            queryParams: { site_id: { ref: 'site_id' } },
+          },
+        },
+      }],
+    },
+  }];
+  const room = dynamicFilter('site_id__string', 'site_id', {});
+  room.name = '站点';
+  const kept = applyDashboardProposal({
+    layout: stored,
+    filters: [room],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-9',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 9,
+          dataSourceParams: [{
+            name: 'room_id',
+            type: 'string',
+            filterType: 'params',
+            inputConfig: { control: 'select', multiple: true },
+          }],
+        },
+      }],
+    },
+  });
+  assert.equal(kept.ok, true);
+  if (!kept.ok) return;
+  const keptParam = kept.layout.find((item) => item.i === 'card-9');
+  const keptConfig = keptParam && 'valueConfig' in keptParam
+    ? keptParam.valueConfig?.dataSourceParams?.[0]?.inputConfig
+    : undefined;
+  assert.equal(keptConfig && 'componentSwitch' in keptConfig ? keptConfig.componentSwitch : undefined, true);
+  assert.equal(kept.skips, undefined);
+
+  const closed = applyDashboardProposal({
+    layout: stored,
+    filters: [room],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-9',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 9,
+          dataSourceParams: [{
+            name: 'room_id',
+            type: 'string',
+            filterType: 'params',
+            inputConfig: { control: 'select', componentSwitch: false },
+          }],
+        },
+      }],
+    },
+  });
+  assert.equal(closed.ok, true);
+  if (!closed.ok) return;
+  const closedParam = closed.layout.find((item) => item.i === 'card-9');
+  const closedConfig = closedParam && 'valueConfig' in closedParam
+    ? closedParam.valueConfig?.dataSourceParams?.[0]?.inputConfig
+    : undefined;
+  assert.equal(closedConfig && 'componentSwitch' in closedConfig ? closedConfig.componentSwitch : 'missing', false);
+  assert.equal(closed.skips, undefined);
+});
+
+test('writes a radio control and legal static options on a parameter and a filter', () => {
+  const optionsSource = { type: 'static' as const, staticItems: [{ label: '一区', value: 'a' }, { label: '二区', value: 'b' }] };
+  const result = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    dataSources: [{ id: 9, params: [{ name: 'room_id', type: 'string', filterType: 'filter' }] }],
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-9',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 9,
+          selectedFields: ['value'],
+          dataSourceParams: [{
+            name: 'room_id',
+            alias_name: '机房',
+            type: 'string',
+            filterType: 'params',
+            value: 'a',
+            inputConfig: { control: 'radio', optionsSource },
+          }],
+        },
+      }],
+      filters: [{
+        id: 'room_id__string',
+        key: 'room_id',
+        name: '机房',
+        inputConfig: { control: 'radio', optionsSource },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'card-9');
+  const paramConfig = card && 'valueConfig' in card
+    ? card.valueConfig?.dataSourceParams?.[0]?.inputConfig
+    : undefined;
+  assert.equal(paramConfig?.control, 'radio');
+  assert.deepEqual(paramConfig?.optionsSource, optionsSource);
+  const filter = result.filters.find((item) => item.id === 'room_id__string');
+  assert.equal(filter?.inputConfig?.control, 'radio');
+  assert.deepEqual(filter?.inputConfig?.optionsSource, optionsSource);
+});
+
+test('keeps stored options when static items are empty, incomplete, or duplicated', () => {
+  const storedSource = { type: 'static' as const, staticItems: [{ label: '一区', value: 'a' }] };
+  const stored = [{
+    i: 'card-9',
+    x: 0,
+    y: 0,
+    w: 8,
+    h: 6,
+    name: '设备',
+    valueConfig: {
+      chartType: 'single' as const,
+      dataSource: 9,
+      selectedFields: ['value'],
+      dataSourceParams: [{
+        name: 'room_id',
+        alias_name: '机房',
+        type: 'string' as const,
+        filterType: 'params' as const,
+        value: 'a',
+        inputConfig: { control: 'select' as const, optionsSource: storedSource },
+      }, {
+        name: 'note',
+        alias_name: '备注',
+        type: 'string' as const,
+        filterType: 'params' as const,
+        value: null,
+        inputConfig: { control: 'input' as const },
+      }],
+    },
+  }];
+  const storedFilter: UnifiedFilterDefinition = {
+    id: 'room_id__string',
+    key: 'room_id',
+    name: '机房',
+    type: 'string',
+    defaultValue: null,
+    order: 0,
+    enabled: true,
+    inputConfig: { control: 'select', optionsSource: storedSource },
+  };
+  const result = applyDashboardProposal({
+    layout: stored,
+    filters: [storedFilter],
+    filterValues: {},
+    allocateId,
+    dataSources: [{ id: 9, params: [{ name: 'site_id', type: 'string', filterType: 'filter' }] }],
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-9',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 9,
+          dataSourceParams: [{
+            name: 'room_id',
+            type: 'string',
+            filterType: 'params',
+            inputConfig: { control: 'select', multiple: true, optionsSource: { type: 'static', staticItems: [] } },
+          }, {
+            name: 'note',
+            type: 'string',
+            filterType: 'params',
+            inputConfig: { control: 'select', optionsSource: { type: 'static', staticItems: [{ label: '缺值' }] } },
+          }],
+        },
+      }, {
+        i: 'card-new',
+        name: '关键字卡',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 9,
+          selectedFields: ['value'],
+          dataSourceParams: [{
+            name: 'keyword',
+            alias_name: '关键字',
+            type: 'string',
+            filterType: 'params',
+            value: null,
+            inputConfig: {
+              control: 'select',
+              optionsSource: { type: 'static', staticItems: [{ label: '甲', value: 'x' }, { label: '乙', value: 'x' }] },
+            },
+          }],
+        },
+      }],
+      filters: [{
+        id: 'site_id__string',
+        key: 'site_id',
+        name: '站点',
+        inputConfig: {
+          control: 'radio',
+          optionsSource: { type: 'static', staticItems: [{ label: '', value: 'z' }] },
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'card-9');
+  const room = card && 'valueConfig' in card
+    ? card.valueConfig?.dataSourceParams?.find((item) => item.name === 'room_id')?.inputConfig
+    : undefined;
+  assert.equal(room?.multiple, true);
+  assert.deepEqual(room?.optionsSource, storedSource);
+  const created = result.layout.find((item) => item.i === 'card-new');
+  const keyword = created && 'valueConfig' in created
+    ? created.valueConfig?.dataSourceParams?.[0]?.inputConfig
+    : undefined;
+  assert.equal(keyword?.control, 'select');
+  assert.equal(keyword?.optionsSource, undefined);
+  const site = result.filters.find((item) => item.key === 'site_id');
+  assert.equal(site?.inputConfig?.control, 'radio');
+  assert.equal(site?.inputConfig?.optionsSource, undefined);
+  const note = card && 'valueConfig' in card
+    ? card.valueConfig?.dataSourceParams?.find((item) => item.name === 'note')?.inputConfig
+    : undefined;
+  assert.equal(note?.control, 'select');
+  assert.equal(note?.optionsSource, undefined);
+  assert.ok(result.skips?.some((skip) => skip.reason === 'static-options-invalid' && skip.name === '机房' && skip.kept === true));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'static-options-invalid' && skip.name === '备注' && skip.kept === true));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'static-options-invalid' && skip.name === '关键字' && skip.kept === false));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'static-options-invalid' && skip.name === '站点' && skip.kept === false));
+  assert.equal(result.skips?.some((skip) => skip.reason === 'options-source-invalid'), false);
+});
+
+test('drops a component switch written on a filter and keeps its options', () => {
+  const optionsSource = { type: 'static' as const, staticItems: [{ label: '一区', value: 'a' }] };
+  const result = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    dataSources: [{ id: 9, params: [{ name: 'room_id', type: 'string', filterType: 'filter' }] }],
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-9',
+        valueConfig: { chartType: 'single', dataSource: 9, selectedFields: ['value'] },
+      }],
+      filters: [{
+        id: 'room_id__string',
+        key: 'room_id',
+        name: '机房',
+        inputConfig: { control: 'select', componentSwitch: true, optionsSource },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const filter = result.filters.find((item) => item.id === 'room_id__string');
+  assert.equal(filter?.inputConfig?.control, 'select');
+  assert.deepEqual(filter?.inputConfig?.optionsSource, optionsSource);
+  assert.equal(filter?.inputConfig && 'componentSwitch' in filter.inputConfig
+    ? filter.inputConfig.componentSwitch
+    : undefined, undefined);
+  assert.ok(result.skips?.some((skip) => skip.reason === 'component-switch-unsupported' && skip.name === '机房'));
+});
+
 test('directory node id matches the open dashboard numeric id', () => {
   assert.equal(proposalTargetsDashboard('current', 426), true);
   assert.equal(proposalTargetsDashboard('dashboard_426', 426), true);

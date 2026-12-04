@@ -1059,12 +1059,72 @@ def _strip_invalid_options_source(config: dict, by_id: dict, skipped: list, iden
     return True
 
 
+def _static_value_token(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, (int, float)):
+        return str(value)
+    return None
+
+
+def _static_options_invalid(config) -> bool:
+    if not isinstance(config, dict):
+        return False
+    source = config.get("optionsSource")
+    if not isinstance(source, dict) or source.get("type") != "static":
+        return False
+    items = source.get("staticItems")
+    if not isinstance(items, list) or not items:
+        return True
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            return True
+        label = item.get("label")
+        if not isinstance(label, str) or not label.strip():
+            return True
+        token = _static_value_token(item.get("value"))
+        if token is None or token in seen:
+            return True
+        seen.add(token)
+    return False
+
+
+def _clean_written_input(config, by_id: dict, skipped: list, ident, name, *, filter_param: bool) -> None:
+    """非法动态源、不完整自定义选项和不能开的组件内切换只剥这一处。"""
+    if not isinstance(config, dict):
+        return
+    if _strip_invalid_options_source(config, by_id, skipped, ident, name):
+        pass
+    elif _static_options_invalid(config):
+        config.pop("optionsSource", None)
+        skipped.append({"i": ident, "name": name, "reason": "static-options-invalid"})
+    if config.get("componentSwitch") is True:
+        control = config.get("control")
+        if filter_param:
+            reason = "component-switch-unsupported"
+        elif control not in {"select", "radio"}:
+            reason = "component-switch-control"
+        else:
+            reason = None
+        if reason:
+            # 删键会被页面当成省略并写回画布上的旧开关。显式 false 才是关掉。
+            config["componentSwitch"] = False
+            skipped.append({"i": ident, "name": name, "reason": reason})
+
+
 def _strip_param_options_sources(params, by_id: dict, skipped: list, owner_i) -> None:
     for param in params or []:
         if not isinstance(param, dict):
             continue
         config = param.get("inputConfig")
-        if _strip_invalid_options_source(config, by_id, skipped, owner_i, param.get("name")) and not config:
+        filter_param = param.get("filterType") in {"filter", "fixed"}
+        _clean_written_input(config, by_id, skipped, owner_i, param.get("name"), filter_param=filter_param)
+        if isinstance(config, dict) and not config:
             param.pop("inputConfig", None)
 
 
@@ -1556,11 +1616,16 @@ def _pack_prepared_proposal(proposal: dict, briefs: list[dict], by_id: dict, sta
         if not isinstance(filt, dict):
             return {"ok": False, "reason": "filter", "pending": []}
         config = filt.get("inputConfig")
-        if isinstance(config, dict) and _strip_invalid_options_source(
-            config, by_id, state["skipped"], filt.get("id") or filt.get("key"), filt.get("name") or filt.get("key")
-        ):
-            if not config:
-                filt.pop("inputConfig", None)
+        _clean_written_input(
+            config,
+            by_id,
+            state["skipped"],
+            filt.get("id") or filt.get("key"),
+            filt.get("name") or filt.get("key"),
+            filter_param=True,
+        )
+        if isinstance(config, dict) and not config:
+            filt.pop("inputConfig", None)
     from apps.operation_analysis.services.dashboard_widget_draft import moderate_widget_heights
 
     packed = preserve_placed_widgets(moderate_widget_heights(state["layout"]))
@@ -1582,7 +1647,19 @@ def _pack_prepared_proposal(proposal: dict, briefs: list[dict], by_id: dict, sta
     result = {"ok": True, "proposal": _finish_proposal(proposal, packed, state["lifted_groups"]), "pending": []}
     if state["skipped"]:
         result["skipped"] = state["skipped"]
-        blocking = [item for item in state["skipped"] if item.get("reason") not in {"dashboard-no-auto-scroll", "options-source-invalid"}]
+        blocking = [
+            item
+            for item in state["skipped"]
+            if item.get("reason")
+            not in {
+                "dashboard-no-auto-scroll",
+                "options-source-invalid",
+                "static-options-invalid",
+                "component-switch-unsupported",
+                "component-switch-extra",
+                "component-switch-control",
+            }
+        ]
         if blocking:
             result["pending"] = blocking
     return result

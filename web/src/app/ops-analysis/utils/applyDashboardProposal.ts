@@ -1,6 +1,6 @@
 import type { InputControlConfig, OptionsQueryParamValue, ParamItem } from '@/app/ops-analysis/types/dataSource';
 import { isSceneWidgetType } from '@/app/ops-analysis/types/sceneWidgetCapability';
-import { sanitizeComponentSwitchParams } from '@/app/ops-analysis/utils/componentParamSwitch';
+import { sanitizeComponentSwitchParams, supportsComponentSwitch } from '@/app/ops-analysis/utils/componentParamSwitch';
 import { logStringParamMigrationWarnings } from '@/app/ops-analysis/utils/stringParamMultipleMigrate';
 import type {
   DashboardLayoutItem,
@@ -825,31 +825,197 @@ const graphParamQueries = (
   return { params: graphed, changed: normalized.changed || graphed !== normalized.params };
 };
 
+const switchDisplayName = (param: { name?: string; alias_name?: string }) => {
+  const alias = param.alias_name?.trim();
+  return alias || param.name || '';
+};
+
+const withoutComponentSwitch = (param: ParamItem): ParamItem => {
+  if (!param.inputConfig || !('componentSwitch' in param.inputConfig)) return param;
+  const nextInputConfig = { ...param.inputConfig } as Record<string, unknown>;
+  delete nextInputConfig.componentSwitch;
+  return { ...param, inputConfig: nextInputConfig as ParamItem['inputConfig'] };
+};
+
+const noteComponentSwitch = (
+  skips: ProposalSkip[],
+  ownerI: string | undefined,
+  param: { name?: string; alias_name?: string },
+  reason: ProposalSkipReason,
+) => {
+  skips.push({
+    i: ownerI,
+    name: switchDisplayName(param),
+    reason,
+    kept: true,
+  });
+};
+
+const SWITCH_WARNING_REASON: Record<string, ProposalSkipReason> = {
+  component_switch_unsupported_chart: 'component-switch-unsupported',
+  component_switch_extra_dropped: 'component-switch-extra',
+};
+
+/** 组件内切换不进查询入参警告。不支持的图、筛选参数、非下拉单选和多余的开关都改成跳过提示。 */
+const applyComponentSwitches = (
+  params: ParamItem[],
+  chartType: string | undefined,
+  skips: ProposalSkip[],
+  ownerI: string | undefined,
+  proposed: readonly { name?: string; inputConfig?: unknown }[] | undefined,
+): ParamItem[] => {
+  const writtenSwitch = new Set((proposed || []).flatMap((param) => {
+    const config = param.inputConfig;
+    return isRecord(config) && config.componentSwitch === true && param.name ? [param.name] : [];
+  }));
+  let changed = false;
+  const prepared = params.map((param) => {
+    const config = param.inputConfig as { componentSwitch?: boolean; control?: string } | undefined;
+    if (config?.componentSwitch !== true || !supportsComponentSwitch(chartType) || !writtenSwitch.has(param.name)) {
+      return param;
+    }
+    const filterParam = param.filterType === 'filter' || param.filterType === 'fixed';
+    if (filterParam) {
+      changed = true;
+      noteComponentSwitch(skips, ownerI, param, 'component-switch-unsupported');
+      return withoutComponentSwitch(param);
+    }
+    if (config.control !== 'select' && config.control !== 'radio') {
+      changed = true;
+      noteComponentSwitch(skips, ownerI, param, 'component-switch-control');
+      return withoutComponentSwitch(param);
+    }
+    return param;
+  });
+  const sanitized = sanitizeComponentSwitchParams(chartType, changed ? prepared : params);
+  if (sanitized.warnings.length) {
+    logStringParamMigrationWarnings(sanitized.warnings);
+    sanitized.warnings.forEach((warning) => {
+      const param = params.find((item) => item.name === warning.key) || { name: warning.key || '' };
+      noteComponentSwitch(
+        skips,
+        ownerI,
+        param,
+        SWITCH_WARNING_REASON[warning.code] || 'component-switch-unsupported',
+      );
+    });
+  }
+  if (!changed && !sanitized.changed) return params;
+  return sanitized.params;
+};
+
+const isInvalidStaticOptions = (source: unknown): boolean => {
+  if (!isRecord(source) || source.type !== 'static') return false;
+  const items = source.staticItems;
+  if (!Array.isArray(items) || items.length === 0) return true;
+  const seen = new Set<string>();
+  return items.some((item) => {
+    if (!isRecord(item) || typeof item.label !== 'string' || !item.label.trim()) return true;
+    const value = item.value;
+    const token = typeof value === 'string'
+      ? value.trim()
+      : (typeof value === 'number' && Number.isFinite(value) ? String(value) : '');
+    if (!token || seen.has(token)) return true;
+    seen.add(token);
+    return false;
+  });
+};
+
+const repairStaticInput = (
+  written: ParamItem['inputConfig'],
+  proposed: unknown,
+  stored: ParamItem['inputConfig'],
+  skips: ProposalSkip[],
+  label: { i?: string; name?: string },
+  kept: boolean,
+): ParamItem['inputConfig'] => {
+  const proposedSource = isRecord(proposed) ? proposed.optionsSource : undefined;
+  if (!isInvalidStaticOptions(proposedSource)) return written;
+  const storedRecord = stored as unknown as { optionsSource?: unknown } | undefined;
+  const storedSource = isRecord(storedRecord?.optionsSource) ? storedRecord.optionsSource : undefined;
+  const next = { ...(isRecord(written) ? written : {}) } as Record<string, unknown>;
+  if (storedSource) next.optionsSource = storedSource;
+  else delete next.optionsSource;
+  skips.push({
+    i: label.i,
+    name: label.name,
+    reason: 'static-options-invalid',
+    kept,
+  });
+  return next as ParamItem['inputConfig'];
+};
+
+const repairParamStaticOptions = (
+  params: ParamItem[] | undefined,
+  proposed: readonly { name?: string; inputConfig?: unknown }[] | undefined,
+  stored: readonly ParamItem[] | undefined,
+  skips: ProposalSkip[],
+  ownerI: string | undefined,
+): ParamItem[] | undefined => {
+  if (!params?.length || !proposed?.length) return params;
+  let changed = false;
+  const next = params.map((param) => {
+    const proposal = proposed.find((item) => item.name === param.name);
+    if (!proposal) return param;
+    const previous = stored?.find((item) => item.name === param.name);
+    const inputConfig = repairStaticInput(
+      param.inputConfig,
+      proposal.inputConfig,
+      previous?.inputConfig,
+      skips,
+      { i: ownerI, name: switchDisplayName(param) },
+      Boolean(previous),
+    );
+    if (inputConfig === param.inputConfig) return param;
+    changed = true;
+    return { ...param, inputConfig };
+  });
+  return changed ? next : params;
+};
+
+const stripFilterComponentSwitches = (
+  filters: UnifiedFilterDefinition[],
+  skips: ProposalSkip[],
+  proposed: readonly { id?: string; key?: string; inputConfig?: { componentSwitch?: boolean } }[] | undefined,
+): UnifiedFilterDefinition[] => filters.map((filter) => {
+  const proposal = (proposed || []).find((item) => item.id === filter.id || (item.key && item.key === filter.key));
+  if (proposal?.inputConfig?.componentSwitch !== true) return filter;
+  const config = filter.inputConfig as { componentSwitch?: boolean } | undefined;
+  if (config?.componentSwitch !== true) return filter;
+  skips.push({
+    i: filter.id,
+    name: filter.name,
+    reason: 'component-switch-unsupported',
+    kept: true,
+  });
+  return { ...filter, inputConfig: withoutComponentSwitch({ name: filter.name, inputConfig: filter.inputConfig } as ParamItem).inputConfig };
+});
+
 const sanitizeLayoutQueryParams = (
   layout: DashboardLayoutItem[],
   filters: UnifiedFilterDefinition[],
-  warnings: string[],
   skips: ProposalSkip[],
   storedLayout: readonly DashboardLayoutItem[],
+  proposedLayout: readonly { i?: string; id?: string; valueConfig?: ValueConfig }[],
 ): DashboardLayoutItem[] => layout.map((item) => {
   if (!isDashboardWidgetItem(item) || !item.valueConfig) return item;
   const storedWidget = storedLayout.find((stored) => stored.i === item.i);
   const storedConfig = storedWidget && isDashboardWidgetItem(storedWidget) ? storedWidget.valueConfig : undefined;
+  const proposed = proposedLayout.find((widget) => widget.i === item.i || widget.id === item.i);
+  const proposedConfig = proposed?.valueConfig;
   let changed = false;
   let dataSourceParams = item.valueConfig.dataSourceParams;
   if (dataSourceParams?.length) {
     const graphed = graphParamQueries(dataSourceParams, filters, skips, storedConfig?.dataSourceParams, item.i);
-    dataSourceParams = graphed.params;
-    changed = graphed.changed;
-    const sanitized = sanitizeComponentSwitchParams(item.valueConfig.chartType, dataSourceParams);
-    if (sanitized.changed) {
-      changed = true;
-      dataSourceParams = sanitized.params;
-      logStringParamMigrationWarnings(sanitized.warnings);
-      sanitized.warnings.forEach((warning) => {
-        warnings.push(`componentSwitch:${warning.code}:${warning.key || ''}`);
-      });
-    }
+    const switched = applyComponentSwitches(
+      graphed.params,
+      item.valueConfig.chartType,
+      skips,
+      item.i,
+      proposedConfig?.dataSourceParams,
+    );
+    dataSourceParams = switched;
+    changed = graphed.changed || switched !== graphed.params;
   }
   let sources = item.valueConfig.sources;
   if (Array.isArray(sources)) {
@@ -861,9 +1027,20 @@ const sanitizeLayoutQueryParams = (
         ? prior.dataSourceParams as ParamItem[]
         : undefined;
       const graphed = graphParamQueries(source.dataSourceParams as ParamItem[], filters, skips, storedParams, item.i);
-      if (!graphed.changed) return source;
+      const chartType = typeof source.chartType === 'string' ? source.chartType : item.valueConfig?.chartType;
+      const proposalSource = Array.isArray(proposedConfig?.sources) ? proposedConfig.sources[index] : undefined;
+      const switched = applyComponentSwitches(
+        graphed.params,
+        chartType,
+        skips,
+        item.i,
+        isRecord(proposalSource) && Array.isArray(proposalSource.dataSourceParams)
+          ? proposalSource.dataSourceParams as ParamItem[]
+          : undefined,
+      );
+      if (!graphed.changed && switched === graphed.params) return source;
       changed = true;
-      return { ...source, dataSourceParams: graphed.params };
+      return { ...source, dataSourceParams: switched };
     });
   }
   if (!changed) return item;
@@ -1060,7 +1237,6 @@ export const applyDashboardProposal = (
   }));
   const proposalById = new Map(proposalWidgets.flatMap((item) => (item.i ? [[item.i, item] as const] : [])));
   const appliedIds = new Set<string>();
-  const warnings: string[] = [];
   const skips: ProposalSkip[] = [];
   const removedWidgets = input.layout.flatMap((item) => (
     isDashboardWidgetItem(item) && removedWidgetIds.has(item.i)
@@ -1234,7 +1410,7 @@ export const applyDashboardProposal = (
     filter.id,
     dynamicQueryParamsOf(filter.inputConfig),
   ]));
-  const filters = filtersSpecified
+  const mergedFilters = filtersSpecified
     ? enforceOptionsQueryGraph(mergeFilters(
       input.filters,
       proposalFilters,
@@ -1245,7 +1421,71 @@ export const applyDashboardProposal = (
       skips,
     ), storedFilterQueries, skips)
     : input.filters;
-  const layoutWithQueryParams = sanitizeLayoutQueryParams(nextLayout, filters, warnings, skips, input.layout);
+  const filters = stripFilterComponentSwitches(
+    mergedFilters,
+    skips,
+    Array.isArray(input.proposal.filters)
+      ? input.proposal.filters as { id?: string; key?: string; inputConfig?: { componentSwitch?: boolean } }[]
+      : undefined,
+  ).map((filter) => {
+    const proposed = (Array.isArray(input.proposal.filters) ? input.proposal.filters : []).find((item) => (
+      isRecord(item) && (item.id === filter.id || item.key === filter.key)
+    ));
+    const stored = input.filters.find((item) => item.id === filter.id);
+    const inputConfig = repairStaticInput(
+      filter.inputConfig,
+      isRecord(proposed) ? proposed.inputConfig : undefined,
+      stored?.inputConfig,
+      skips,
+      { i: filter.id, name: filter.name },
+      Boolean(stored),
+    );
+    return inputConfig === filter.inputConfig ? filter : { ...filter, inputConfig };
+  });
+  const layoutWithQueryParams = sanitizeLayoutQueryParams(
+    nextLayout,
+    filters,
+    skips,
+    input.layout,
+    Array.isArray(input.proposal.layout) ? input.proposal.layout as { i?: string; id?: string; valueConfig?: ValueConfig }[] : [],
+  ).map((item) => {
+    if (!isDashboardWidgetItem(item) || !item.valueConfig) return item;
+    const proposed = (Array.isArray(input.proposal.layout) ? input.proposal.layout : []).find((widget) => (
+      isRecord(widget) && (widget.i === item.i || widget.id === item.i)
+    ));
+    if (!isRecord(proposed) || !isRecord(proposed.valueConfig)) return item;
+    const stored = input.layout.find((widget) => widget.i === item.i);
+    const storedConfig = stored && isDashboardWidgetItem(stored) ? stored.valueConfig : undefined;
+    const dataSourceParams = repairParamStaticOptions(
+      item.valueConfig.dataSourceParams,
+      Array.isArray(proposed.valueConfig.dataSourceParams) ? proposed.valueConfig.dataSourceParams as ParamItem[] : undefined,
+      storedConfig?.dataSourceParams,
+      skips,
+      item.i,
+    );
+    const proposedSources = Array.isArray(proposed.valueConfig.sources) ? proposed.valueConfig.sources : undefined;
+    const sources = Array.isArray(item.valueConfig.sources)
+      ? item.valueConfig.sources.map((source, index) => {
+        if (!isRecord(source) || !Array.isArray(source.dataSourceParams)) return source;
+        const proposalSource = proposedSources?.[index];
+        const storedSource = Array.isArray(storedConfig?.sources) ? storedConfig.sources[index] : undefined;
+        const repaired = repairParamStaticOptions(
+          source.dataSourceParams as ParamItem[],
+          isRecord(proposalSource) && Array.isArray(proposalSource.dataSourceParams)
+            ? proposalSource.dataSourceParams as ParamItem[]
+            : undefined,
+          isRecord(storedSource) && Array.isArray(storedSource.dataSourceParams)
+            ? storedSource.dataSourceParams as ParamItem[]
+            : undefined,
+          skips,
+          item.i,
+        );
+        return repaired === source.dataSourceParams ? source : { ...source, dataSourceParams: repaired };
+      })
+      : item.valueConfig.sources;
+    if (dataSourceParams === item.valueConfig.dataSourceParams && sources === item.valueConfig.sources) return item;
+    return { ...item, valueConfig: { ...item.valueConfig, dataSourceParams, sources } };
+  });
   const otherConfig = isRecord(input.proposal.otherConfig) && Object.keys(input.proposal.otherConfig).length > 0
     ? input.proposal.otherConfig
     : undefined;
@@ -1264,7 +1504,6 @@ export const applyDashboardProposal = (
       : input.filterValues,
     ...(otherConfig ? { otherConfig } : {}),
     ...(refreshInterval != null ? { refreshInterval } : {}),
-    ...(warnings.length ? { warnings } : {}),
     ...(skips.length ? { skips } : {}),
   };
 };
