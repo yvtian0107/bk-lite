@@ -62,6 +62,8 @@ def test_prepare_and_search_hints_match_the_editor_contract():
     assert "大屏画布" in text
     assert "写成空字符串" in text
     assert "不写这个键不会删掉" in text
+    assert "会留下画布上的旧上游" in text
+    assert "queryParams: {}" in text
     assert "12 列" not in text
     assert "selectedFields 填写要展示的列" not in text
     assert "12 列" not in _SEARCH_HINT
@@ -180,6 +182,28 @@ def test_auto_scroll_skip_tells_the_model_to_use_the_screen_canvas(monkeypatch):
     mixed = prepare_dashboard_proposal.func(proposal, "current", _config())
     assert "没有放进将要应用的方案" in mixed["_next_step_hint"]
     assert "大屏画布" in mixed["_next_step_hint"]
+
+
+def test_invalid_options_source_skip_does_not_say_the_widget_was_left_out(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = {"schemaVersion": "1.0", "layout": [{"i": "card-9", "valueConfig": {"chartType": "single"}}]}
+
+    def fake_run(method, **kwargs):
+        return {
+            "ok": True,
+            "proposal": proposal,
+            "pending": [],
+            "skipped": [{"i": "card-9", "name": "device_id", "reason": "options-source-invalid"}],
+        }
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    result = prepare_dashboard_proposal.func(proposal, "current", _config())
+    hint = result["_next_step_hint"]
+    assert "optionsSource 已去掉" in hint
+    assert "其它 inputConfig 仍写入" in hint
+    assert "没有放进将要应用的方案" not in hint
+    assert result["data"]["pageAction"]["value"]["skips"][0]["reason"] == "options-source-invalid"
 
 
 def test_search_catalog_fits_in_the_model_window_and_keeps_real_ids(monkeypatch):

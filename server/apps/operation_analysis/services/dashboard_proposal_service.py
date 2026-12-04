@@ -1047,10 +1047,25 @@ def _complete_declared_params(provided: dict, source: dict, index: int, by_id: d
         if declared.get("required") and current.get("value") in (None, "") and declared.get("filterType") != "filter":
             pending.append({"index": index, "reason": "required_param", "name": declared["name"]})
         params.append(current)
-    for param in params:
-        if _dynamic_source_error(param.get("inputConfig"), by_id):
-            param.pop("inputConfig", None)
     return params, pending
+
+
+def _strip_invalid_options_source(config: dict, by_id: dict, skipped: list, ident, name) -> bool:
+    """选项源 id 或字段不合法时只去掉这次的 optionsSource。其它 inputConfig 留下。"""
+    if not isinstance(config, dict) or not _dynamic_source_error(config, by_id):
+        return False
+    config.pop("optionsSource", None)
+    skipped.append({"i": ident, "name": name, "reason": "options-source-invalid"})
+    return True
+
+
+def _strip_param_options_sources(params, by_id: dict, skipped: list, owner_i) -> None:
+    for param in params or []:
+        if not isinstance(param, dict):
+            continue
+        config = param.get("inputConfig")
+        if _strip_invalid_options_source(config, by_id, skipped, owner_i, param.get("name")) and not config:
+            param.pop("inputConfig", None)
 
 
 def _normalize_editor_defaults(config: dict, chart_type: str) -> None:
@@ -1126,6 +1141,7 @@ def _prepare_composed_widget(item: dict, config: dict, by_id: dict, index: int) 
         }
     prepared = []
     pending = []
+    option_skips = []
     first_brief = None
     for slot, source in enumerate(sources):
         if not isinstance(source, dict):
@@ -1210,6 +1226,7 @@ def _prepare_composed_widget(item: dict, config: dict, by_id: dict, index: int) 
             copied["dataSourceParams"] = params
         else:
             copied.pop("dataSourceParams", None)
+        _strip_param_options_sources(copied.get("dataSourceParams"), by_id, option_skips, item.get("i") or item.get("id"))
         _apply_display_format(copied, brief)
         geometry = _source_geometry(copied, item, slot)
         if geometry is None:
@@ -1224,7 +1241,11 @@ def _prepare_composed_widget(item: dict, config: dict, by_id: dict, index: int) 
     if pending:
         return {"status": "pending", "pending": pending}
     widget_config = {"chartType": "composedLineBar", "sources": prepared}
-    return {"status": "ok", "item": _label_widget({**item, "valueConfig": widget_config}, widget_config, first_brief or {})}
+    return {
+        "status": "ok",
+        "item": _label_widget({**item, "valueConfig": widget_config}, widget_config, first_brief or {}),
+        "skipped": option_skips,
+    }
 
 
 def _source_field_names(source: dict) -> set[str]:
@@ -1426,6 +1447,7 @@ def _take_datasource_widget(item: dict, config: dict, chart_type, index: int, by
     params, param_pending = _complete_declared_params(provided, source, index, by_id)
     pending.extend(param_pending)
     config["dataSourceParams"] = params
+    _strip_param_options_sources(params, by_id, skipped, item.get("i") or item.get("id"))
     chart = str(chart_type or "")
     _normalize_table_columns(config, chart)
     _normalize_editor_defaults(config, chart)
@@ -1464,6 +1486,7 @@ def _take_layout_item(item, index: int, by_id: dict, state: dict) -> dict | None
             state["pending"].extend(composed["pending"])
             return None
         _note_dashboard_scroll(config, item, state["skipped"])
+        state["skipped"].extend(composed.get("skipped") or [])
         state["layout"].append(composed["item"])
         return None
     if chart_type not in AI_CHART_TYPES:
@@ -1532,8 +1555,12 @@ def _pack_prepared_proposal(proposal: dict, briefs: list[dict], by_id: dict, sta
     for filt in proposal.get("filters") or []:
         if not isinstance(filt, dict):
             return {"ok": False, "reason": "filter", "pending": []}
-        if _dynamic_source_error(filt.get("inputConfig"), by_id):
-            filt.pop("inputConfig", None)
+        config = filt.get("inputConfig")
+        if isinstance(config, dict) and _strip_invalid_options_source(
+            config, by_id, state["skipped"], filt.get("id") or filt.get("key"), filt.get("name") or filt.get("key")
+        ):
+            if not config:
+                filt.pop("inputConfig", None)
     from apps.operation_analysis.services.dashboard_widget_draft import moderate_widget_heights
 
     packed = preserve_placed_widgets(moderate_widget_heights(state["layout"]))
@@ -1555,7 +1582,7 @@ def _pack_prepared_proposal(proposal: dict, briefs: list[dict], by_id: dict, sta
     result = {"ok": True, "proposal": _finish_proposal(proposal, packed, state["lifted_groups"]), "pending": []}
     if state["skipped"]:
         result["skipped"] = state["skipped"]
-        blocking = [item for item in state["skipped"] if item.get("reason") != "dashboard-no-auto-scroll"]
+        blocking = [item for item in state["skipped"] if item.get("reason") not in {"dashboard-no-auto-scroll", "options-source-invalid"}]
         if blocking:
             result["pending"] = blocking
     return result

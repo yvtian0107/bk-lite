@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import zh from '@/app/ops-analysis/locales/zh.json';
-import { explainProposalSkips, proposalSkipMessageParts } from '@/app/ops-analysis/utils/proposalSkipNotice';
+import {
+  explainProposalSkips,
+  optionsSourceSkipKept,
+  proposalSkipMessageParts,
+} from '@/app/ops-analysis/utils/proposalSkipNotice';
 
 const translate = (key: string, values: Record<string, string>) => {
   const [section, name] = key.split('.');
@@ -38,6 +42,60 @@ test('an existing card that stays unchanged says it was not modified', () => {
   assert.match(text, /趋势 \(trend-1\)/);
   assert.match(text, /没有改上，仍保持原样/);
   assert.equal(text.includes('已被去掉'), false);
+});
+
+test('an illegal upstream uses the editor sentence and names the filter or parameter', () => {
+  assert.equal(
+    sentence({ i: 'device_id__string', name: '设备', reason: 'query-concat', kept: true }),
+    '设备 (device_id__string) 查询入参只能整段引用，不能和字面量拼接，没有改上这条上游。',
+  );
+  assert.equal(
+    sentence({ i: 'card-9', name: 'device_id', reason: 'query-missing', kept: true, ref: 'room_id' }),
+    'device_id (card-9) 引用的参数不存在：room_id，没有改上这条上游。',
+  );
+  assert.equal(
+    sentence({ i: 'port_id__string', name: '端口', reason: 'query-depth', kept: true, path: '机房 → 设备 → 机架 → 端口' }),
+    '端口 (port_id__string) 查询入参依赖超过 3 级：机房 → 设备 → 机架 → 端口，没有改上这条上游。',
+  );
+  assert.equal(sentence({
+    i: 'device_id__string',
+    name: '设备',
+    reason: 'query-concat',
+    kept: true,
+  }).includes('部分查询入参无效'), false);
+});
+
+test('an invalid options source keeps the old dropdown or writes none', () => {
+  assert.equal(
+    sentence({ i: 'device_id__string', name: '设备', reason: 'options-source-invalid', kept: true }),
+    '设备 (device_id__string) 选项来源无效，没有改上选项源，仍保持原样。',
+  );
+  assert.equal(
+    sentence({ i: 'card-9', name: 'device_id', reason: 'options-source-invalid', kept: false }),
+    'device_id (card-9) 选项来源无效，没有写下拉。',
+  );
+});
+
+test('an existing filter or parameter keeps its options source, a new one does not', () => {
+  const filters = [{ id: 'device_id__string' }];
+  const layout = [{
+    i: 'card-9',
+    valueConfig: { dataSourceParams: [{ name: 'device_id' }] },
+  }];
+  assert.equal(optionsSourceSkipKept({ i: 'device_id__string', name: '设备' }, filters, layout), true);
+  assert.equal(optionsSourceSkipKept({ i: 'card-9', name: 'device_id' }, filters, layout), true);
+  assert.equal(optionsSourceSkipKept({ i: 'card-9', name: 'room_id' }, filters, layout), false);
+  assert.equal(optionsSourceSkipKept({ i: 'new-filter', name: '机房' }, filters, layout), false);
+  assert.equal(optionsSourceSkipKept(
+    { i: 'device_id', name: '设备' },
+    [{ id: 'device_id__string', key: 'device_id' }],
+    [],
+  ), true);
+  assert.equal(optionsSourceSkipKept(
+    { i: 'mix', name: 'device_id' },
+    [],
+    [{ i: 'mix', valueConfig: { sources: [{ dataSourceParams: [{ name: 'device_id' }] }] } }],
+  ), true);
 });
 
 test('an overlay conflict uses its own sentence and does not mention a removed card', () => {

@@ -48,6 +48,7 @@ _OPTION_SOURCE_HINT = (
     "{type:dynamic, sourceId:optionSources 里的 id, valueField, labelField}，"
     "两个字段必须是该选项源 fields[].name。自由文本不要写 optionsSource。服务端不会替你选列表。"
     "选项查询要带上游参数时，在 optionsSource.queryParams 写 {参数名: {ref: 其它参数name}}，整值引用，禁止把 $name$ 和字面量拼成一个字符串。"
+    "改选项源时若不写 queryParams，会留下画布上的旧上游。要清空上游，写 queryParams: {}。"
 )
 _DATASOURCE_MISS_HINT = (
     "这些 dataSource 不存在。不要改试 1、2、10、20、100、200 或其他未列出的数字。"
@@ -302,11 +303,14 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
 
 def _applied_with_skips_hint(skipped) -> str:
     reasons = {item.get("reason") for item in skipped if isinstance(item, dict)}
+    noted = {"dashboard-no-auto-scroll", "options-source-invalid"}
     parts = []
-    if reasons - {"dashboard-no-auto-scroll"}:
+    if reasons - noted:
         parts.append("部分组件因缺必填没有放进将要应用的方案，原因在 skipped，页面也会提示。" "其余已经返回页面应用动作。不要把被跳过的组件原样再提交。")
     if "dashboard-no-auto-scroll" in reasons:
         parts.append("仪表盘没有自动滚动。autoScroll 和 scrollSeconds 已去掉，组件其余配置已写入。" "用户若点名要自动滚动，告诉他要到大屏画布里使用，不要再写这两项。")
+    if "options-source-invalid" in reasons:
+        parts.append("选项源不在检索结果里，或 valueField、labelField 不是该源字段。" "这次的 optionsSource 已去掉，control 等其它 inputConfig 仍写入。不要再提交这个无效来源。")
     return "".join(parts)
 
 
@@ -362,6 +366,7 @@ def _applied_with_skips_hint(skipped) -> str:
         "写了会替换整份变量列表。不写 otherConfig 则保留已有变量。不要写 timeSelector。"
         "dashboard_id 用 current。用户要求搭建时必须调用本工具，不能只输出文字方案。"
         "参数下拉只保留你写入的 optionsSource；sourceId 必须是检索到的选项源，valueField 和 labelField 必须是该源字段。"
+        "改选项源时若不写 queryParams，会留下画布上的旧上游。要清空上游，写 queryParams: {}。"
     )
 )
 def prepare_dashboard_proposal(

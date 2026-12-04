@@ -872,6 +872,67 @@ def test_one_incomplete_radar_does_not_drop_the_rest_or_delete_filters():
     assert any(item["reason"] == "filter-remove-ignored" for item in prepared["skipped"])
 
 
+def test_invalid_options_source_is_stripped_without_failing_the_proposal():
+    prepared = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {"i": "total", "valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["value"]}},
+            ],
+            filters=[
+                {
+                    "id": "device__string",
+                    "key": "device",
+                    "name": "设备",
+                    "inputConfig": {
+                        "control": "select",
+                        "multiple": True,
+                        "optionsSource": {
+                            "type": "dynamic",
+                            "sourceId": 404,
+                            "valueField": "id",
+                            "labelField": "name",
+                            "queryParams": {"room_id": {"ref": "room"}},
+                        },
+                    },
+                }
+            ],
+        ),
+        [_single()],
+    )
+    assert prepared["ok"] is True
+    assert prepared["proposal"]["layout"][0]["i"] == "total"
+    written = prepared["proposal"]["filters"][0]
+    assert written["inputConfig"]["control"] == "select"
+    assert written["inputConfig"]["multiple"] is True
+    assert "optionsSource" not in written["inputConfig"]
+    assert prepared["skipped"] == [{"i": "device__string", "name": "设备", "reason": "options-source-invalid"}]
+    assert prepared["pending"] == []
+    kept_multiple = prepare_dashboard_proposal(
+        _proposal(
+            [],
+            filters=[
+                {
+                    "id": "device__string",
+                    "key": "device",
+                    "name": "设备",
+                    "inputConfig": {
+                        "multiple": True,
+                        "optionsSource": {
+                            "type": "dynamic",
+                            "sourceId": 404,
+                            "valueField": "id",
+                            "labelField": "name",
+                        },
+                    },
+                }
+            ],
+        ),
+        [_single()],
+    )
+    assert kept_multiple["ok"] is True
+    assert kept_multiple["proposal"]["filters"][0]["inputConfig"] == {"multiple": True}
+
+
 def test_retired_topn_fields_are_stripped_without_failing():
     prepared = prepare_dashboard_proposal(
         _proposal(

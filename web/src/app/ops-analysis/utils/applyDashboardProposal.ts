@@ -1,4 +1,4 @@
-import type { InputControlConfig, ParamItem } from '@/app/ops-analysis/types/dataSource';
+import type { InputControlConfig, OptionsQueryParamValue, ParamItem } from '@/app/ops-analysis/types/dataSource';
 import { isSceneWidgetType } from '@/app/ops-analysis/types/sceneWidgetCapability';
 import { sanitizeComponentSwitchParams } from '@/app/ops-analysis/utils/componentParamSwitch';
 import { logStringParamMigrationWarnings } from '@/app/ops-analysis/utils/stringParamMultipleMigrate';
@@ -38,6 +38,8 @@ import { LINE_BAR_OVERLAY_KEYS } from '@/app/ops-analysis/utils/lineBarOverlay';
 import {
   collectOptionsQueryParamIssues,
   dynamicQueryParamsOf,
+  readableQueryPath,
+  readableQueryToken,
   withoutRejectedQueryParams,
   type OptionsQueryNode,
   type OptionsQueryValidationIssue,
@@ -241,18 +243,43 @@ export const filterContractDigest = (filter: {
   optionsSource: optionsSourceIdentity(filter.inputConfig),
 });
 
+/**
+ * 选项源对象按键覆盖。没写 queryParams 就留下画布上的上游。
+ * 清空上游必须显式写 queryParams: {}。
+ */
+const mergeOptionsSource = (
+  stored: Record<string, unknown> | undefined,
+  proposal: Record<string, unknown>,
+): Record<string, unknown> => {
+  const next = { ...stored, ...proposal };
+  if (!hasOwn(proposal, 'queryParams')) {
+    if (stored && hasOwn(stored, 'queryParams')) next.queryParams = stored.queryParams;
+    else delete next.queryParams;
+    return next;
+  }
+  if (isRecord(proposal.queryParams) && Object.keys(proposal.queryParams).length === 0) {
+    delete next.queryParams;
+  }
+  return next;
+};
+
 const overlayInputConfig = (
   stored: ParamItem['inputConfig'],
   proposal: ParamItem['inputConfig'],
 ): ParamItem['inputConfig'] => {
   if (!proposal) return stored;
   if (!stored || !isRecord(proposal)) return proposal;
-  const next = { ...stored, ...proposal };
+  const next = { ...stored, ...proposal } as Record<string, unknown>;
+  const proposalRecord = proposal as unknown as Record<string, unknown>;
+  if (hasOwn(proposalRecord, 'optionsSource') && isRecord(proposalRecord.optionsSource)) {
+    const storedSource = (stored as unknown as { optionsSource?: unknown }).optionsSource;
+    next.optionsSource = mergeOptionsSource(isRecord(storedSource) ? storedSource : undefined, proposalRecord.optionsSource);
+  }
   const storedRecord = stored as { componentSwitch?: boolean };
   if (!hasOwn(proposal, 'componentSwitch') && hasOwn(storedRecord, 'componentSwitch')) {
     return { ...next, componentSwitch: storedRecord.componentSwitch } as ParamItem['inputConfig'];
   }
-  return next;
+  return next as ParamItem['inputConfig'];
 };
 
 const overlayParams = (stored: ParamItem[] | undefined, proposal: ParamItem[] | undefined): ParamItem[] => {
@@ -565,43 +592,106 @@ const applyPosition = (
 });
 
 const readNormalizedFilterInput = (
-  label: string,
   raw: UnifiedFilterDefinition['inputConfig'],
-  warnings: string[],
 ): UnifiedFilterDefinition['inputConfig'] => {
   const normalized = normalizeInputConfigResult({ inputConfig: raw });
-  if (normalized.queryParamIssue) {
-    warnings.push(`filter:${label}:${normalized.queryParamIssue.code}`);
-    return raw;
-  }
+  if (normalized.queryParamIssue) return raw;
   return normalized.config ?? raw;
 };
-
-const isGraphQueryIssue = (code: string) => code !== 'concat' && code !== 'invalid';
 
 const rejectedQueryParamKey = (issue: OptionsQueryValidationIssue): string | undefined => (
   'param' in issue ? issue.param : undefined
 );
 
+const restoreRejectedQueryParams = (
+  current: Record<string, unknown> | undefined,
+  rejected: Set<string>,
+  stored: Record<string, unknown> | undefined,
+): Record<string, OptionsQueryParamValue> | undefined => {
+  const kept = withoutRejectedQueryParams(current, rejected) ?? {};
+  rejected.forEach((key) => {
+    if (stored && hasOwn(stored, key)) kept[key] = stored[key] as OptionsQueryParamValue;
+  });
+  return Object.keys(kept).length ? kept : undefined;
+};
+
 const applyRemainingQueryParams = (
   inputConfig: UnifiedFilterDefinition['inputConfig'],
   rejected: Set<string>,
+  stored: Record<string, unknown> | undefined,
 ): UnifiedFilterDefinition['inputConfig'] => {
-  if (!rejected.size) return inputConfig;
-  if (!inputConfig || (inputConfig.control !== 'select' && inputConfig.control !== 'radio')) {
-    return inputConfig;
+  if (!rejected.size || !inputConfig) return inputConfig;
+  if (inputConfig.control === 'conditionFilter') {
+    const fields = inputConfig.fields;
+    if (fields.kind !== 'dynamic') return inputConfig;
+    const queryParams = restoreRejectedQueryParams(fields.queryParams, rejected, stored);
+    const nextFields = { ...fields };
+    if (queryParams) nextFields.queryParams = queryParams;
+    else delete nextFields.queryParams;
+    return { ...inputConfig, fields: nextFields };
   }
+  if (inputConfig.control !== 'select' && inputConfig.control !== 'radio') return inputConfig;
   if (inputConfig.optionsSource.type !== 'dynamic') return inputConfig;
-  const queryParams = withoutRejectedQueryParams(inputConfig.optionsSource.queryParams, rejected);
+  const queryParams = restoreRejectedQueryParams(inputConfig.optionsSource.queryParams, rejected, stored);
   const optionsSource = { ...inputConfig.optionsSource };
   if (queryParams) optionsSource.queryParams = queryParams;
   else delete optionsSource.queryParams;
   return { ...inputConfig, optionsSource };
 };
 
+const QUERY_SKIP_REASON: Record<string, ProposalSkipReason> = {
+  concat: 'query-concat',
+  self: 'query-self',
+  missing: 'query-missing',
+  type: 'query-type',
+  ambiguous: 'query-ambiguous',
+  cycle: 'query-cycle',
+  depth: 'query-depth',
+  invalid: 'query-invalid',
+};
+
+const queryLabels = (
+  filters: readonly UnifiedFilterDefinition[],
+  params: readonly ParamItem[] = [],
+) => {
+  const labels = new Map<string, string>();
+  const namesByKey = new Map<string, Set<string>>();
+  filters.forEach((filter) => {
+    const text = filter.name?.trim();
+    if (!text) return;
+    labels.set(filter.id, text);
+    if (!filter.key) return;
+    const names = namesByKey.get(filter.key) ?? new Set<string>();
+    names.add(text);
+    namesByKey.set(filter.key, names);
+  });
+  namesByKey.forEach((names, key) => {
+    if (names.size === 1) labels.set(key, [...names][0]);
+  });
+  params.forEach((param) => {
+    const text = (param.alias_name || param.name || '').trim();
+    if (param.name && text) labels.set(param.name, text);
+  });
+  return labels;
+};
+
+const querySkip = (
+  issue: OptionsQueryValidationIssue,
+  label: { i?: string; name?: string },
+  labels: ReadonlyMap<string, string>,
+): ProposalSkip => ({
+  i: label.i,
+  name: label.name,
+  reason: QUERY_SKIP_REASON[issue.code] || 'query-invalid',
+  kept: true,
+  ref: 'ref' in issue && issue.ref ? readableQueryToken(issue.ref, labels) : undefined,
+  path: 'path' in issue ? readableQueryPath(issue.path, labels) : undefined,
+});
+
 const enforceOptionsQueryGraph = (
   filters: UnifiedFilterDefinition[],
-  warnings: string[],
+  storedQueries: ReadonlyMap<string, Record<string, unknown> | undefined>,
+  skips: ProposalSkip[],
 ): UnifiedFilterDefinition[] => {
   const nodes = filters.map((filter) => ({
     name: filter.id,
@@ -614,11 +704,10 @@ const enforceOptionsQueryGraph = (
   ]);
   const issues = collectOptionsQueryParamIssues(nodes, known);
   if (!issues.length) return filters;
-  const warned = new Set<string>();
+  const labels = queryLabels(filters);
   issues.forEach((issue) => {
-    if (!isGraphQueryIssue(issue.code) || warned.has(issue.code)) return;
-    warned.add(issue.code);
-    warnings.push(`graph:${issue.code}`);
+    const owner = filters.find((filter) => filter.id === issue.name);
+    skips.push(querySkip(issue, { i: owner?.id || issue.name, name: owner?.name || issue.name }, labels));
   });
   return filters.map((filter) => {
     const rejected = new Set(issues.flatMap((issue) => (
@@ -627,7 +716,10 @@ const enforceOptionsQueryGraph = (
         : []
     )));
     if (!rejected.size) return filter;
-    return { ...filter, inputConfig: applyRemainingQueryParams(filter.inputConfig, rejected) };
+    return {
+      ...filter,
+      inputConfig: applyRemainingQueryParams(filter.inputConfig, rejected, storedQueries.get(filter.id)),
+    };
   });
 };
 
@@ -635,7 +727,9 @@ const enforceOptionsQueryGraph = (
 const enforceComponentOptionsQueryGraph = (
   params: ParamItem[],
   filters: UnifiedFilterDefinition[],
-  warnings: string[],
+  skips: ProposalSkip[],
+  owner: { i?: string },
+  storedQueries: ReadonlyMap<string, Record<string, unknown> | undefined>,
 ): ParamItem[] => {
   const paramNodes: OptionsQueryNode[] = params.flatMap((param) => (
     param.name ? [{
@@ -667,39 +761,41 @@ const enforceComponentOptionsQueryGraph = (
   );
   const relevant = issues.filter((issue) => issue.name && componentParamNames.has(issue.name));
   if (!relevant.length) return params;
-  const warned = new Set<string>();
+  const labels = queryLabels(filters, params);
+  relevant.forEach((issue) => {
+    skips.push(querySkip(issue, { i: owner.i, name: issue.name }, labels));
+  });
   let changed = false;
   const next = params.map((param) => {
     const rejected = new Set(relevant.flatMap((issue) => {
       if (issue.name !== param.name) return [];
       const key = rejectedQueryParamKey(issue);
-      if (!key) return [];
-      const token = `${param.name}:${issue.code}`;
-      if (isGraphQueryIssue(issue.code) && !warned.has(token)) {
-        warned.add(token);
-        warnings.push(`param:${token}`);
-      }
-      return [key];
+      return key ? [key] : [];
     }));
     if (!rejected.size) return param;
     changed = true;
-    return { ...param, inputConfig: applyRemainingQueryParams(param.inputConfig, rejected) };
+    return {
+      ...param,
+      inputConfig: applyRemainingQueryParams(param.inputConfig, rejected, storedQueries.get(param.name)),
+    };
   });
   return changed ? next : params;
 };
 
-const sanitizeLayoutQueryParams = (
-  layout: DashboardLayoutItem[],
-  filters: UnifiedFilterDefinition[],
-  warnings: string[],
-): DashboardLayoutItem[] => layout.map((item) => {
-  if (!isDashboardWidgetItem(item) || !item.valueConfig?.dataSourceParams?.length) return item;
+const storedQueryMap = (params: readonly ParamItem[] | undefined) => {
+  const storedQueries = new Map<string, Record<string, unknown> | undefined>();
+  (params || []).forEach((param) => {
+    storedQueries.set(param.name, dynamicQueryParamsOf(param.inputConfig));
+  });
+  return storedQueries;
+};
+
+const normalizeParamQueries = (params: ParamItem[]): { params: ParamItem[]; changed: boolean } => {
   let changed = false;
-  let dataSourceParams = item.valueConfig.dataSourceParams.map((param) => {
+  const next = params.map((param) => {
     const normalized = normalizeInputConfigResult(param);
     if (normalized.queryParamIssue) {
       changed = true;
-      warnings.push(`param:${param.name}:${normalized.queryParamIssue.code}`);
       return param;
     }
     if (normalized.config && JSON.stringify(normalized.config) !== JSON.stringify(param.inputConfig ?? null)) {
@@ -708,29 +804,76 @@ const sanitizeLayoutQueryParams = (
     }
     return param;
   });
-  const graphed = enforceComponentOptionsQueryGraph(dataSourceParams, filters, warnings);
-  if (graphed !== dataSourceParams) {
-    changed = true;
-    dataSourceParams = graphed;
+  return { params: changed ? next : params, changed };
+};
+
+const graphParamQueries = (
+  params: ParamItem[],
+  filters: UnifiedFilterDefinition[],
+  skips: ProposalSkip[],
+  storedParams: readonly ParamItem[] | undefined,
+  ownerI: string | undefined,
+): { params: ParamItem[]; changed: boolean } => {
+  const normalized = normalizeParamQueries(params);
+  const graphed = enforceComponentOptionsQueryGraph(
+    normalized.params,
+    filters,
+    skips,
+    { i: ownerI },
+    storedQueryMap(storedParams),
+  );
+  return { params: graphed, changed: normalized.changed || graphed !== normalized.params };
+};
+
+const sanitizeLayoutQueryParams = (
+  layout: DashboardLayoutItem[],
+  filters: UnifiedFilterDefinition[],
+  warnings: string[],
+  skips: ProposalSkip[],
+  storedLayout: readonly DashboardLayoutItem[],
+): DashboardLayoutItem[] => layout.map((item) => {
+  if (!isDashboardWidgetItem(item) || !item.valueConfig) return item;
+  const storedWidget = storedLayout.find((stored) => stored.i === item.i);
+  const storedConfig = storedWidget && isDashboardWidgetItem(storedWidget) ? storedWidget.valueConfig : undefined;
+  let changed = false;
+  let dataSourceParams = item.valueConfig.dataSourceParams;
+  if (dataSourceParams?.length) {
+    const graphed = graphParamQueries(dataSourceParams, filters, skips, storedConfig?.dataSourceParams, item.i);
+    dataSourceParams = graphed.params;
+    changed = graphed.changed;
+    const sanitized = sanitizeComponentSwitchParams(item.valueConfig.chartType, dataSourceParams);
+    if (sanitized.changed) {
+      changed = true;
+      dataSourceParams = sanitized.params;
+      logStringParamMigrationWarnings(sanitized.warnings);
+      sanitized.warnings.forEach((warning) => {
+        warnings.push(`componentSwitch:${warning.code}:${warning.key || ''}`);
+      });
+    }
   }
-  const sanitized = sanitizeComponentSwitchParams(item.valueConfig.chartType, dataSourceParams);
-  if (sanitized.changed) {
-    changed = true;
-    dataSourceParams = sanitized.params;
-    logStringParamMigrationWarnings(sanitized.warnings);
-    sanitized.warnings.forEach((warning) => {
-      warnings.push(`componentSwitch:${warning.code}:${warning.key || ''}`);
+  let sources = item.valueConfig.sources;
+  if (Array.isArray(sources)) {
+    const storedSources = Array.isArray(storedConfig?.sources) ? storedConfig.sources : [];
+    sources = sources.map((source, index) => {
+      if (!isRecord(source) || !Array.isArray(source.dataSourceParams) || !source.dataSourceParams.length) return source;
+      const prior = storedSources[index];
+      const storedParams = isRecord(prior) && Array.isArray(prior.dataSourceParams)
+        ? prior.dataSourceParams as ParamItem[]
+        : undefined;
+      const graphed = graphParamQueries(source.dataSourceParams as ParamItem[], filters, skips, storedParams, item.i);
+      if (!graphed.changed) return source;
+      changed = true;
+      return { ...source, dataSourceParams: graphed.params };
     });
   }
   if (!changed) return item;
-  return { ...item, valueConfig: { ...item.valueConfig, dataSourceParams } };
+  return { ...item, valueConfig: { ...item.valueConfig, dataSourceParams, sources } };
 });
 
 const toFilterDefinition = (
   proposal: DashboardProposalFilter,
   id: string,
   order: number,
-  warnings: string[],
 ): UnifiedFilterDefinition => ({
   id,
   key: proposal.key || '',
@@ -741,17 +884,12 @@ const toFilterDefinition = (
   enabled: proposal.enabled !== false,
   inputMode: proposal.inputMode,
   options: proposal.options,
-  inputConfig: readNormalizedFilterInput(
-    proposal.key || id,
-    proposal.inputConfig,
-    warnings,
-  ),
+  inputConfig: readNormalizedFilterInput(proposal.inputConfig),
 });
 
 const patchFilterDefinition = (
   filter: UnifiedFilterDefinition,
   proposal: DashboardProposalFilter,
-  warnings: string[],
 ): UnifiedFilterDefinition => ({
   ...filter,
   name: typeof proposal.name === 'string' ? proposal.name : filter.name,
@@ -761,7 +899,7 @@ const patchFilterDefinition = (
   inputMode: hasOwn(proposal, 'inputMode') ? proposal.inputMode : filter.inputMode,
   options: hasOwn(proposal, 'options') ? proposal.options : filter.options,
   inputConfig: hasOwn(proposal, 'inputConfig')
-    ? readNormalizedFilterInput(filter.key || filter.id, proposal.inputConfig, warnings) ?? filter.inputConfig
+    ? readNormalizedFilterInput(overlayInputConfig(filter.inputConfig, proposal.inputConfig)) ?? filter.inputConfig
     : filter.inputConfig,
 });
 
@@ -772,7 +910,6 @@ const mergeFilters = (
   dataSources: readonly ScannableFilterDataSource[] | undefined,
   usedIds: Set<string>,
   allocateId: ApplyDashboardProposalInput['allocateId'],
-  warnings: string[],
   skips: ProposalSkip[],
 ) => {
   const incoming = proposalFilters || [];
@@ -805,7 +942,7 @@ const mergeFilters = (
       kept.push(filter);
       return;
     }
-    kept.push(patchFilterDefinition(filter, proposal, warnings));
+    kept.push(patchFilterDefinition(filter, proposal));
   });
   const keptIds = new Set(kept.map((filter) => filter.id));
   let nextOrder = kept.reduce((maxOrder, filter) => Math.max(maxOrder, filter.order), -1) + 1;
@@ -827,9 +964,9 @@ const mergeFilters = (
     const id = allocateId(proposal.id || match?.id, usedIds);
     usedIds.add(id);
     kept.push(patchFilterDefinition({
-      ...toFilterDefinition(proposal, id, nextOrder, warnings),
+      ...toFilterDefinition(proposal, id, nextOrder),
       ...(match ? { key: match.key, type: match.type } : {}),
-    }, proposal, warnings));
+    }, proposal));
     keptIds.add(id);
     nextOrder += 1;
   });
@@ -1093,6 +1230,10 @@ export const applyDashboardProposal = (
 
   const proposalFilters = input.proposal.filters;
   const filtersSpecified = Array.isArray(proposalFilters) && proposalFilters.length > 0;
+  const storedFilterQueries = new Map(input.filters.map((filter) => [
+    filter.id,
+    dynamicQueryParamsOf(filter.inputConfig),
+  ]));
   const filters = filtersSpecified
     ? enforceOptionsQueryGraph(mergeFilters(
       input.filters,
@@ -1101,11 +1242,10 @@ export const applyDashboardProposal = (
       input.dataSources,
       usedIds,
       input.allocateId,
-      warnings,
       skips,
-    ), warnings)
+    ), storedFilterQueries, skips)
     : input.filters;
-  const layoutWithQueryParams = sanitizeLayoutQueryParams(nextLayout, filters, warnings);
+  const layoutWithQueryParams = sanitizeLayoutQueryParams(nextLayout, filters, warnings, skips, input.layout);
   const otherConfig = isRecord(input.proposal.otherConfig) && Object.keys(input.proposal.otherConfig).length > 0
     ? input.proposal.otherConfig
     : undefined;

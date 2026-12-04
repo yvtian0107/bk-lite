@@ -914,7 +914,6 @@ test('drops concatenated query params and warns instead of storing them', () => 
               sourceId: 9,
               valueField: 'id',
               labelField: 'name',
-              queryParams: { room_id: 'pre-$site$' },
             },
           },
         }],
@@ -956,7 +955,7 @@ test('drops concatenated query params and warns instead of storing them', () => 
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(dynamicQuery(result.filters[0]), undefined);
-  assert.ok(result.warnings?.includes('filter:device_id:concat'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-concat' && skip.i === 'device_id__string'));
   const card = result.layout.find((item) => item.i === 'card-9');
   const param = card && 'valueConfig' in card
     ? card.valueConfig?.dataSourceParams?.[0]
@@ -968,7 +967,8 @@ test('drops concatenated query params and warns instead of storing them', () => 
       : 'kept',
     undefined,
   );
-  assert.ok(result.warnings?.includes('param:device_id:concat'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-concat' && skip.i === 'card-9' && skip.name === 'device_id'));
+  assert.equal(result.warnings?.some((warning) => warning.startsWith('filter:') || warning.startsWith('param:') || warning.startsWith('graph:')) ?? false, false);
 });
 
 test('drops a query-param cycle with the same validator and warns', () => {
@@ -991,7 +991,8 @@ test('drops a query-param cycle with the same validator and warns', () => {
   if (!result.ok) return;
   assert.equal(dynamicQuery(result.filters[0]), undefined);
   assert.equal(dynamicQuery(result.filters[1]), undefined);
-  assert.ok(result.warnings?.includes('graph:cycle'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-cycle'));
+  assert.equal(result.warnings, undefined);
 });
 
 test('drops a query-param chain longer than three nodes and warns', () => {
@@ -1014,7 +1015,8 @@ test('drops a query-param chain longer than three nodes and warns', () => {
 
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  assert.ok(result.warnings?.includes('graph:depth'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-depth' && skip.i === 'port_id__string'));
+  assert.equal(result.warnings, undefined);
   assert.deepEqual(dynamicQuery(result.filters.find((item) => item.key === 'device_id')), {
     room_id: { ref: 'room_id' },
   });
@@ -1064,9 +1066,10 @@ test('keeps legal filter prefixes and reports every graph problem', () => {
   assert.equal(dynamicQuery(result.filters.find((item) => item.key === 'left')), undefined);
   assert.deepEqual(dynamicQuery(result.filters.find((item) => item.key === 'right')), { fixed: 1 });
   assert.deepEqual(dynamicQuery(result.filters.find((item) => item.key === 'typed')), { kept: 'yes' });
-  assert.ok(result.warnings?.includes('graph:depth'));
-  assert.ok(result.warnings?.includes('graph:cycle'));
-  assert.ok(result.warnings?.includes('graph:type'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-depth'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-cycle'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-type'));
+  assert.equal(result.warnings, undefined);
 });
 
 const selectParam = (
@@ -1157,9 +1160,10 @@ test('drops illegal component-param query graphs and keeps a three-node chain', 
   assert.equal(widgetParamQuery(result.layout, 'cycle', 'right'), undefined);
   assert.deepEqual(widgetParamQuery(result.layout, 'ok', 'rack'), { device: { ref: 'device' } });
   assert.equal(widgetParamQuery(result.layout, 'foreign', 'device'), undefined);
-  assert.ok(result.warnings?.includes('param:port:depth'));
-  assert.ok(result.warnings?.includes('param:left:cycle'));
-  assert.ok(result.warnings?.includes('param:device:missing'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-depth' && skip.name === 'port'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-cycle' && skip.name === 'left'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-missing' && skip.name === 'device'));
+  assert.equal(result.warnings, undefined);
 });
 
 test('keeps a component prefix and reports every problem on the same widget', () => {
@@ -1198,10 +1202,11 @@ test('keeps a component prefix and reports every problem on the same widget', ()
   assert.equal(widgetParamQuery(result.layout, 'mixed', 'left'), undefined);
   assert.deepEqual(widgetParamQuery(result.layout, 'mixed', 'right'), { fixed: 1 });
   assert.deepEqual(widgetParamQuery(result.layout, 'mixed', 'typed'), { kept: 'yes' });
-  assert.ok(result.warnings?.includes('param:port:depth'));
-  assert.ok(result.warnings?.includes('param:left:cycle'));
-  assert.ok(result.warnings?.includes('param:right:cycle'));
-  assert.ok(result.warnings?.includes('param:typed:type'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-depth' && skip.name === 'port'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-cycle' && skip.name === 'left'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-cycle' && skip.name === 'right'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-type' && skip.name === 'typed'));
+  assert.equal(result.warnings, undefined);
 });
 
 test('drops a component-param reference to an unbindable type and keeps component switch when the ref stays', () => {
@@ -1232,7 +1237,8 @@ test('drops a component-param reference to an unbindable type and keeps componen
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(widgetParamQuery(result.layout, 'typed', 'device'), undefined);
-  assert.ok(result.warnings?.includes('param:device:type'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-type' && skip.name === 'device'));
+  assert.equal(result.warnings, undefined);
   assert.deepEqual(widgetParamQuery(result.layout, 'switch', 'device'), { room_id: { ref: 'room_id' } });
   const card = result.layout.find((item) => item.i === 'switch');
   const param = card && 'valueConfig' in card
@@ -1565,6 +1571,455 @@ test('overlays interaction, style, calculation and bindings when the contract st
   assert.equal(written && 'valueConfig' in written && written.valueConfig?.scalarCalc?.method, 'latest');
   assert.deepEqual(written && 'valueConfig' in written && written.valueConfig?.filterBindings, { filter_region: true });
   assert.deepEqual(written && 'valueConfig' in written && written.valueConfig?.thresholdColors, [{ value: '10', color: 'red' }]);
+});
+
+test('keeps stored query params when a new options source omits them and clears only an empty object', () => {
+  const storedParams = [{
+    name: 'device_id',
+    alias_name: '设备',
+    type: 'string' as const,
+    filterType: 'filter' as const,
+    value: null,
+    inputConfig: {
+      control: 'select' as const,
+      componentSwitch: true,
+      optionsSource: {
+        type: 'dynamic' as const,
+        sourceId: 35,
+        valueField: 'id',
+        labelField: 'name',
+        queryParams: { room_id: { ref: 'room_id' } },
+      },
+    },
+  }];
+  const layoutItem = {
+    i: 'card-9',
+    x: 0,
+    y: 0,
+    w: 8,
+    h: 6,
+    name: '设备',
+    valueConfig: {
+      chartType: 'single' as const,
+      dataSource: 9,
+      selectedFields: ['value'],
+      dataSourceParams: storedParams,
+    },
+  };
+  const storedFilter: UnifiedFilterDefinition = {
+    id: 'device_id__string',
+    key: 'device_id',
+    name: '设备',
+    type: 'string',
+    defaultValue: null,
+    order: 0,
+    enabled: true,
+    inputConfig: storedParams[0].inputConfig,
+  };
+  const room = dynamicFilter('room_id__string', 'room_id', {});
+  room.name = '机房';
+  const kept = applyDashboardProposal({
+    layout: [layoutItem],
+    filters: [storedFilter, room],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-9',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 9,
+          selectedFields: ['value'],
+          dataSourceParams: [{
+            name: 'device_id',
+            inputConfig: {
+              control: 'select',
+              multiple: true,
+              optionsSource: {
+                type: 'dynamic',
+                sourceId: 36,
+                valueField: 'id',
+                labelField: 'title',
+              },
+            },
+          }],
+        },
+      }],
+      filters: [{
+        id: 'device_id__string',
+        key: 'device_id',
+        name: '设备',
+        inputConfig: {
+          control: 'select',
+          multiple: true,
+          optionsSource: {
+            type: 'dynamic',
+            sourceId: 36,
+            valueField: 'id',
+            labelField: 'title',
+          },
+        },
+      }],
+    },
+  });
+  assert.equal(kept.ok, true);
+  if (!kept.ok) return;
+  const paramQuery = widgetParamQuery(kept.layout, 'card-9', 'device_id');
+  assert.deepEqual(paramQuery, { room_id: { ref: 'room_id' } });
+  const param = kept.layout.find((item) => item.i === 'card-9');
+  const inputConfig = param && 'valueConfig' in param
+    ? param.valueConfig?.dataSourceParams?.find((item) => item.name === 'device_id')?.inputConfig
+    : undefined;
+  assert.equal(inputConfig && inputConfig.control === 'select' ? inputConfig.multiple : undefined, true);
+  assert.equal(inputConfig && inputConfig.control === 'select'
+    && inputConfig.optionsSource.type === 'dynamic'
+    ? inputConfig.optionsSource.sourceId
+    : undefined, 36);
+  assert.deepEqual(dynamicQuery(kept.filters.find((item) => item.id === 'device_id__string')), {
+    room_id: { ref: 'room_id' },
+  });
+
+  const cleared = applyDashboardProposal({
+    layout: [layoutItem],
+    filters: [storedFilter, room],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-9',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 9,
+          selectedFields: ['value'],
+          dataSourceParams: [{
+            name: 'device_id',
+            inputConfig: {
+              control: 'select',
+              optionsSource: {
+                type: 'dynamic',
+                sourceId: 36,
+                valueField: 'id',
+                labelField: 'title',
+                queryParams: {},
+              },
+            },
+          }],
+        },
+      }],
+      filters: [{
+        id: 'device_id__string',
+        inputConfig: {
+          control: 'select',
+          optionsSource: {
+            type: 'dynamic',
+            sourceId: 36,
+            valueField: 'id',
+            labelField: 'title',
+            queryParams: {},
+          },
+        },
+      }],
+    },
+  });
+  assert.equal(cleared.ok, true);
+  if (!cleared.ok) return;
+  assert.equal(widgetParamQuery(cleared.layout, 'card-9', 'device_id'), undefined);
+  assert.equal(dynamicQuery(cleared.filters.find((item) => item.id === 'device_id__string')), undefined);
+});
+
+test('keeps the stored upstream when one new query param is illegal and writes the legal ones', () => {
+  const room = dynamicFilter('room_id__string', 'room_id', {});
+  room.name = '机房';
+  const storedFilter = dynamicFilter('device_id__string', 'device_id', { room_id: { ref: 'room_id' } });
+  storedFilter.name = '设备';
+  const layoutItem = {
+    i: 'card-9',
+    x: 0,
+    y: 0,
+    w: 8,
+    h: 6,
+    name: '设备卡',
+    valueConfig: {
+      chartType: 'single' as const,
+      dataSource: 9,
+      selectedFields: ['value'],
+      dataSourceParams: [selectParam('device_id', { room_id: { ref: 'room_id' } })],
+    },
+  };
+  const result = applyDashboardProposal({
+    layout: [layoutItem],
+    filters: [room, storedFilter],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-9',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 9,
+          selectedFields: ['value'],
+          dataSourceParams: [selectParam('device_id', {
+            room_id: 'pre-$site$',
+            site_id: { ref: 'room_id' },
+          })],
+        },
+      }],
+      filters: [{
+        id: 'device_id__string',
+        key: 'device_id',
+        name: '设备',
+        inputConfig: {
+          control: 'select',
+          optionsSource: {
+            type: 'dynamic',
+            sourceId: 9,
+            valueField: 'id',
+            labelField: 'name',
+            queryParams: {
+              room_id: 'pre-$site$',
+              site_id: { ref: 'room_id' },
+            },
+          },
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(dynamicQuery(result.filters.find((item) => item.id === 'device_id__string')), {
+    room_id: { ref: 'room_id' },
+    site_id: { ref: 'room_id' },
+  });
+  assert.deepEqual(widgetParamQuery(result.layout, 'card-9', 'device_id'), {
+    room_id: { ref: 'room_id' },
+    site_id: { ref: 'room_id' },
+  });
+  assert.equal(result.warnings, undefined);
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-concat' && skip.name === '设备'));
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-concat' && skip.i === 'card-9' && skip.name === 'device_id'));
+});
+
+test('keeps a stored condition-filter upstream when one new query param is illegal', () => {
+  const fields = {
+    kind: 'dynamic' as const,
+    sourceId: 35,
+    valueField: 'id',
+    labelField: 'name',
+    queryParams: { room_id: { ref: 'room_id' } },
+  };
+  const room = dynamicFilter('room_id__string', 'room_id', {});
+  room.name = '机房';
+  const param = {
+    name: 'device_id',
+    alias_name: '设备',
+    type: 'string' as const,
+    filterType: 'filter' as const,
+    value: null,
+    inputConfig: { control: 'conditionFilter' as const, fields },
+  };
+  const result = applyDashboardProposal({
+    layout: [{
+      i: 'card-9',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 6,
+      name: '设备',
+      valueConfig: {
+        chartType: 'single',
+        dataSource: 9,
+        selectedFields: ['value'],
+        dataSourceParams: [param],
+      },
+    }],
+    filters: [room],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-9',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 9,
+          dataSourceParams: [{
+            ...param,
+            inputConfig: {
+              control: 'conditionFilter',
+              fields: {
+                ...fields,
+                queryParams: { room_id: 'pre-$site$', site_id: { ref: 'room_id' } },
+              },
+            },
+          }],
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'card-9');
+  const written = card && 'valueConfig' in card
+    ? card.valueConfig?.dataSourceParams?.[0]?.inputConfig
+    : undefined;
+  assert.deepEqual(
+    written?.control === 'conditionFilter' && written.fields.kind === 'dynamic'
+      ? written.fields.queryParams
+      : undefined,
+    { room_id: { ref: 'room_id' }, site_id: { ref: 'room_id' } },
+  );
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-concat' && skip.i === 'card-9' && skip.name === 'device_id'));
+});
+
+test('keeps a stored composed-source upstream when one new query param is illegal', () => {
+  const room = dynamicFilter('room_id__string', 'room_id', {});
+  room.name = '机房';
+  const storedParam = selectParam('device_id', { room_id: { ref: 'room_id' } });
+  const writtenParam = selectParam('device_id', { room_id: 'pre-$site$', site_id: { ref: 'room_id' } });
+  const source = {
+    chartType: 'line' as const,
+    dataSource: 1,
+    dimensionField: 'day',
+    valueField: 'requests',
+    mergeTitle: '请求',
+  };
+  const result = applyDashboardProposal({
+    layout: [{
+      i: 'mix',
+      x: 0,
+      y: 0,
+      w: 16,
+      h: 6,
+      name: '请求与错误',
+      valueConfig: {
+        chartType: 'composedLineBar',
+        sources: [{ ...source, dataSourceParams: [storedParam] }, { ...source, chartType: 'bar', dataSource: 2, valueField: 'errors', mergeTitle: '错误' }],
+      },
+    }],
+    filters: [room],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'mix',
+        valueConfig: {
+          chartType: 'composedLineBar',
+          sources: [
+            { ...source, dataSourceParams: [writtenParam] },
+            { ...source, chartType: 'bar', dataSource: 2, valueField: 'errors', mergeTitle: '错误' },
+          ],
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'mix');
+  const writtenSource = card && 'valueConfig' in card && Array.isArray(card.valueConfig?.sources)
+    ? card.valueConfig.sources[0] as { dataSourceParams?: { inputConfig?: { optionsSource?: { queryParams?: unknown } } }[] }
+    : undefined;
+  assert.deepEqual(
+    writtenSource?.dataSourceParams?.[0]?.inputConfig?.optionsSource?.queryParams,
+    { room_id: { ref: 'room_id' }, site_id: { ref: 'room_id' } },
+  );
+  assert.ok(result.skips?.some((skip) => skip.reason === 'query-concat' && skip.i === 'mix' && skip.name === 'device_id'));
+});
+
+test('keeps the stored options source when a prepared inputConfig omits it', () => {
+  const storedConfig = {
+    control: 'select' as const,
+    multiple: false,
+    componentSwitch: true,
+    optionsSource: {
+      type: 'dynamic' as const,
+      sourceId: 35,
+      valueField: 'id',
+      labelField: 'name',
+      queryParams: { room_id: { ref: 'room_id' } },
+    },
+  };
+  const storedFilter: UnifiedFilterDefinition = {
+    id: 'device_id__string',
+    key: 'device_id',
+    name: '设备',
+    type: 'string',
+    defaultValue: null,
+    order: 0,
+    enabled: true,
+    inputConfig: storedConfig,
+  };
+  const room = dynamicFilter('room_id__string', 'room_id', {});
+  room.name = '机房';
+  const result = applyDashboardProposal({
+    layout: [{
+      i: 'card-9',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 6,
+      name: '设备',
+      valueConfig: {
+        chartType: 'single',
+        dataSource: 9,
+        selectedFields: ['value'],
+        dataSourceParams: [{
+          name: 'device_id',
+          alias_name: '设备',
+          type: 'string',
+          filterType: 'filter',
+          value: null,
+          inputConfig: storedConfig,
+        }],
+      },
+    }],
+    filters: [storedFilter, room],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-9',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 9,
+          dataSourceParams: [{
+            name: 'device_id',
+            type: 'string',
+            filterType: 'filter',
+            inputConfig: { control: 'select', multiple: true },
+          }],
+        },
+      }],
+      filters: [{
+        id: 'device_id__string',
+        key: 'device_id',
+        name: '设备',
+        inputConfig: { control: 'select', multiple: true },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const written = result.filters.find((item) => item.id === 'device_id__string')?.inputConfig;
+  assert.equal(written?.multiple, true);
+  assert.equal(written?.optionsSource?.type === 'dynamic' ? written.optionsSource.sourceId : undefined, 35);
+  assert.deepEqual(
+    written?.optionsSource?.type === 'dynamic' ? written.optionsSource.queryParams : undefined,
+    { room_id: { ref: 'room_id' } },
+  );
+  const card = result.layout.find((item) => item.i === 'card-9');
+  const param = card && 'valueConfig' in card ? card.valueConfig?.dataSourceParams?.[0]?.inputConfig : undefined;
+  assert.equal(param?.multiple, true);
+  assert.equal(param?.componentSwitch, true);
+  assert.equal(param?.optionsSource?.type === 'dynamic' ? param.optionsSource.sourceId : undefined, 35);
+  assert.deepEqual(
+    param?.optionsSource?.type === 'dynamic' ? param.optionsSource.queryParams : undefined,
+    { room_id: { ref: 'room_id' } },
+  );
 });
 
 test('keeps a saved component switch when the proposal inputConfig omits it', () => {

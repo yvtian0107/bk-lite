@@ -1577,7 +1577,11 @@ def test_prepare_keeps_the_option_source_the_model_chose_and_rejects_unknown_fie
     kept = prepare_dashboard_proposal(proposal, briefs)
     kept_param = kept["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"][0]
     assert kept["ok"] is True
-    assert "inputConfig" not in kept_param
+    assert kept_param["inputConfig"]["control"] == "select"
+    assert kept_param["inputConfig"]["multiple"] is True
+    assert "optionsSource" not in kept_param["inputConfig"]
+    assert kept["skipped"][0]["reason"] == "options-source-invalid"
+    assert kept["pending"] == []
 
 
 def test_prepare_keeps_a_declared_option_source():

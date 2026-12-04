@@ -163,6 +163,7 @@ import {
 } from '@/app/ops-analysis/utils/applyDashboardProposal';
 import {
   explainProposalSkips,
+  optionsSourceSkipKept,
   proposalSkipMessageParts,
   type ProposalSkip,
 } from '@/app/ops-analysis/utils/proposalSkipNotice';
@@ -1251,10 +1252,15 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           });
           if (!applied.ok) return;
           const knownFilters = new Set(current.definitions.map((filter) => filter.id));
+          const incomingSkips = [...(action.skips || []), ...composedSkips, ...(applied.skips || [])]
+            .filter((skip) => skip.reason !== 'filter-remove-ignored' || (skip.i != null && knownFilters.has(skip.i)))
+            .map((skip) => (
+              skip.reason === 'options-source-invalid' && skip.kept === undefined
+                ? { ...skip, kept: optionsSourceSkipKept(skip, current.definitions, current.layout) }
+                : skip
+            ));
           const skips = explainProposalSkips(
-            [...(action.skips || []), ...composedSkips, ...(applied.skips || [])].filter((skip) => (
-              skip.reason !== 'filter-remove-ignored' || (skip.i != null && knownFilters.has(skip.i))
-            )),
+            incomingSkips,
             current.layout,
             action.proposal,
           );
