@@ -27,9 +27,10 @@ import {
 import {
   assessMerge,
   commitRecordedMerge,
+  listComposedProposalRefusals,
   listMergeCandidates,
-  refuseComposedProposal,
   splitRecordedChart,
+  withoutRefusedComposedWidgets,
   type MergeRefuseReason,
 } from '@/app/ops-analysis/composedLineBar/merge';
 import MergeChartPicker, {
@@ -157,8 +158,14 @@ import { useAiPageContext } from '@/components/ai-page-context';
 import { registerToolResultHandler } from '@/components/ai-tool-results/registry';
 import {
   applyDashboardProposal,
+  preserveClearedFilterValues,
   proposalTargetsDashboard,
 } from '@/app/ops-analysis/utils/applyDashboardProposal';
+import {
+  explainProposalSkips,
+  proposalSkipMessageParts,
+  type ProposalSkip,
+} from '@/app/ops-analysis/utils/proposalSkipNotice';
 import { buildDashboardEditStateSection, dashboardEditStateAllowsApply } from '@/app/ops-analysis/utils/dashboardEditContext';
 import {
   claimToolCall,
@@ -1204,7 +1211,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           return;
         }
         void (async () => {
-          const refusal = await refuseComposedProposal(action.proposal.layout, async (source) => {
+          const refusals = await listComposedProposalRefusals(action.proposal.layout || [], async (source) => {
             const rawId = source.dataSource;
             const dataSourceId = typeof rawId === 'string' ? parseInt(rawId, 10) : rawId;
             if (typeof dataSourceId !== 'number' || !Number.isFinite(dataSourceId)) {
@@ -1227,27 +1234,49 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
               return { failed: true };
             }
           });
-          if (refusal) {
-            message.warning(t(refusal === 'no-overlap' ? 'dashboard.mergeNoOverlap' : 'dashboard.mergeQueryFailed'));
-            return;
-          }
+          const proposal = withoutRefusedComposedWidgets(action.proposal, refusals);
+          const composedSkips: ProposalSkip[] = refusals.map((item) => ({
+            i: item.i,
+            name: item.name,
+            reason: item.reason,
+            kept: Boolean(item.i && current.layout.some((widget) => widget.i === item.i)),
+          }));
           const applied = applyDashboardProposal({
             layout: current.layout,
             filters: current.definitions,
             filterValues: current.filterValues,
-            proposal: action.proposal,
+            proposal,
+            dataSources: dataSourcesRef.current,
             allocateId: (preferred, used) => (preferred && !used.has(preferred) ? preferred : uuidv4()),
           });
           if (!applied.ok) return;
+          const knownFilters = new Set(current.definitions.map((filter) => filter.id));
+          const skips = explainProposalSkips(
+            [...(action.skips || []), ...composedSkips, ...(applied.skips || [])].filter((skip) => (
+              skip.reason !== 'filter-remove-ignored' || (skip.i != null && knownFilters.has(skip.i))
+            )),
+            current.layout,
+            action.proposal,
+          );
+          skips.forEach((skip) => {
+            const text = proposalSkipMessageParts(skip).map((part) => t(part.key, undefined, part.values)).join('');
+            if (text) message.warning(text);
+          });
           if (!current.isEditMode) {
             setIsEditMode(true);
             current.isEditMode = true;
           }
           const mergedFilters = buildFiltersFromLayout(applied.layout, applied.filters);
-          const nextValues = fillMissingOrganizationFilterValues(
-            mergedFilters,
-            syncFilterValuesWithDefinitions(mergedFilters, applied.filterValues),
-            current.selectedOrganizationId,
+          const nextValues = preserveClearedFilterValues(
+            fillMissingOrganizationFilterValues(
+              mergedFilters,
+              preserveClearedFilterValues(
+                syncFilterValuesWithDefinitions(mergedFilters, applied.filterValues),
+                applied.filterValues,
+              ),
+              current.selectedOrganizationId,
+            ),
+            applied.filterValues,
           );
           const syncedLayout = syncLayoutFilterBindings(applied.layout, mergedFilters);
           recordUndoRef.current();

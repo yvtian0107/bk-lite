@@ -17,7 +17,15 @@ import {
 } from '@/app/ops-analysis/utils/dashboardGridColumns';
 import { scaleDashboardGridHeight } from '@/app/ops-analysis/utils/dashboardGridRows';
 import { isDashboardGroupItem, isDashboardWidgetItem } from '@/app/ops-analysis/utils/dashboardGroups';
-import { syncFilterValuesWithDefinitions } from '@/app/ops-analysis/utils/unifiedFilterState';
+import {
+  applyChangedDefaultsIfStillOnPrevious,
+  syncFilterValuesWithDefinitions,
+} from '@/app/ops-analysis/utils/unifiedFilterState';
+import {
+  scanDataSourceFilterParams,
+  type ScannableFilterDataSource,
+} from '@/app/ops-analysis/utils/scanUnifiedFilterParams';
+import type { ProposalSkip, ProposalSkipReason } from '@/app/ops-analysis/utils/proposalSkipNotice';
 import { optionsSourceIdentity } from '@/app/ops-analysis/utils/optionsSourceIdentity';
 import { normalizeInputConfigResult } from '@/app/ops-analysis/utils/paramInputConfigUtils';
 import { CHART_DISPLAY_KEYS } from '@/app/ops-analysis/utils/chartDisplay';
@@ -91,7 +99,10 @@ export interface DashboardProposalFilter {
   defaultValue?: FilterValue;
   order?: number;
   enabled?: boolean;
-  /** 删掉这一条筛选。编辑器筛选弹窗没有逐条删除，只对齐分组和列的 removed。 */
+  /**
+   * 忽略。编辑器筛选弹窗没有逐条删除，写了也不删定义。
+   * 停用写 enabled: false。
+   */
   removed?: boolean;
   inputMode?: UnifiedFilterDefinition['inputMode'];
   options?: UnifiedFilterDefinition['options'];
@@ -103,6 +114,8 @@ export interface DashboardProposal {
   dashboardId?: string;
   layout?: DashboardProposalWidget[];
   filters?: DashboardProposalFilter[];
+  /** 当前选中的筛选值。省略保留。某条 id 写 null、空字符串或空数组表示清空该条当前值。 */
+  filterValues?: Record<string, FilterValue>;
   groups?: DashboardProposalGroup[];
   otherConfig?: OtherConfig;
   refreshInterval?: number;
@@ -114,6 +127,7 @@ export interface ApplyDashboardProposalInput {
   filterValues: Record<string, FilterValue>;
   proposal: DashboardProposal;
   allocateId: (preferred: string | undefined, used: Set<string>) => string;
+  dataSources?: readonly ScannableFilterDataSource[];
 }
 
 export type ApplyDashboardProposalResult =
@@ -125,10 +139,11 @@ export type ApplyDashboardProposalResult =
     otherConfig?: OtherConfig;
     refreshInterval?: number;
     warnings?: string[];
+    skips?: ProposalSkip[];
   }
   | {
     ok: false;
-    reason: 'schema' | 'proposal' | 'incomplete';
+    reason: 'schema' | 'proposal';
   };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -483,8 +498,8 @@ const stripRemovedColumns = (config: ValueConfig): ValueConfig => {
 
 const isComposedValue = (config: ValueConfig | undefined) => config?.chartType === 'composedLineBar';
 
-/** 与 buildWidgetSubmitConfig 的雷达、卡片必填相同。只拦画布上还没有的新卡。 */
-const newChartMissingRequired = (config: ValueConfig): boolean => {
+/** 与 buildWidgetSubmitConfig 的雷达、卡片必填相同。空的折线或柱状不在此列。 */
+const requiredGap = (config: ValueConfig): ProposalSkipReason | null => {
   if (config.chartType === 'radar') {
     const radar = config.radar;
     const indicators = Array.isArray(radar?.indicators)
@@ -492,15 +507,17 @@ const newChartMissingRequired = (config: ValueConfig): boolean => {
       : [];
     const arrayName = typeof radar?.arrayNameField === 'string' ? radar.arrayNameField.trim() : '';
     const arrayValue = typeof radar?.arrayValueField === 'string' ? radar.arrayValueField.trim() : '';
-    return indicators.length === 0 && !(arrayName && arrayValue);
+    return indicators.length === 0 && !(arrayName && arrayValue) ? 'radar-required' : null;
   }
   if (config.chartType === 'cardList') {
     const title = config.cardList?.titleField;
-    if (typeof title !== 'string' || !title.trim()) return true;
+    if (typeof title !== 'string' || !title.trim()) return 'card-title-required';
     const leading = config.cardList?.leading;
-    return leading?.type === 'field' && !(typeof leading.field === 'string' && leading.field.trim());
+    if (leading?.type === 'field' && !(typeof leading.field === 'string' && leading.field.trim())) {
+      return 'card-leading-required';
+    }
   }
-  return false;
+  return null;
 };
 
 const readNumber = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
@@ -702,74 +719,128 @@ const toFilterDefinition = (
   ),
 });
 
+const patchFilterDefinition = (
+  filter: UnifiedFilterDefinition,
+  proposal: DashboardProposalFilter,
+  warnings: string[],
+): UnifiedFilterDefinition => ({
+  ...filter,
+  name: typeof proposal.name === 'string' ? proposal.name : filter.name,
+  enabled: typeof proposal.enabled === 'boolean' ? proposal.enabled : filter.enabled,
+  order: readNumber(proposal.order) ?? filter.order,
+  defaultValue: hasOwn(proposal, 'defaultValue') ? proposal.defaultValue : filter.defaultValue,
+  inputMode: hasOwn(proposal, 'inputMode') ? proposal.inputMode : filter.inputMode,
+  options: hasOwn(proposal, 'options') ? proposal.options : filter.options,
+  inputConfig: hasOwn(proposal, 'inputConfig')
+    ? readNormalizedFilterInput(filter.key || filter.id, proposal.inputConfig, warnings) ?? filter.inputConfig
+    : filter.inputConfig,
+});
+
 const mergeFilters = (
   filters: UnifiedFilterDefinition[],
   proposalFilters: DashboardProposalFilter[] | undefined,
+  layout: DashboardLayoutItem[],
+  dataSources: readonly ScannableFilterDataSource[] | undefined,
   usedIds: Set<string>,
   allocateId: ApplyDashboardProposalInput['allocateId'],
   warnings: string[],
+  skips: ProposalSkip[],
 ) => {
   const incoming = proposalFilters || [];
-  if (incoming.length === 0) return [];
+  if (incoming.length === 0) return filters;
+  const scanned = dataSources
+    ? scanDataSourceFilterParams(
+      layout.flatMap((item) => (
+        isDashboardWidgetItem(item) && item.valueConfig ? [{ valueConfig: item.valueConfig }] : []
+      )),
+      dataSources,
+      filters,
+    )
+    : undefined;
   const incomingById = new Map(incoming.flatMap((item) => (item.id ? [[item.id, item] as const] : [])));
   const kept: UnifiedFilterDefinition[] = [];
   filters.forEach((filter) => {
-    const proposal = incomingById.get(filter.id);
+    const proposal = incomingById.get(filter.id)
+      || incoming.find((item) => !item.id && item.key === filter.key && (!item.type || item.type === filter.type));
     if (!proposal) {
       kept.push(filter);
       return;
     }
-    if (proposal.removed) return;
-    if (filterContractDigest(filter) === filterContractDigest(proposal)) {
-      kept.push({
-        ...filter,
-        order: readNumber(proposal.order) ?? filter.order,
-        inputConfig: readNormalizedFilterInput(
-          filter.key || filter.id,
-          proposal.inputConfig ?? filter.inputConfig,
-          warnings,
-        ) ?? filter.inputConfig,
+    if (proposal.removed) {
+      skips.push({
+        i: filter.id,
+        name: filter.name,
+        reason: 'filter-remove-ignored',
+        kept: true,
       });
+      kept.push(filter);
       return;
     }
-    kept.push(toFilterDefinition(proposal, filter.id, filter.order, warnings));
+    kept.push(patchFilterDefinition(filter, proposal, warnings));
   });
   const keptIds = new Set(kept.map((filter) => filter.id));
   let nextOrder = kept.reduce((maxOrder, filter) => Math.max(maxOrder, filter.order), -1) + 1;
   incoming.forEach((proposal) => {
     if (proposal.removed) return;
     if (proposal.id && keptIds.has(proposal.id)) return;
-    const id = allocateId(proposal.id, usedIds);
+    if (!proposal.id && kept.some((filter) => filter.key === proposal.key && (!proposal.type || filter.type === proposal.type))) {
+      return;
+    }
+    const match = scanned?.find((item) => item.key === proposal.key && (!proposal.type || item.type === proposal.type));
+    if (scanned && !match) {
+      skips.push({
+        i: proposal.id || proposal.key,
+        name: proposal.name || proposal.key,
+        reason: 'filter-unmatched',
+      });
+      return;
+    }
+    const id = allocateId(proposal.id || match?.id, usedIds);
     usedIds.add(id);
-    kept.push(toFilterDefinition(proposal, id, nextOrder, warnings));
+    kept.push(patchFilterDefinition({
+      ...toFilterDefinition(proposal, id, nextOrder, warnings),
+      ...(match ? { key: match.key, type: match.type } : {}),
+    }, proposal, warnings));
+    keptIds.add(id);
     nextOrder += 1;
   });
   return kept;
 };
 
-const defaultChanged = (previous: UnifiedFilterDefinition | undefined, next: UnifiedFilterDefinition) =>
-  stable(previous?.defaultValue ?? null) !== stable(next.defaultValue ?? null);
+const isEmptyFilterValue = (value: FilterValue) => (
+  value == null || value === '' || (Array.isArray(value) && value.length === 0)
+);
 
-const mergeFilterValues = (
+const runtimeFilterValues = (
   previousFilters: UnifiedFilterDefinition[],
   nextFilters: UnifiedFilterDefinition[],
   filterValues: Record<string, FilterValue>,
+  written: Record<string, FilterValue> | undefined,
 ) => {
-  const previousById = new Map(previousFilters.map((filter) => [filter.id, filter]));
-  const seeded: Record<string, FilterValue> = {};
+  const adjusted = applyChangedDefaultsIfStillOnPrevious(
+    previousFilters,
+    nextFilters,
+    filterValues,
+  ).values;
+  const synced = syncFilterValuesWithDefinitions(nextFilters, adjusted);
+  if (!written) return synced;
+  const next = { ...synced };
   nextFilters.forEach((filter) => {
-    const previous = previousById.get(filter.id);
-    if (!previous || defaultChanged(previous, filter)) {
-      if (filter.defaultValue !== undefined && filter.defaultValue !== null) {
-        seeded[filter.id] = filter.defaultValue;
-      }
-      return;
-    }
-    if (filterValues[filter.id] !== undefined) {
-      seeded[filter.id] = filterValues[filter.id];
-    }
+    if (!hasOwn(written, filter.id)) return;
+    next[filter.id] = isEmptyFilterValue(written[filter.id]) ? null : written[filter.id];
   });
-  return syncFilterValuesWithDefinitions(nextFilters, seeded);
+  return next;
+};
+
+export const preserveClearedFilterValues = (
+  synced: Record<string, FilterValue>,
+  applied: Record<string, FilterValue>,
+) => {
+  const next = { ...synced };
+  Object.entries(applied).forEach(([id, value]) => {
+    if (value === null) next[id] = null;
+  });
+  return next;
 };
 
 const packProposalWidgets = (widgets: DashboardProposalWidget[]): DashboardProposalWidget[] => {
@@ -823,9 +894,33 @@ export const applyDashboardProposal = (
   }));
   const proposalById = new Map(proposalWidgets.flatMap((item) => (item.i ? [[item.i, item] as const] : [])));
   const appliedIds = new Set<string>();
-  let incompleteNewChart = false;
   const warnings: string[] = [];
+  const skips: ProposalSkip[] = [];
+  const removedWidgets = input.layout.flatMap((item) => (
+    isDashboardWidgetItem(item) && removedWidgetIds.has(item.i)
+      ? [{ i: item.i, name: item.name }]
+      : []
+  ));
   const nextLayout: DashboardLayoutItem[] = [];
+
+  const skipWidget = (
+    proposal: DashboardProposalWidget,
+    reason: ProposalSkipReason,
+    stored?: DashboardWidgetLayoutItem,
+  ) => {
+    skips.push({
+      i: stored?.i || proposal.i,
+      name: stored?.name || (typeof proposal.name === 'string' ? proposal.name : undefined),
+      reason,
+      kept: Boolean(stored),
+      removed: stored || removedWidgets.length === 0 ? undefined : removedWidgets,
+    });
+  };
+
+  const keepStoredWidget = (item: DashboardWidgetLayoutItem) => {
+    const groupId = item.groupId && removedGroupIds.has(item.groupId) ? null : item.groupId;
+    return groupId === item.groupId ? item : { ...item, groupId };
+  };
 
   const groupIdFor = (
     storedGroupId: string | null | undefined,
@@ -863,8 +958,7 @@ export const applyDashboardProposal = (
     if (removedWidgetIds.has(item.i)) return;
     const proposal = proposalById.get(item.i);
     if (!proposal?.valueConfig) {
-      const groupId = item.groupId && removedGroupIds.has(item.groupId) ? null : item.groupId;
-      const kept = groupId === item.groupId ? item : { ...item, groupId };
+      const kept = keepStoredWidget(item);
       if (!proposal) {
         nextLayout.push(kept);
         return;
@@ -876,14 +970,6 @@ export const applyDashboardProposal = (
       return;
     }
     appliedIds.add(item.i);
-    if (
-      (proposal.valueConfig.chartType === 'radar' || proposal.valueConfig.chartType === 'cardList')
-      && item.valueConfig?.chartType !== proposal.valueConfig.chartType
-      && newChartMissingRequired(proposal.valueConfig)
-    ) {
-      incompleteNewChart = true;
-      return;
-    }
     if (isComposedValue(proposal.valueConfig) && activeOverlayFields(item.valueConfig).length > 0) {
       nextLayout.push(applyPosition({
         ...item,
@@ -892,12 +978,19 @@ export const applyDashboardProposal = (
       return;
     }
     const sameContract = sameChartAndSource(item.valueConfig, proposal.valueConfig);
+    const nextConfig = sameContract
+      ? overlayValueConfig(item.valueConfig || {}, proposal.valueConfig, warnings)
+      : materializeValueConfig(proposal.valueConfig);
+    const gap = requiredGap(nextConfig);
+    if (gap) {
+      nextLayout.push(keepStoredWidget(item));
+      skipWidget(proposal, gap, item);
+      return;
+    }
     nextLayout.push(applyPosition({
       ...item,
       groupId: groupIdFor(item.groupId, proposal),
-      valueConfig: sameContract
-        ? overlayValueConfig(item.valueConfig || {}, proposal.valueConfig, warnings)
-        : materializeValueConfig(proposal.valueConfig),
+      valueConfig: nextConfig,
     }, proposal));
   });
 
@@ -905,8 +998,9 @@ export const applyDashboardProposal = (
   proposalWidgets.forEach((proposal) => {
     if (proposal.i && appliedIds.has(proposal.i)) return;
     if (!proposal.valueConfig?.chartType) return;
-    if (newChartMissingRequired(proposal.valueConfig)) {
-      incompleteNewChart = true;
+    const gap = requiredGap(materializeValueConfig(proposal.valueConfig));
+    if (gap) {
+      skipWidget(proposal, gap);
       return;
     }
     const id = input.allocateId(proposal.i, usedIds);
@@ -954,14 +1048,17 @@ export const applyDashboardProposal = (
   });
 
   const proposalFilters = input.proposal.filters;
-  const filtersSpecified = Array.isArray(proposalFilters);
+  const filtersSpecified = Array.isArray(proposalFilters) && proposalFilters.length > 0;
   const filters = filtersSpecified
     ? enforceOptionsQueryGraph(mergeFilters(
       input.filters,
       proposalFilters,
+      nextLayout,
+      input.dataSources,
       usedIds,
       input.allocateId,
       warnings,
+      skips,
     ), warnings)
     : input.filters;
   const layoutWithQueryParams = sanitizeLayoutQueryParams(nextLayout, filters, warnings);
@@ -971,17 +1068,20 @@ export const applyDashboardProposal = (
   const refreshInterval = isCanvasRefreshIntervalMs(input.proposal.refreshInterval)
     ? input.proposal.refreshInterval
     : undefined;
-  if (incompleteNewChart) return { ok: false, reason: 'incomplete' };
+  const writtenValues = isRecord(input.proposal.filterValues)
+    ? input.proposal.filterValues as Record<string, FilterValue>
+    : undefined;
   return {
     ok: true,
     layout: layoutWithQueryParams,
     filters,
-    filterValues: filtersSpecified
-      ? mergeFilterValues(input.filters, filters, input.filterValues)
+    filterValues: filtersSpecified || writtenValues
+      ? runtimeFilterValues(input.filters, filters, input.filterValues, writtenValues)
       : input.filterValues,
     ...(otherConfig ? { otherConfig } : {}),
     ...(refreshInterval != null ? { refreshInterval } : {}),
     ...(warnings.length ? { warnings } : {}),
+    ...(skips.length ? { skips } : {}),
   };
 };
 

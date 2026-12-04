@@ -281,11 +281,20 @@ export const composedSourcesHardRefuse = (
   return null;
 };
 
-export const refuseComposedProposal = async (
-  layout: readonly { valueConfig?: ValueConfig }[],
+export interface ComposedLayoutRefusal {
+  index: number;
+  i?: string;
+  name?: string;
+  reason: 'query-failed' | 'no-overlap';
+}
+
+export const listComposedProposalRefusals = async (
+  layout: readonly { i?: string; id?: string; name?: string; valueConfig?: ValueConfig }[],
   loadRows: (source: ValueConfig) => Promise<MergeQueryPayload>,
-): Promise<'query-failed' | 'no-overlap' | null> => {
-  for (const item of layout) {
+): Promise<ComposedLayoutRefusal[]> => {
+  const refusals: ComposedLayoutRefusal[] = [];
+  for (let index = 0; index < layout.length; index += 1) {
+    const item = layout[index];
     const config = item.valueConfig;
     if (!config || config.chartType !== COMPOSED_LINE_BAR_CHART_TYPE || !Array.isArray(config.sources)) {
       continue;
@@ -297,9 +306,27 @@ export const refuseComposedProposal = async (
       loadRows(second as ValueConfig),
     ]);
     const reason = composedSourcesHardRefuse(config.sources, { initiator, partner });
-    if (reason) return reason;
+    if (!reason) continue;
+    refusals.push({
+      index,
+      i: item.i || item.id,
+      name: item.name,
+      reason,
+    });
   }
-  return null;
+  return refusals;
+};
+
+export const withoutRefusedComposedWidgets = <T extends { layout?: readonly unknown[] }>(
+  proposal: T,
+  refusals: readonly { index: number }[],
+): T => {
+  if (!proposal.layout || refusals.length === 0) return proposal;
+  const dropped = new Set(refusals.map((item) => item.index));
+  return {
+    ...proposal,
+    layout: proposal.layout.filter((_, index) => !dropped.has(index)),
+  };
 };
 
 export const commitMerge = (

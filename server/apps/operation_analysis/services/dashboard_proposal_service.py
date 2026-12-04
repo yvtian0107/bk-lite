@@ -1433,6 +1433,63 @@ def _take_layout_item(item, index: int, by_id: dict, state: dict) -> dict | None
     return _take_datasource_widget(item, config, chart_type, index, by_id, state["pending"], state["layout"])
 
 
+_SKIPPABLE_REQUIRED_GAPS = {
+    "radar": {"radar"},
+    "cardList": {"cardList.titleField", "cardList.leading.field"},
+}
+
+
+def _skippable_required_gap(failed: dict) -> dict | None:
+    """显式缺雷达指标或卡片标题时跳过这一张，不让整份方案失败。省略这些键仍放行。"""
+    if not isinstance(failed, dict) or failed.get("reason") != "incomplete_widget":
+        return None
+    pending = failed.get("pending") or []
+    if len(pending) != 1 or not isinstance(pending[0], dict):
+        return None
+    chart = pending[0].get("chartType")
+    missing = [item for item in pending[0].get("missing") or [] if isinstance(item, str)]
+    allowed = _SKIPPABLE_REQUIRED_GAPS.get(chart)
+    if not allowed or not any(item in allowed for item in missing):
+        return None
+    if chart == "cardList" and "cardList.titleField" not in missing:
+        reason = "card-leading-required"
+    elif chart == "cardList":
+        reason = "card-title-required"
+    else:
+        reason = "radar-required"
+    return {"reason": reason, "missing": missing}
+
+
+def _filters_without_deletion(proposal: dict, skipped: list) -> dict:
+    """[] 和 removed 都不删除筛选定义。空数组按没写处理。"""
+    if "filters" not in proposal:
+        return proposal
+    filters = proposal.get("filters")
+    if not isinstance(filters, list) or not filters:
+        return {key: value for key, value in proposal.items() if key != "filters"}
+    kept = []
+    for filt in filters:
+        if isinstance(filt, dict) and filt.get("removed") is True:
+            skipped.append(
+                {
+                    "i": filt.get("id") or filt.get("key"),
+                    "name": filt.get("name") or filt.get("key"),
+                    "reason": "filter-remove-ignored",
+                }
+            )
+            continue
+        if isinstance(filt, dict):
+            kept.append({key: value for key, value in filt.items() if key != "removed"})
+        else:
+            kept.append(filt)
+    cleaned = dict(proposal)
+    if kept:
+        cleaned["filters"] = kept
+    else:
+        cleaned.pop("filters", None)
+    return cleaned
+
+
 def _pack_prepared_proposal(proposal: dict, briefs: list[dict], by_id: dict, state: dict) -> dict:
     for filt in proposal.get("filters") or []:
         if not isinstance(filt, dict):
@@ -1453,19 +1510,36 @@ def _pack_prepared_proposal(proposal: dict, briefs: list[dict], by_id: dict, sta
     actionable = [item for item in packed if item.get("removed") is not True]
     if state["skipped_scene"] and not actionable and not state["removed_stubs"] and not state["lifted_groups"]:
         return {"ok": False, "reason": "chart_type", "pending": []}
+    proposal = _filters_without_deletion(proposal, state["skipped"])
     variable_issue = _check_data_variables(proposal, by_id)
     if variable_issue:
         return variable_issue
-    return {"ok": True, "proposal": _finish_proposal(proposal, packed, state["lifted_groups"]), "pending": []}
+    result = {"ok": True, "proposal": _finish_proposal(proposal, packed, state["lifted_groups"]), "pending": []}
+    if state["skipped"]:
+        result["skipped"] = state["skipped"]
+        result["pending"] = state["skipped"]
+    return result
 
 
 def _build_prepared_proposal(proposal: dict, briefs: list[dict]) -> dict:
     by_id = {brief.get("id"): brief for brief in briefs}
-    state = {"pending": [], "layout": [], "lifted_groups": [], "removed_stubs": [], "skipped_scene": False}
+    state = {"pending": [], "layout": [], "lifted_groups": [], "removed_stubs": [], "skipped_scene": False, "skipped": []}
     for index, item in enumerate(proposal.get("layout") or []):
         failed = _take_layout_item(item, index, by_id, state)
-        if failed:
-            return failed
+        if not failed:
+            continue
+        gap = _skippable_required_gap(failed) if isinstance(item, dict) else None
+        if gap:
+            state["skipped"].append(
+                {
+                    "i": item.get("i") or item.get("id"),
+                    "name": item.get("name"),
+                    "reason": gap["reason"],
+                    "missing": gap["missing"],
+                }
+            )
+            continue
+        return failed
     return _pack_prepared_proposal(proposal, briefs, by_id, state)
 
 

@@ -428,7 +428,9 @@ def test_timeline_radar_card_node_and_topology_follow_the_editor():
         _proposal([{"valueConfig": {"chartType": "radar", "dataSource": 12, "radar": {"indicators": []}}}]),
         [radar_source],
     )
-    assert empty_indicators["reason"] == "incomplete_widget"
+    assert empty_indicators["ok"] is True
+    assert empty_indicators["proposal"]["layout"] == []
+    assert empty_indicators["skipped"][0]["reason"] == "radar-required"
 
     bad_range = prepare_dashboard_proposal(
         _proposal(
@@ -462,7 +464,9 @@ def test_timeline_radar_card_node_and_topology_follow_the_editor():
         _proposal([{"valueConfig": {"chartType": "cardList", "dataSource": 13, "cardList": {"titleField": ""}}}]),
         [card_source],
     )
-    assert missing_card["reason"] == "incomplete_widget"
+    assert missing_card["ok"] is True
+    assert missing_card["proposal"]["layout"] == []
+    assert missing_card["skipped"][0]["reason"] == "card-title-required"
     card = prepare_dashboard_proposal(
         _proposal(
             [
@@ -560,7 +564,7 @@ def test_omitted_filters_stay_absent_and_groups_pass_through():
         ),
         [brief],
     )
-    assert cleared["proposal"]["filters"] == []
+    assert "filters" not in cleared["proposal"]
 
     grouped = prepare_dashboard_proposal(
         _proposal(
@@ -808,3 +812,38 @@ def test_line_bar_overlay_follows_the_editor():
     assert composed["ok"] is False
     assert composed["reason"] == "incomplete_widget"
     assert composed["pending"][0]["missing"] == ["overlay"]
+
+
+def test_one_incomplete_radar_does_not_drop_the_rest_or_delete_filters():
+    prepared = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "i": "radar-new",
+                    "name": "新雷达",
+                    "valueConfig": {"chartType": "radar", "dataSource": 12, "radar": {"indicators": []}},
+                },
+                {"i": "total", "valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["value"]}},
+            ],
+            filters=[
+                {"id": "region__string", "key": "region", "name": "区域", "removed": True},
+                {"id": "org__string", "key": "organization", "name": "组织", "enabled": False},
+            ],
+        ),
+        [
+            {
+                "id": 12,
+                "name": "雷达",
+                "chart_type": ["radar"],
+                "fields": [{"name": "metric", "type": "string"}, {"name": "score", "type": "number"}],
+                "params": [],
+            },
+            _single(),
+        ],
+    )
+    assert prepared["ok"] is True
+    assert [item["i"] for item in prepared["proposal"]["layout"]] == ["total"]
+    assert prepared["skipped"][0]["reason"] == "radar-required"
+    assert prepared["skipped"][0]["name"] == "新雷达"
+    assert prepared["proposal"]["filters"] == [{"id": "org__string", "key": "organization", "name": "组织", "enabled": False}]
+    assert any(item["reason"] == "filter-remove-ignored" for item in prepared["skipped"])

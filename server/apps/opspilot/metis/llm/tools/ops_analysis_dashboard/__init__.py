@@ -34,7 +34,8 @@ _SEARCH_HINT = (
     "组件 name 用 fields[].title 的中文，description 用 fields[].description，不要把英文字段名当成标题。"
     "chartType 必须属于该数据源的 chart_type。一张盘要混用目录里实际支持的 single、gauge、line、bar、pie、table、topN，不要全部做成 single。"
     "single 和 gauge 没有 scalarCalc 时 selectedFields 必须包含一个字段，不能为空。pie 的 dimensionField 与 valueField 成对。table 用 tableConfig.columns。"
-    "layout 是扁平数组，禁止 row、children。filters 不写就保留现有筛选，写 [] 才清空全部，非空列表按 id 合并，删除一条写 removed:true。groups 不写就保留分组。"
+    "layout 是扁平数组，禁止 row、children。filters 不写就保留筛选定义，写 [] 也不清空，不能用 removed 删除定义。"
+    "filterValues 写 null、空字符串或空数组才清空当前选中值。groups 不写就保留分组。"
     "画布固定 24 列。同一行 w 之和不得超过 24，且每个组件 x+w 不超过 24。已写好的坐标能放进 24 列就原样保留，不要再乘 2。"
     "一行 N 个时 w 为 24//N，不能整除时把余数分给靠前的组件。没写坐标的新组件按一行三个、每个宽 8 排列。用户说几列就按几列排。"
     "没有特别要求时，single 和 gauge 的 h 用 3，line、bar、pie、topN、table 的 h 用 4。用户指定某个组件高度时，按该数字写 h。"
@@ -306,7 +307,7 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
         "dataSource 只能填 search_data_sources 返回的数字 id，字段只能填该数据源 fields 里的 name。"
         "chartType 必须属于该数据源的 chart_type。composedLineBar 例外：它不要求数据源声明这个类型，sources 恰好两路，每路只能是 line 或 bar，并带上该路 dataSource 和完整字段映射，不能嵌套合成图。"
         "方案没写到的已有组件都留下，包括普通数据卡和合成图。拆开合成图时用原组件 i 写成一张折线或柱状，再写另一张。删除任何组件都写 removed:true，不能靠省略来删除。"
-        "新建合成图时，任一路查询失败或两类目没有交集，页面不会写入。部分重叠和单位不同仍会写入，不再另问确认。"
+        "合成图任一路查询失败或两类目没有交集时，只跳过这一张并提示，其余照常写入。部分重叠和单位不同直接写入，不弹确认。"
         "single、gauge 没有 scalarCalc 时 selectedFields 必须有一个字段。scalarCalc.method 可以是 count、avg、max、min、sum、latest，latest 还要 timeField。"
         "single 可写 descriptionField 和 singleStyle（showIcon、iconKey、iconPosition 为 left 或 right、iconSize、align）。"
         "gauge 可写 gaugeMin、gaugeMax、gaugeShape（semicircle 或 circle）。同时写了最小和最大时，最大必须大于最小。"
@@ -325,16 +326,21 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
         "multiValue 写 multiValueLabelField、multiValueValueField。"
         "eventTimeline 的 timeField 和 titleField 必填，description、category、status、link 可选，sortOrder 为 asc 或 desc，缺省 desc。"
         "radar 写 indicators，或同时写 arrayNameField 与 arrayValueField，可写 min、max。"
-        "新建雷达必须带上指标或成对的数组字段。改已有雷达时省略这些键表示保留。"
+        "新建雷达必须带上指标或成对的数组字段。缺了就不写入这张，其余照常写入。改已有雷达时省略这些键表示保留。"
+        "显式写成空指标则这张保持原样并提示。不要因为一张缺项让整份方案失败。"
         "cardList 的 titleField 必填，可写 leading、descriptionField、badgeField、trailingPrimaryField、trailingSecondaryField、layout。"
-        "新建卡片必须写 titleField。改已有卡片时省略 titleField 表示保留。"
+        "新建卡片必须写 titleField。前导 type 为 field 时 field 也不能空。缺了就不写入这张。"
+        "改已有卡片时省略 titleField 表示保留。显式写成空标题或空前导字段则保持原样并提示。"
         "nodeGraph 的 identityMode 为 ip 或 service。source、target、value 必填，service 还要 targetPort。"
         "topologyMap 只写数据源、查询参数、filterBindings 和标题链接，没有字段角色。"
         "interaction、singleStyle、scalarCalc、filterBindings 写了就覆盖，不写就保留。名称和说明可写，标题可以插入筛选变量。"
         "图表类型和数据源都不变时，没写的键留在画布上，即使改了字段角色或 descriptionField。换图表类型或换数据源才整份替换。"
         "画布 24 列，同一行宽度之和不得超过 24。没写坐标的新组件每个宽 8。已有坐标能放进 24 列就原样保留。"
         "没有特别要求时，single 和 gauge 的 h 用 3，其余图表 h 用 4。用户指定高度时按该数字写 h。"
-        "filters 不写就保留画布筛选，写 [] 才清空全部。非空列表按 id 合并：改已有、加新的，没写到的旧筛选留下。删除一条写 removed:true。"
+        "filters 不写就保留定义，写 [] 也不清空。可改已有项的 enabled、name、defaultValue、order、inputConfig，没写到的定义留下。"
+        "removed 不能删除筛选定义。新增定义的 key 必须是画布组件数据源上真实存在的参数，不能自造对不上的筛选项。"
+        "filterValues 是当前选中的值，不写就保留。某条 id 写 null、空字符串或空数组才清空该条当前值，不要靠改 defaultValue 假装清空。"
+        "filterBindings 写了就覆盖，不写就保留。组件是否跟随某条全局筛选看 filterBindings。"
         "groups 不写就保留分组和入组关系。新建或改名写入 groups 的 i 和 name。解散一组写 removed:true。组件 groupId 写了才入组，null 才移出。"
         "refreshInterval 只能是 0、60000、300000、600000，不写则保持原值。"
         "otherConfig.dataVariables 可写数据变量，字段是 id、name、dataSourceId、valueField、params、filterBindings、paramInputs。"
@@ -377,15 +383,12 @@ def prepare_dashboard_proposal(
 
     prepared = result.get("proposal")
     if result.get("ok") is True and isinstance(prepared, dict):
+        value = {"dashboardId": target_dashboard_id, "proposal": prepared}
+        if result.get("skipped"):
+            value["skips"] = result["skipped"]
         result = {
             **result,
-            "pageAction": {
-                "name": "dashboard_config_apply",
-                "value": {
-                    "dashboardId": target_dashboard_id,
-                    "proposal": prepared,
-                },
-            },
+            "pageAction": {"name": "dashboard_config_apply", "value": value},
         }
     hint = None
     if result.get("reason") in {"schema", "layout"}:
@@ -410,6 +413,8 @@ def prepare_dashboard_proposal(
         hint = "groups 必须是对象数组。不改分组时不要写 groups。"
     elif result.get("ok") is False:
         hint = "方案未应用。根据 reason 和 pending 修正对应组件后再调用，禁止原样重试，也不要换成未检索到的 id。"
+    elif result.get("ok") is True and result.get("skipped") and isinstance(result.get("pageAction"), dict):
+        hint = "部分组件因缺必填没有放进将要应用的方案，原因在 skipped，页面也会提示。其余已经返回页面应用动作。不要把被跳过的组件原样再提交。"
     elif result.get("ok") is True and isinstance(result.get("pageAction"), dict):
         hint = _PROPOSAL_APPLIED_HINT
     data = result if result.get("ok") is True else _model_failure(result)

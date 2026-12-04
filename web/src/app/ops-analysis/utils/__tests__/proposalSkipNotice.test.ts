@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import zh from '@/app/ops-analysis/locales/zh.json';
+import { explainProposalSkips, proposalSkipMessageParts } from '@/app/ops-analysis/utils/proposalSkipNotice';
+
+const translate = (key: string, values: Record<string, string>) => {
+  const [section, name] = key.split('.');
+  const catalog = zh as Record<string, Record<string, string>>;
+  const template = catalog[section]?.[name] || '';
+  return template.replace(/\{(\w+)\}/g, (_, token: string) => values[token] ?? '');
+};
+
+const sentence = (skip: Parameters<typeof proposalSkipMessageParts>[0]) => (
+  proposalSkipMessageParts(skip).map((part) => translate(part.key, part.values)).join('')
+);
+
+test('a skipped new chart names the card, the reason, and a card that was removed', () => {
+  const text = sentence({
+    i: 'radar-new',
+    name: '新雷达',
+    reason: 'radar-required',
+    kept: false,
+    removed: [{ i: 'old-line', name: '旧趋势' }],
+  });
+  assert.match(text, /新雷达 \(radar-new\)/);
+  assert.match(text, /缺少指标或成对的数组字段，没有加上/);
+  assert.match(text, /旧趋势 \(old-line\) 已被去掉/);
+});
+
+test('an existing card that stays unchanged says it was not modified', () => {
+  const text = sentence({
+    i: 'trend-1',
+    name: '趋势',
+    reason: 'radar-required',
+    kept: true,
+  });
+  assert.match(text, /趋势 \(trend-1\)/);
+  assert.match(text, /没有改上，仍保持原样/);
+  assert.equal(text.includes('已被去掉'), false);
+});
+
+test('prepare skips are explained against the canvas before they are shown', () => {
+  const explained = explainProposalSkips(
+    [{ i: 'radar-new', name: '新雷达', reason: 'radar-required' }],
+    [{ i: 'old-line', name: '旧趋势' }],
+    {
+      layout: [
+        { i: 'old-line', removed: true },
+        { i: 'radar-new', name: '新雷达' },
+      ],
+    },
+  );
+  assert.equal(explained[0]?.kept, false);
+  assert.deepEqual(explained[0]?.removed, [{ i: 'old-line', name: '旧趋势' }]);
+  assert.match(sentence(explained[0]), /没有加上/);
+  assert.match(sentence(explained[0]), /已被去掉/);
+
+  const filterOnly = explainProposalSkips(
+    [{ i: 'not_a_param', name: '虚构', reason: 'filter-unmatched' }],
+    [{ i: 'old-line', name: '旧趋势' }],
+    { layout: [{ i: 'old-line', removed: true }] },
+  );
+  assert.equal(filterOnly[0]?.removed, undefined);
+  assert.equal(sentence(filterOnly[0]).includes('已被去掉'), false);
+});

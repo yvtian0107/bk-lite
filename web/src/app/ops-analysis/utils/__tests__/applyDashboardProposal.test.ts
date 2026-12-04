@@ -254,7 +254,7 @@ test('keeps omitted config when only a field role changes on the same chart and 
   );
 });
 
-test('refuses a new radar or card that the component save would reject', () => {
+test('writes the valid cards and skips a new radar or card that is missing required fields', () => {
   const radar = applyDashboardProposal({
     layout: layout(),
     filters: [],
@@ -262,15 +262,25 @@ test('refuses a new radar or card that the component save would reject', () => {
     allocateId,
     proposal: {
       schemaVersion: '1.0',
-      layout: [{
-        i: 'radar-new',
-        valueConfig: { chartType: 'radar', dataSource: 12, radar: { max: 80 } },
-      }],
+      layout: [
+        {
+          i: 'radar-new',
+          name: '新雷达',
+          valueConfig: { chartType: 'radar', dataSource: 12, radar: { max: 80 } },
+        },
+        { i: 'bare-line', name: '空折线', valueConfig: { chartType: 'line', dataSource: 1 } },
+      ],
     },
   });
-  assert.equal(radar.ok, false);
-  if (radar.ok) return;
-  assert.equal(radar.reason, 'incomplete');
+  assert.equal(radar.ok, true);
+  if (!radar.ok) return;
+  assert.equal(radar.layout.some((item) => item.i === 'radar-new'), false);
+  assert.equal(radar.layout.some((item) => item.i === 'bare-line'), true);
+  assert.equal(radar.layout.some((item) => item.i === 'card-1'), true);
+  assert.equal(radar.skips?.[0]?.i, 'radar-new');
+  assert.equal(radar.skips?.[0]?.name, '新雷达');
+  assert.equal(radar.skips?.[0]?.reason, 'radar-required');
+  assert.equal(radar.skips?.[0]?.kept, false);
 
   const card = applyDashboardProposal({
     layout: layout(),
@@ -281,11 +291,15 @@ test('refuses a new radar or card that the component save would reject', () => {
       schemaVersion: '1.0',
       layout: [{
         i: 'cards-new',
+        name: '新卡片',
         valueConfig: { chartType: 'cardList', dataSource: 12 },
       }],
     },
   });
-  assert.equal(card.ok, false);
+  assert.equal(card.ok, true);
+  if (!card.ok) return;
+  assert.equal(card.layout.some((item) => item.i === 'cards-new'), false);
+  assert.equal(card.skips?.[0]?.reason, 'card-title-required');
 
   const leading = applyDashboardProposal({
     layout: [],
@@ -304,7 +318,10 @@ test('refuses a new radar or card that the component save would reject', () => {
       }],
     },
   });
-  assert.equal(leading.ok, false);
+  assert.equal(leading.ok, true);
+  if (!leading.ok) return;
+  assert.equal(leading.layout.some((item) => item.i === 'cards-leading'), false);
+  assert.equal(leading.skips?.[0]?.reason, 'card-leading-required');
 
   const converted = applyDashboardProposal({
     layout: [{
@@ -327,7 +344,15 @@ test('refuses a new radar or card that the component save would reject', () => {
       }],
     },
   });
-  assert.equal(converted.ok, false);
+  assert.equal(converted.ok, true);
+  if (!converted.ok) return;
+  const trend = converted.layout.find((item) => item.i === 'trend-1');
+  assert.equal(trend && 'valueConfig' in trend && trend.valueConfig?.chartType, 'line');
+  assert.equal(trend && 'valueConfig' in trend && trend.valueConfig?.valueField, 'requests');
+  assert.equal(converted.skips?.[0]?.i, 'trend-1');
+  assert.equal(converted.skips?.[0]?.name, '趋势');
+  assert.equal(converted.skips?.[0]?.reason, 'radar-required');
+  assert.equal(converted.skips?.[0]?.kept, true);
 
   const line = applyDashboardProposal({
     layout: [],
@@ -376,6 +401,76 @@ test('refuses a new radar or card that the component save would reject', () => {
     [{ key: 'cpu', label: 'CPU' }],
   );
   assert.equal(kept && 'valueConfig' in kept && kept.valueConfig?.radar?.max, 80);
+  assert.equal(existing.skips, undefined);
+
+  const emptied = applyDashboardProposal({
+    layout: [{
+      i: 'radar-1',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 6,
+      name: '雷达',
+      valueConfig: {
+        chartType: 'radar',
+        dataSource: 12,
+        radar: { indicators: [{ key: 'cpu', label: 'CPU' }], max: 100 },
+      },
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'radar-1',
+        name: '改名',
+        valueConfig: { chartType: 'radar', dataSource: 12, radar: { indicators: [] } },
+      }],
+    },
+  });
+  assert.equal(emptied.ok, true);
+  if (!emptied.ok) return;
+  const unchanged = emptied.layout.find((item) => item.i === 'radar-1');
+  assert.equal(unchanged && 'name' in unchanged && unchanged.name, '雷达');
+  assert.deepEqual(
+    unchanged && 'valueConfig' in unchanged ? unchanged.valueConfig?.radar?.indicators : undefined,
+    [{ key: 'cpu', label: 'CPU' }],
+  );
+  assert.equal(emptied.skips?.[0]?.reason, 'radar-required');
+  assert.equal(emptied.skips?.[0]?.kept, true);
+
+  const replaced = applyDashboardProposal({
+    layout: [{
+      i: 'old-line',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 6,
+      name: '旧趋势',
+      valueConfig: { chartType: 'line', dataSource: 1, dimensionField: 'day', valueField: 'requests' },
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [
+        { i: 'old-line', removed: true },
+        {
+          i: 'radar-new',
+          name: '新雷达',
+          valueConfig: { chartType: 'radar', dataSource: 12, radar: { max: 80 } },
+        },
+      ],
+    },
+  });
+  assert.equal(replaced.ok, true);
+  if (!replaced.ok) return;
+  assert.equal(replaced.layout.some((item) => item.i === 'old-line'), false);
+  assert.equal(replaced.layout.some((item) => item.i === 'radar-new'), false);
+  assert.equal(replaced.skips?.[0]?.reason, 'radar-required');
+  assert.deepEqual(replaced.skips?.[0]?.removed, [{ i: 'old-line', name: '旧趋势' }]);
 });
 
 test('merges a non-empty filter list by id and deletes only removed', () => {
@@ -427,8 +522,57 @@ test('merges a non-empty filter list by id and deletes only removed', () => {
   });
   assert.equal(deleted.ok, true);
   if (!deleted.ok) return;
-  assert.equal(deleted.filters.some((item) => item.id === 'filter_region'), false);
+  assert.equal(deleted.filters.some((item) => item.id === 'filter_region'), true);
   assert.equal(deleted.filters.some((item) => item.id === 'filter_organization'), true);
+  assert.equal(deleted.skips?.some((item) => item.reason === 'filter-remove-ignored' && item.i === 'filter_region'), true);
+});
+
+test('adds a filter only when a canvas data source declares that parameter', () => {
+  const dataSources = [{
+    id: 23,
+    name: '资产',
+    params: [{ name: 'region', type: 'string', filterType: 'filter', alias_name: '区域' }],
+  }];
+  const proposalLayout = [{
+    i: 'card-1',
+    valueConfig: { chartType: 'single' as const, dataSource: 23, selectedFields: ['value'] },
+  }];
+  const added = applyDashboardProposal({
+    layout: layout(),
+    filters: filters(),
+    filterValues: {},
+    allocateId,
+    dataSources,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: proposalLayout,
+      filters: [{ key: 'region', name: '区域', type: 'string', enabled: true }],
+    },
+  });
+  assert.equal(added.ok, true);
+  if (!added.ok) return;
+  assert.equal(added.filters.some((item) => item.key === 'region' && item.id === 'region__string'), true);
+  assert.equal(added.filters.some((item) => item.id === 'filter_organization'), true);
+
+  const invented = applyDashboardProposal({
+    layout: layout(),
+    filters: filters(),
+    filterValues: { filter_organization: 'org-live' },
+    allocateId,
+    dataSources,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: proposalLayout,
+      filters: [{ key: 'not_a_param', name: '虚构', type: 'string' }],
+    },
+  });
+  assert.equal(invented.ok, true);
+  if (!invented.ok) return;
+  assert.equal(invented.filters.some((item) => item.key === 'not_a_param'), false);
+  assert.equal(invented.filters.some((item) => item.id === 'filter_organization'), true);
+  assert.equal(invented.filterValues.filter_organization, 'org-live');
+  assert.equal(invented.skips?.[0]?.reason, 'filter-unmatched');
+  assert.equal(invented.skips?.[0]?.name, '虚构');
 });
 
 test('keeps an ordinary card the proposal does not mention and deletes only removed', () => {
@@ -519,8 +663,9 @@ test('replaces the widget config when the chart contract changes and drops omitt
   const card = result.layout.find((item) => item.i === 'card-1');
   assert.equal(card && 'valueConfig' in card && card.valueConfig?.chartType, 'pie');
   assert.equal(card && 'valueConfig' in card && card.valueConfig?.decimalPlaces, undefined);
-  assert.equal(result.filters.length, 0);
-  assert.equal(result.filterValues.filter_organization, undefined);
+  assert.equal(result.filters.length, 1);
+  assert.equal(result.filters[0].id, 'filter_organization');
+  assert.equal(result.filterValues.filter_organization, 'org-live');
   assert.ok(result.layout.some((item) => item.i === 'topo-1'));
 });
 
@@ -561,7 +706,45 @@ test('adds a root widget and switches the current filter value when the default 
   if (!result.ok) return;
   const pie = result.layout.find((item) => item.i === 'pie-1');
   assert.equal(pie && 'groupId' in pie && pie.groupId, null);
-  assert.equal(result.filterValues.filter_organization, 'org-002');
+  assert.equal(result.filterValues.filter_organization, 'org-live');
+
+  const stillOnDefault = applyDashboardProposal({
+    layout: layout(),
+    filters: filters(),
+    filterValues: { filter_organization: 'org-001' },
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-1',
+        valueConfig: { chartType: 'single', dataSource: 23, selectedFields: ['value'] },
+      }],
+      filters: [{ ...filters()[0], defaultValue: 'org-002' }],
+    },
+  });
+  assert.equal(stillOnDefault.ok, true);
+  if (!stillOnDefault.ok) return;
+  assert.equal(stillOnDefault.filterValues.filter_organization, 'org-002');
+
+  const cleared = applyDashboardProposal({
+    layout: layout(),
+    filters: filters(),
+    filterValues: { filter_organization: 'org-live' },
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-1',
+        valueConfig: { chartType: 'single', dataSource: 23, selectedFields: ['value'] },
+      }],
+      filterValues: { filter_organization: null },
+    },
+  });
+  assert.equal(cleared.ok, true);
+  if (!cleared.ok) return;
+  assert.equal(cleared.filters[0].id, 'filter_organization');
+  assert.equal(cleared.filters[0].defaultValue, 'org-001');
+  assert.equal(cleared.filterValues.filter_organization, null);
 });
 
 test('rejects a proposal whose schema version is not 1.0', () => {
