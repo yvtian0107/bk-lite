@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -366,13 +367,30 @@ def search_briefs(requirements: list[dict], briefs: list[dict], *, limit_per_req
     return chosen
 
 
+def _clean_text(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _add_field_name(names: set[str], value) -> None:
+    if isinstance(value, str) and value.strip():
+        names.add(value.strip())
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                names.add(item.strip())
+            elif isinstance(item, dict) and item.get("field"):
+                names.add(str(item["field"]).strip())
+
+
 def _widget_fields(config: dict) -> set[str]:
-    names = set()
+    names: set[str] = set()
     for key in (
         "selectedFields",
         "descriptionField",
         "dimensionField",
         "valueField",
+        "valueFields",
+        "seriesField",
         "topNLabelField",
         "topNValueField",
         "multiValueLabelField",
@@ -380,16 +398,309 @@ def _widget_fields(config: dict) -> set[str]:
         "nodeGraphSourceField",
         "nodeGraphTargetField",
         "nodeGraphValueField",
+        "nodeGraphTargetPortField",
+        "pieScalarFields",
+        "overlayFields",
+        "overlaySeriesField",
     ):
-        value = config.get(key)
-        if isinstance(value, list):
-            names.update(str(item) for item in value if item)
-        elif value:
-            names.add(str(value))
+        _add_field_name(names, config.get(key))
+    calc = config.get("scalarCalc")
+    if isinstance(calc, dict):
+        _add_field_name(names, calc.get("field"))
+        _add_field_name(names, calc.get("timeField"))
     for column in (config.get("tableConfig") or {}).get("columns") or []:
-        if isinstance(column, dict) and column.get("key"):
+        if isinstance(column, dict) and column.get("key") and column.get("removed") is not True:
             names.add(str(column["key"]))
+    timeline = config.get("eventTimeline")
+    if isinstance(timeline, dict):
+        for key in ("timeField", "titleField", "descriptionField", "categoryField", "statusField", "linkField"):
+            _add_field_name(names, timeline.get(key))
+    radar = config.get("radar")
+    if isinstance(radar, dict):
+        _add_field_name(names, radar.get("arrayNameField"))
+        _add_field_name(names, radar.get("arrayValueField"))
+    card = config.get("cardList")
+    if isinstance(card, dict):
+        for key in ("titleField", "descriptionField", "badgeField", "trailingPrimaryField", "trailingSecondaryField"):
+            _add_field_name(names, card.get(key))
+        leading = card.get("leading")
+        if isinstance(leading, dict):
+            _add_field_name(names, leading.get("field"))
     return names
+
+
+def _proposal_grid_columns() -> int:
+    raw = load_widget_capabilities().get("gridColumns")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+        return raw
+    return 24
+
+
+_SCALAR_METHODS = frozenset({"count", "avg", "max", "min", "sum", "latest"})
+
+_OVERLAY_KEYS = (
+    "overlayFields",
+    "overlaySeriesField",
+    "overlayRightAxis",
+    "overlayUnit",
+    "overlayUnitId",
+    "overlayConversionFactor",
+    "overlayDecimalPlaces",
+)
+
+
+def _string_list(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    names = []
+    for item in raw:
+        text = item.strip() if isinstance(item, str) else ""
+        if text and text not in names:
+            names.append(text)
+    return names
+
+
+def _overlay_value_fields(config: dict) -> list[str]:
+    dimension = _clean_text(config.get("dimensionField"))
+    return [field for field in _string_list(config.get("overlayFields")) if field != dimension]
+
+
+def _has_overlay_key(config: dict) -> bool:
+    return any(key in config for key in _OVERLAY_KEYS)
+
+
+def _overlay_issue(config: dict, chart_type: str) -> str | None:
+    """跟编辑器保存同一条叠加规则。空的 overlayFields 是明确清空，不是缺字段。"""
+    if not _has_overlay_key(config):
+        return None
+    if chart_type not in {"line", "bar"}:
+        return "overlay"
+    # 没写 overlayFields 是局部修改，画布上的叠加列由页面保留。
+    if "overlayFields" not in config:
+        return None
+    fields = _overlay_value_fields(config)
+    if not fields:
+        return None
+    if _line_bar_issue(config, require_complete=True):
+        return "mapping"
+    raw_series = _clean_text(config.get("overlaySeriesField"))
+    dimension = _clean_text(config.get("dimensionField"))
+    series = "" if raw_series and (raw_series == dimension or raw_series in fields) else raw_series
+    if len(fields) >= 2 and series:
+        return "overlay_series_conflict"
+    return None
+
+
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
+def _normalize_overlay(config: dict, chart_type: str) -> None:
+    """没有叠加数值时不留下这 7 个键。右轴没打开时不写右轴单位。"""
+    if chart_type not in {"line", "bar"} or not _has_overlay_key(config):
+        return
+    axis_written = "overlayRightAxis" in config
+    right_axis = config.get("overlayRightAxis") is True
+    if "overlayFields" not in config:
+        if axis_written and not right_axis:
+            config["overlayRightAxis"] = False
+            for key in ("overlayUnit", "overlayUnitId", "overlayConversionFactor", "overlayDecimalPlaces"):
+                config.pop(key, None)
+        return
+    fields = _overlay_value_fields(config)
+    explicit = True
+    raw_series_value = config.get("overlaySeriesField")
+    series_explicitly_blank = isinstance(raw_series_value, str) and not raw_series_value.strip()
+    raw_series = _clean_text(raw_series_value)
+    unit = _clean_text(config.get("overlayUnit"))
+    unit_id = _clean_text(config.get("overlayUnitId"))
+    conversion = _finite_number(config.get("overlayConversionFactor"))
+    places = _finite_number(config.get("overlayDecimalPlaces"))
+    for key in _OVERLAY_KEYS:
+        config.pop(key, None)
+    if not fields:
+        if explicit:
+            config["overlayFields"] = []
+        return
+    config["overlayFields"] = fields
+    dimension = _clean_text(config.get("dimensionField"))
+    series = "" if not raw_series or raw_series == dimension or raw_series in fields else raw_series
+    if series:
+        config["overlaySeriesField"] = series
+    elif series_explicitly_blank:
+        # 只有空字符串才是明确清掉系列。丢掉这个键会被页面当成省略，旧系列会留下来。
+        # 撞上类目或叠加列的值、以及非字符串，都不当成清空。
+        config["overlaySeriesField"] = ""
+    if not right_axis:
+        if axis_written:
+            config["overlayRightAxis"] = False
+        return
+    config["overlayRightAxis"] = True
+    if unit:
+        config["overlayUnit"] = unit
+    if unit_id:
+        config["overlayUnitId"] = unit_id
+    if conversion is not None:
+        config["overlayConversionFactor"] = conversion
+    if places is not None:
+        config["overlayDecimalPlaces"] = places
+
+
+def _line_bar_issue(config: dict, *, require_complete: bool) -> str | None:
+    """跟编辑器的折线/柱状映射同一条规则：空映射可以留下，写了一半或系列冲突则拒绝。"""
+    dimension = _clean_text(config.get("dimensionField"))
+    listed = isinstance(config.get("valueFields"), list)
+    values = [item.strip() for item in config.get("valueFields") or [] if isinstance(item, str) and item.strip()] if listed else []
+    legacy = _clean_text(config.get("valueField"))
+    if not values and not listed and legacy:
+        values = [legacy]
+    raw_series = _clean_text(config.get("seriesField"))
+    series = "" if raw_series and (raw_series == dimension or raw_series in values) else raw_series
+    if not (dimension or values or raw_series):
+        return "mapping" if require_complete else None
+    if len(values) >= 2 and series:
+        return "series_conflict"
+    if not dimension or not values:
+        return "mapping"
+    return None
+
+
+def _numbers_out_of_order(minimum, maximum) -> bool:
+    if isinstance(minimum, bool) or isinstance(maximum, bool):
+        return False
+    if not isinstance(minimum, (int, float)) or not isinstance(maximum, (int, float)):
+        return False
+    return maximum <= minimum
+
+
+def _scalar_gaps(config: dict, chart_type: str) -> list[str]:
+    raw = config.get("selectedFields")
+    selected = [item.strip() for item in raw if isinstance(item, str) and item.strip()] if isinstance(raw, list) else []
+    if isinstance(raw, str) and raw.strip():
+        selected = [raw.strip()]
+    calc = config.get("scalarCalc") if isinstance(config.get("scalarCalc"), dict) else {}
+    method = _clean_text(calc.get("method")) if calc else ""
+    gaps = []
+    if method and method not in _SCALAR_METHODS:
+        gaps.append("scalarCalc.method")
+    elif method == "latest" and not _clean_text(calc.get("timeField")):
+        gaps.append("scalarCalc.timeField")
+    elif not method and not selected:
+        gaps.append("selectedFields")
+    if chart_type != "gauge":
+        return gaps
+    if config.get("gaugeShape") not in (None, "", "semicircle", "circle"):
+        gaps.append("gaugeShape")
+    if _numbers_out_of_order(config.get("gaugeMin"), config.get("gaugeMax")):
+        gaps.append("gaugeMax")
+    return gaps
+
+
+def _pie_gaps(config: dict) -> list[str]:
+    gaps = []
+    if bool(_clean_text(config.get("dimensionField"))) != bool(_clean_text(config.get("valueField"))):
+        gaps.append("pie")
+    scalar = config.get("pieScalarFields")
+    if isinstance(scalar, list):
+        filled = [item for item in scalar if isinstance(item, dict) and _clean_text(item.get("field"))]
+        if len(filled) == 1:
+            gaps.append("pieScalarFields")
+    return gaps
+
+
+def _table_gaps(config: dict) -> list[str]:
+    table = config.get("tableConfig") if isinstance(config.get("tableConfig"), dict) else {}
+    visible = [
+        column
+        for column in table.get("columns") or []
+        if isinstance(column, dict) and _clean_text(column.get("key")) and column.get("visible") is not False and column.get("removed") is not True
+    ]
+    return ["tableConfig.columns"] if not visible else []
+
+
+def _timeline_gaps(config: dict) -> list[str]:
+    timeline = config.get("eventTimeline") if isinstance(config.get("eventTimeline"), dict) else {}
+    gaps = []
+    if not _clean_text(timeline.get("timeField")):
+        gaps.append("eventTimeline.timeField")
+    if not _clean_text(timeline.get("titleField")):
+        gaps.append("eventTimeline.titleField")
+    if timeline.get("sortOrder") not in (None, "", "asc", "desc"):
+        gaps.append("eventTimeline.sortOrder")
+    return gaps
+
+
+def _radar_gaps(config: dict) -> list[str]:
+    if not isinstance(config.get("radar"), dict):
+        return []
+    radar = config["radar"]
+    indicators = [item for item in radar.get("indicators") or [] if isinstance(item, dict) and _clean_text(item.get("key"))]
+    array_name = _clean_text(radar.get("arrayNameField"))
+    array_value = _clean_text(radar.get("arrayValueField"))
+    gaps = []
+    if "indicators" in radar and not indicators and not (array_name and array_value):
+        gaps.append("radar")
+    elif bool(array_name) != bool(array_value) and not indicators:
+        gaps.append("radar")
+    if _numbers_out_of_order(radar.get("min"), radar.get("max")):
+        gaps.append("radar.max")
+    return gaps
+
+
+def _card_list_gaps(config: dict) -> list[str]:
+    if not isinstance(config.get("cardList"), dict):
+        return []
+    card = config["cardList"]
+    gaps = []
+    if "titleField" in card and not _clean_text(card.get("titleField")):
+        gaps.append("cardList.titleField")
+    leading = card.get("leading") if isinstance(card.get("leading"), dict) else {}
+    if leading.get("type") == "field" and not _clean_text(leading.get("field")):
+        gaps.append("cardList.leading.field")
+    return gaps
+
+
+def _node_graph_gaps(config: dict) -> list[str]:
+    mode = _clean_text(config.get("nodeGraphIdentityMode")) or "ip"
+    gaps = []
+    if mode not in {"ip", "service"}:
+        gaps.append("nodeGraphIdentityMode")
+    for key in ("nodeGraphSourceField", "nodeGraphTargetField", "nodeGraphValueField"):
+        if not _clean_text(config.get(key)):
+            gaps.append(key)
+    if mode == "service" and not _clean_text(config.get("nodeGraphTargetPortField")):
+        gaps.append("nodeGraphTargetPortField")
+    return gaps
+
+
+def _editor_gaps(config: dict, chart_type: str) -> list[str]:
+    """编辑器保存会拒绝的字段。推不出角色的 topN、空的折线/饼图仍按现有补全结果放行。"""
+    if chart_type in {"single", "gauge"}:
+        return _scalar_gaps(config, chart_type)
+    if chart_type not in {"line", "bar"} and _has_overlay_key(config):
+        return ["overlay"]
+    if chart_type in {"line", "bar"}:
+        issue = _line_bar_issue(config, require_complete=False)
+        if issue:
+            return [issue]
+        overlay = _overlay_issue(config, chart_type)
+        return [overlay] if overlay else []
+    checks = {
+        "pie": _pie_gaps,
+        "table": _table_gaps,
+        "eventTable": _table_gaps,
+        "multiValue": lambda item: ["multiValue"]
+        if not _clean_text(item.get("multiValueLabelField")) or not _clean_text(item.get("multiValueValueField"))
+        else [],
+        "eventTimeline": _timeline_gaps,
+        "radar": _radar_gaps,
+        "cardList": _card_list_gaps,
+        "nodeGraph": _node_graph_gaps,
+    }
+    checker = checks.get(chart_type)
+    return checker(config) if checker else []
 
 
 def _param_labels(declared: dict) -> set[str]:
@@ -412,7 +723,7 @@ def _clear_label_used_as_value(current: dict, declared: dict) -> None:
         current["value"] = None
 
 
-def _normalize_table_columns(config: dict) -> None:
+def _normalize_table_columns(config: dict, chart_type: str) -> None:
     table = config.get("tableConfig")
     if not isinstance(table, dict):
         return
@@ -423,14 +734,17 @@ def _normalize_table_columns(config: dict) -> None:
     for index, column in enumerate(columns):
         if not isinstance(column, dict) or not column.get("key"):
             continue
-        normalized.append(
-            {
-                **column,
-                "title": column.get("title") or column["key"],
-                "visible": True if column.get("visible") is None else column.get("visible"),
-                "order": index if column.get("order") is None else column.get("order"),
-            }
-        )
+        item = {
+            **column,
+            "title": column.get("title") or column["key"],
+            "visible": True if column.get("visible") is None else column.get("visible"),
+            "order": index if column.get("order") is None else column.get("order"),
+        }
+        if chart_type == "eventTable":
+            item.pop("cellType", None)
+            item.pop("valueMappings", None)
+            item.pop("cellThresholdColors", None)
+        normalized.append(item)
     config["tableConfig"] = {**table, "columns": normalized}
 
 
@@ -707,6 +1021,408 @@ def _apply_display_format(config: dict, source: dict) -> None:
         config["decimalPlaces"] = 0
 
 
+def _complete_declared_params(provided: dict, source: dict, index: int, by_id: dict) -> tuple[list, list]:
+    params = []
+    pending = []
+    for declared in source.get("params") or []:
+        if not isinstance(declared, dict) or not declared.get("name"):
+            continue
+        current = dict(provided.get(declared["name"]) or {})
+        current["name"] = declared["name"]
+        current.setdefault("alias_name", declared.get("alias_name"))
+        current.setdefault("type", declared.get("type"))
+        current.setdefault("filterType", declared.get("filterType"))
+        current.setdefault("required", declared.get("required"))
+        if declared.get("inputConfig") and not isinstance(current.get("inputConfig"), dict):
+            current["inputConfig"] = declared.get("inputConfig")
+        _clear_label_used_as_value(current, declared)
+        if current.get("value") in (None, "") and declared.get("default") not in (None, ""):
+            current["value"] = declared.get("default")
+        if declared.get("filterType") == "fixed" and declared.get("default") not in (None, ""):
+            current["value"] = declared.get("default")
+        if current.get("value") in (None, ""):
+            choices = static_param_choices(declared)
+            if choices:
+                current["value"] = choices[0]["value"]
+        if declared.get("required") and current.get("value") in (None, "") and declared.get("filterType") != "filter":
+            pending.append({"index": index, "reason": "required_param", "name": declared["name"]})
+        params.append(current)
+    return params, pending
+
+
+def _strip_invalid_options_source(config: dict, by_id: dict, skipped: list, ident, name) -> bool:
+    """选项源 id 或字段不合法时只去掉这次的 optionsSource。其它 inputConfig 留下。"""
+    if not isinstance(config, dict) or not _dynamic_source_error(config, by_id):
+        return False
+    config.pop("optionsSource", None)
+    skipped.append({"i": ident, "name": name, "reason": "options-source-invalid"})
+    return True
+
+
+def _static_value_token(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, (int, float)):
+        return str(value)
+    return None
+
+
+def _static_options_invalid(config) -> bool:
+    if not isinstance(config, dict):
+        return False
+    source = config.get("optionsSource")
+    if not isinstance(source, dict) or source.get("type") != "static":
+        return False
+    items = source.get("staticItems")
+    if not isinstance(items, list) or not items:
+        return True
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            return True
+        label = item.get("label")
+        if not isinstance(label, str) or not label.strip():
+            return True
+        token = _static_value_token(item.get("value"))
+        if token is None or token in seen:
+            return True
+        seen.add(token)
+    return False
+
+
+def _clean_written_input(config, by_id: dict, skipped: list, ident, name, *, filter_param: bool) -> None:
+    """非法动态源、不完整自定义选项和不能开的组件内切换只剥这一处。"""
+    if not isinstance(config, dict):
+        return
+    if _strip_invalid_options_source(config, by_id, skipped, ident, name):
+        pass
+    elif _static_options_invalid(config):
+        config.pop("optionsSource", None)
+        skipped.append({"i": ident, "name": name, "reason": "static-options-invalid"})
+    if config.get("componentSwitch") is True:
+        control = config.get("control")
+        if filter_param:
+            reason = "component-switch-unsupported"
+        elif control not in {"select", "radio"}:
+            reason = "component-switch-control"
+        else:
+            reason = None
+        if reason:
+            # 删键会被页面当成省略并写回画布上的旧开关。显式 false 才是关掉。
+            config["componentSwitch"] = False
+            skipped.append({"i": ident, "name": name, "reason": reason})
+
+
+def _strip_param_options_sources(params, by_id: dict, skipped: list, owner_i) -> None:
+    for param in params or []:
+        if not isinstance(param, dict):
+            continue
+        config = param.get("inputConfig")
+        filter_param = param.get("filterType") in {"filter", "fixed"}
+        _clean_written_input(config, by_id, skipped, owner_i, param.get("name"), filter_param=filter_param)
+        if isinstance(config, dict) and not config:
+            param.pop("inputConfig", None)
+
+
+def _normalize_editor_defaults(config: dict, chart_type: str) -> None:
+    if chart_type == "eventTimeline":
+        timeline = dict(config.get("eventTimeline") or {}) if isinstance(config.get("eventTimeline"), dict) else {}
+        if timeline.get("sortOrder") in (None, ""):
+            timeline["sortOrder"] = "desc"
+        config["eventTimeline"] = timeline
+    if chart_type == "nodeGraph" and not config.get("nodeGraphIdentityMode"):
+        config["nodeGraphIdentityMode"] = "ip"
+
+
+def _partner_origin(x, y, width, height) -> tuple:
+    """第二路优先放在右侧。右侧放不下 24 列时改到同一宽度的下一行，避免坐标落到画布外。"""
+    if x + width + width <= _proposal_grid_columns():
+        return x + width, y
+    return x, y + height
+
+
+def _cell_number(value, *, exclusive: bool):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if exclusive:
+        return value if value > 0 else None
+    return value if value >= 0 else None
+
+
+def _copy_source_mapping(source: dict) -> dict:
+    copied = {
+        "chartType": source.get("chartType"),
+        "dataSource": source.get("dataSource"),
+    }
+    for key in (
+        "dimensionField",
+        "valueField",
+        "valueFields",
+        "seriesField",
+        "unit",
+        "unitId",
+        "conversionFactor",
+        "decimalPlaces",
+        "displayLimit",
+        "sortByValue",
+        "stackBars",
+        "referenceLines",
+        "thresholdColors",
+        "mergeTitle",
+        "mergeDescription",
+        "interaction",
+        "filterBindings",
+        "dataSourceParams",
+        "x",
+        "y",
+        "w",
+        "h",
+        "groupId",
+    ):
+        if key in source:
+            copied[key] = source[key]
+    return copied
+
+
+def _prepare_composed_widget(item: dict, config: dict, by_id: dict, index: int) -> dict:
+    sources = config.get("sources")
+    if not isinstance(sources, list) or len(sources) != 2:
+        return {
+            "status": "fail",
+            "payload": {
+                "ok": False,
+                "reason": "incomplete_widget",
+                "pending": [{"index": index, "chartType": "composedLineBar", "missing": ["sources"]}],
+            },
+        }
+    prepared = []
+    pending = []
+    option_skips = []
+    first_brief = None
+    for slot, source in enumerate(sources):
+        if not isinstance(source, dict):
+            return {
+                "status": "fail",
+                "payload": {
+                    "ok": False,
+                    "reason": "incomplete_widget",
+                    "pending": [{"index": index, "slot": slot, "chartType": "composedLineBar", "missing": ["sources"]}],
+                },
+            }
+        chart = source.get("chartType")
+        if any(key in source for key in _OVERLAY_KEYS):
+            return {
+                "status": "fail",
+                "payload": {
+                    "ok": False,
+                    "reason": "incomplete_widget",
+                    "pending": [{"index": index, "slot": slot, "chartType": "composedLineBar", "missing": ["overlay"]}],
+                },
+            }
+        if chart not in {"line", "bar"}:
+            return {
+                "status": "fail",
+                "payload": {
+                    "ok": False,
+                    "reason": "incomplete_widget",
+                    "pending": [{"index": index, "slot": slot, "chartType": chart, "missing": ["chartType"]}],
+                },
+            }
+        brief = _brief_by_id(by_id, source.get("dataSource"))
+        if brief is None:
+            pending.append({"index": index, "slot": slot, "reason": "datasource_not_found", "dataSource": source.get("dataSource")})
+            continue
+        if first_brief is None:
+            first_brief = brief
+        if chart not in (brief.get("chart_type") or []):
+            return {
+                "status": "fail",
+                "payload": {
+                    "ok": False,
+                    "reason": "chart_type_mismatch",
+                    "pending": [
+                        {
+                            "index": index,
+                            "slot": slot,
+                            "chartType": chart,
+                            "allowedChartTypes": list(brief.get("chart_type") or []),
+                            "fields": _brief_field_names(brief),
+                        }
+                    ],
+                },
+            }
+        known = {field["name"] for field in brief.get("fields") or []}
+        unknown = sorted(name for name in _source_field_names(source) if name not in known)
+        if unknown:
+            return {
+                "status": "fail",
+                "payload": {
+                    "ok": False,
+                    "reason": "unknown_field",
+                    "pending": [{"index": index, "slot": slot, "fields": unknown, "allowedFields": sorted(known)}],
+                },
+            }
+        issue = _line_bar_issue(source, require_complete=True)
+        if issue:
+            return {
+                "status": "fail",
+                "payload": {
+                    "ok": False,
+                    "reason": "incomplete_widget",
+                    "pending": [{"index": index, "slot": slot, "chartType": chart, "missing": [issue]}],
+                },
+            }
+        copied = _copy_source_mapping(source)
+        copied["dataSource"] = brief.get("id")
+        copied["chartType"] = chart
+        provided = {param.get("name"): param for param in (source.get("dataSourceParams") or []) if isinstance(param, dict)}
+        params, param_pending = _complete_declared_params(provided, brief, index, by_id)
+        pending.extend({**item, "slot": slot} for item in param_pending)
+        if params:
+            copied["dataSourceParams"] = params
+        else:
+            copied.pop("dataSourceParams", None)
+        _strip_param_options_sources(copied.get("dataSourceParams"), by_id, option_skips, item.get("i") or item.get("id"))
+        _apply_display_format(copied, brief)
+        geometry = _source_geometry(copied, item, slot)
+        if geometry is None:
+            return {
+                "status": "fail",
+                "payload": {"ok": False, "reason": "incomplete_widget", "pending": [{"index": index, "slot": slot, "missing": ["geometry"]}]},
+            }
+        copied.update(geometry)
+        if not isinstance(copied.get("mergeTitle"), str):
+            copied["mergeTitle"] = str(item.get("name") or ("柱状" if chart == "bar" else "折线"))
+        prepared.append(copied)
+    if pending:
+        return {"status": "pending", "pending": pending}
+    widget_config = {"chartType": "composedLineBar", "sources": prepared}
+    return {
+        "status": "ok",
+        "item": _label_widget({**item, "valueConfig": widget_config}, widget_config, first_brief or {}),
+        "skipped": option_skips,
+    }
+
+
+def _source_field_names(source: dict) -> set[str]:
+    names: set[str] = set()
+    for key in ("dimensionField", "valueField", "seriesField"):
+        _add_field_name(names, source.get(key))
+    _add_field_name(names, source.get("valueFields"))
+    return names
+
+
+def _source_geometry(source: dict, widget: dict, slot: int) -> dict | None:
+    keys = ("x", "y", "w", "h")
+    present = [key for key in keys if key in source and source.get(key) is not None]
+    parsed = {}
+    for key in present:
+        number = _cell_number(source.get(key), exclusive=key in {"w", "h"})
+        if number is None:
+            return None
+        parsed[key] = number
+    if len(parsed) == 4:
+        group_id = source.get("groupId") if "groupId" in source else widget.get("groupId") if slot == 0 else None
+    else:
+        if present:
+            return None
+        base_x = _cell_number(widget.get("x"), exclusive=False)
+        base_y = _cell_number(widget.get("y"), exclusive=False)
+        base_w = _cell_number(widget.get("w"), exclusive=True)
+        base_h = _cell_number(widget.get("h"), exclusive=True)
+        parsed = {
+            "x": 0 if base_x is None else base_x,
+            "y": 0 if base_y is None else base_y,
+            "w": 8 if base_w is None else base_w,
+            "h": 6 if base_h is None else base_h,
+            "_geometryDefault": True,
+        }
+        if slot == 1 and "_geometryDefault" in parsed:
+            parsed["x"], parsed["y"] = _partner_origin(parsed["x"], parsed["y"], parsed["w"], parsed["h"])
+        group_id = widget.get("groupId") if "groupId" in widget else None
+    if group_id in (None, ""):
+        group_id = None
+    elif not isinstance(group_id, str):
+        return None
+    parsed["groupId"] = group_id
+    return parsed
+
+
+def _apply_default_source_geometry(layout: list[dict]) -> None:
+    for item in layout:
+        config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else None
+        if not config or config.get("chartType") != "composedLineBar":
+            continue
+        sources = []
+        for slot, source in enumerate(config.get("sources") or []):
+            if not isinstance(source, dict) or not source.get("_geometryDefault"):
+                sources.append(source)
+                continue
+            x = int(item.get("x") or 0)
+            y = int(item.get("y") or 0)
+            width = int(item.get("w") or 8)
+            height = int(item.get("h") or 6)
+            if slot == 1:
+                x, y = _partner_origin(x, y, width, height)
+            sources.append({**source, "x": x, "y": y, "w": width, "h": height, "groupId": source.get("groupId"), "_geometryDefault": None})
+            sources[-1].pop("_geometryDefault", None)
+        config["sources"] = sources
+
+
+def _public_group(item: dict) -> dict:
+    return {key: item.get(key) for key in ("i", "id", "name", "description", "x", "y", "w", "h", "removed") if key in item}
+
+
+def _check_data_variables(proposal: dict, by_id: dict) -> dict | None:
+    other = proposal.get("otherConfig")
+    if not isinstance(other, dict) or "dataVariables" not in other:
+        return None
+    variables = other.get("dataVariables")
+    if not isinstance(variables, list):
+        return {"ok": False, "reason": "data_variable", "pending": [{"reason": "not_list"}]}
+    pending = []
+    for index, item in enumerate(variables):
+        if not isinstance(item, dict) or not _clean_text(item.get("id")) or not _clean_text(item.get("valueField")):
+            pending.append({"index": index, "reason": "invalid"})
+            continue
+        brief = _brief_by_id(by_id, item.get("dataSourceId"))
+        if brief is None:
+            pending.append({"index": index, "reason": "datasource_not_found", "dataSource": item.get("dataSourceId")})
+            continue
+        known = {field["name"] for field in brief.get("fields") or []}
+        if _clean_text(item.get("valueField")) not in known:
+            pending.append({"index": index, "reason": "unknown_field", "field": _clean_text(item.get("valueField")), "allowedFields": sorted(known)})
+        if "params" in item and not isinstance(item.get("params"), dict):
+            pending.append({"index": index, "reason": "params"})
+        bindings = item.get("filterBindings")
+        if bindings is not None and (not isinstance(bindings, dict) or any(not isinstance(flag, bool) for flag in bindings.values())):
+            pending.append({"index": index, "reason": "filterBindings"})
+        if "paramInputs" in item and not isinstance(item.get("paramInputs"), dict):
+            pending.append({"index": index, "reason": "paramInputs"})
+    if pending:
+        return {"ok": False, "reason": "data_variable", "pending": pending}
+    return None
+
+
+def _finish_proposal(proposal: dict, layout: list, lifted_groups: list) -> dict:
+    finished = {**proposal, "layout": layout}
+    finished.pop("otherConfig", None)
+    finished.pop("refreshInterval", None)
+    if "filters" not in proposal:
+        finished.pop("filters", None)
+    elif isinstance(proposal.get("filters"), list):
+        finished["filters"] = proposal.get("filters")
+    if "groups" in proposal or lifted_groups:
+        raw = proposal.get("groups") if isinstance(proposal.get("groups"), list) else []
+        finished["groups"] = [*raw, *[_public_group(item) for item in lifted_groups]]
+    finished.update(_page_settings(proposal))
+    return finished
+
+
 def _page_settings(proposal: dict) -> dict:
     settings = {}
     other = proposal.get("otherConfig")
@@ -728,104 +1444,260 @@ def option_list_briefs(briefs: list[dict], *, limit: int = OPTION_LIST_LIMIT) ->
     return rows[:limit]
 
 
+def _chart_type_mismatch(index: int, chart_type, source: dict) -> dict:
+    return {
+        "ok": False,
+        "reason": "chart_type_mismatch",
+        "pending": [
+            {
+                "index": index,
+                "chartType": chart_type,
+                "allowedChartTypes": list(source.get("chart_type") or []),
+                "fields": _brief_field_names(source),
+            }
+        ],
+    }
+
+
+def _drop_retired_topn(config: dict) -> None:
+    """编辑器保存 TopN 时丢掉这三项。准备阶段同样丢掉，不因此失败或记入 skipped。"""
+    for key in ("topNScalarFields", "barMode", "barMax"):
+        config.pop(key, None)
+
+
+def _note_dashboard_scroll(config: dict, item: dict, skipped: list) -> None:
+    """仪表盘没有自动滚动。写了就去掉，并留下模型能看见的原因。组件其余配置仍写入。"""
+    found = "autoScroll" in config or "scrollSeconds" in config
+    config.pop("autoScroll", None)
+    config.pop("scrollSeconds", None)
+    for source in config.get("sources") or []:
+        if not isinstance(source, dict):
+            continue
+        if "autoScroll" in source or "scrollSeconds" in source:
+            found = True
+        source.pop("autoScroll", None)
+        source.pop("scrollSeconds", None)
+    if not found:
+        return
+    skipped.append(
+        {
+            "i": item.get("i") or item.get("id"),
+            "name": item.get("name"),
+            "reason": "dashboard-no-auto-scroll",
+        }
+    )
+
+
+def _take_datasource_widget(item: dict, config: dict, chart_type, index: int, by_id: dict, pending: list, layout: list, skipped: list) -> dict | None:
+    _drop_retired_topn(config)
+    source = _brief_by_id(by_id, config.get("dataSource"))
+    if source is None:
+        pending.append({"index": index, "reason": "datasource_not_found", "dataSource": config.get("dataSource")})
+        return None
+    config["dataSource"] = source.get("id")
+    if chart_type not in (source.get("chart_type") or []):
+        return _chart_type_mismatch(index, chart_type, source)
+    known_fields = {field["name"] for field in source.get("fields") or []}
+    unknown = sorted(name for name in _widget_fields(config) if name not in known_fields)
+    if unknown:
+        return {"ok": False, "reason": "unknown_field", "pending": [{"index": index, "fields": unknown, "allowedFields": sorted(known_fields)}]}
+    _fill_missing_role_fields(config, chart_type, source)
+    _apply_display_format(config, source)
+    provided = {param.get("name"): param for param in (config.get("dataSourceParams") or []) if isinstance(param, dict)}
+    params, param_pending = _complete_declared_params(provided, source, index, by_id)
+    pending.extend(param_pending)
+    config["dataSourceParams"] = params
+    _strip_param_options_sources(params, by_id, skipped, item.get("i") or item.get("id"))
+    chart = str(chart_type or "")
+    _normalize_table_columns(config, chart)
+    _normalize_editor_defaults(config, chart)
+    gaps = _editor_gaps(config, chart)
+    if gaps:
+        return {"ok": False, "reason": "incomplete_widget", "pending": [{"index": index, "chartType": chart_type, "missing": gaps}]}
+    _normalize_overlay(config, chart)
+    _note_dashboard_scroll(config, item, skipped)
+    layout.append(_label_widget({**item, "valueConfig": config}, config, source))
+    return None
+
+
+def _take_layout_item(item, index: int, by_id: dict, state: dict) -> dict | None:
+    if not isinstance(item, dict):
+        return {"ok": False, "reason": "layout", "pending": []}
+    item = _coerce_widget_item(item)
+    config = dict(item.get("valueConfig") or {})
+    chart_type = config.get("chartType") or config.get("sceneWidgetType")
+    if chart_type in SCENE_CHART_TYPES:
+        state["skipped_scene"] = True
+        return None
+    if item.get("itemType") == "group" or item.get("type") == "group":
+        state["lifted_groups"].append(item)
+        return None
+    if item.get("removed") is True:
+        ident = item.get("i") or item.get("id")
+        if not isinstance(ident, str) or not ident:
+            return {"ok": False, "reason": "layout", "pending": []}
+        state["removed_stubs"].append({"i": ident, "removed": True})
+        return None
+    if chart_type == "composedLineBar":
+        composed = _prepare_composed_widget(item, config, by_id, index)
+        if composed["status"] == "fail":
+            return composed["payload"]
+        if composed["status"] == "pending":
+            state["pending"].extend(composed["pending"])
+            return None
+        _note_dashboard_scroll(config, item, state["skipped"])
+        state["skipped"].extend(composed.get("skipped") or [])
+        state["layout"].append(composed["item"])
+        return None
+    if chart_type not in AI_CHART_TYPES:
+        return {"ok": False, "reason": "chart_type", "pending": [{"index": index, "chartType": chart_type}]}
+    return _take_datasource_widget(item, config, chart_type, index, by_id, state["pending"], state["layout"], state["skipped"])
+
+
+_SKIPPABLE_REQUIRED_GAPS = {
+    "radar": {"radar"},
+    "cardList": {"cardList.titleField", "cardList.leading.field"},
+}
+
+
+def _skippable_required_gap(failed: dict) -> dict | None:
+    """显式缺雷达指标或卡片标题时跳过这一张，不让整份方案失败。省略这些键仍放行。"""
+    if not isinstance(failed, dict) or failed.get("reason") != "incomplete_widget":
+        return None
+    pending = failed.get("pending") or []
+    if len(pending) != 1 or not isinstance(pending[0], dict):
+        return None
+    chart = pending[0].get("chartType")
+    missing = [item for item in pending[0].get("missing") or [] if isinstance(item, str)]
+    allowed = _SKIPPABLE_REQUIRED_GAPS.get(chart)
+    if not allowed or not any(item in allowed for item in missing):
+        return None
+    if chart == "cardList" and "cardList.titleField" not in missing:
+        reason = "card-leading-required"
+    elif chart == "cardList":
+        reason = "card-title-required"
+    else:
+        reason = "radar-required"
+    return {"reason": reason, "missing": missing}
+
+
+def _filters_without_deletion(proposal: dict, skipped: list) -> dict:
+    """[] 和 removed 都不删除筛选定义。空数组按没写处理。"""
+    if "filters" not in proposal:
+        return proposal
+    filters = proposal.get("filters")
+    if not isinstance(filters, list) or not filters:
+        return {key: value for key, value in proposal.items() if key != "filters"}
+    kept = []
+    for filt in filters:
+        if isinstance(filt, dict) and filt.get("removed") is True:
+            skipped.append(
+                {
+                    "i": filt.get("id") or filt.get("key"),
+                    "name": filt.get("name") or filt.get("key"),
+                    "reason": "filter-remove-ignored",
+                }
+            )
+            continue
+        if isinstance(filt, dict):
+            kept.append({key: value for key, value in filt.items() if key != "removed"})
+        else:
+            kept.append(filt)
+    cleaned = dict(proposal)
+    if kept:
+        cleaned["filters"] = kept
+    else:
+        cleaned.pop("filters", None)
+    return cleaned
+
+
+def _pack_prepared_proposal(proposal: dict, briefs: list[dict], by_id: dict, state: dict) -> dict:
+    for filt in proposal.get("filters") or []:
+        if not isinstance(filt, dict):
+            return {"ok": False, "reason": "filter", "pending": []}
+        config = filt.get("inputConfig")
+        _clean_written_input(
+            config,
+            by_id,
+            state["skipped"],
+            filt.get("id") or filt.get("key"),
+            filt.get("name") or filt.get("key"),
+            filter_param=True,
+        )
+        if isinstance(config, dict) and not config:
+            filt.pop("inputConfig", None)
+    from apps.operation_analysis.services.dashboard_widget_draft import moderate_widget_heights
+
+    packed = preserve_placed_widgets(moderate_widget_heights(state["layout"]))
+    _apply_default_source_geometry(packed)
+    packed = [*packed, *state["removed_stubs"]]
+    pending = state["pending"]
+    if pending:
+        payload = {"ok": False, "reason": "pending", "pending": pending, "proposal": {**proposal, "layout": packed}}
+        if any(isinstance(item, dict) and item.get("reason") == "datasource_not_found" for item in pending):
+            payload["sources"] = _compact_source_index(briefs)
+        return payload
+    actionable = [item for item in packed if item.get("removed") is not True]
+    if state["skipped_scene"] and not actionable and not state["removed_stubs"] and not state["lifted_groups"]:
+        return {"ok": False, "reason": "chart_type", "pending": []}
+    proposal = _filters_without_deletion(proposal, state["skipped"])
+    variable_issue = _check_data_variables(proposal, by_id)
+    if variable_issue:
+        return variable_issue
+    result = {"ok": True, "proposal": _finish_proposal(proposal, packed, state["lifted_groups"]), "pending": []}
+    if state["skipped"]:
+        result["skipped"] = state["skipped"]
+        blocking = [
+            item
+            for item in state["skipped"]
+            if item.get("reason")
+            not in {
+                "dashboard-no-auto-scroll",
+                "options-source-invalid",
+                "static-options-invalid",
+                "component-switch-unsupported",
+                "component-switch-extra",
+                "component-switch-control",
+            }
+        ]
+        if blocking:
+            result["pending"] = blocking
+    return result
+
+
+def _build_prepared_proposal(proposal: dict, briefs: list[dict]) -> dict:
+    by_id = {brief.get("id"): brief for brief in briefs}
+    state = {"pending": [], "layout": [], "lifted_groups": [], "removed_stubs": [], "skipped_scene": False, "skipped": []}
+    for index, item in enumerate(proposal.get("layout") or []):
+        failed = _take_layout_item(item, index, by_id, state)
+        if not failed:
+            continue
+        gap = _skippable_required_gap(failed) if isinstance(item, dict) else None
+        if gap:
+            state["skipped"].append(
+                {
+                    "i": item.get("i") or item.get("id"),
+                    "name": item.get("name"),
+                    "reason": gap["reason"],
+                    "missing": gap["missing"],
+                }
+            )
+            continue
+        return failed
+    return _pack_prepared_proposal(proposal, briefs, by_id, state)
+
+
 def prepare_dashboard_proposal(proposal: dict, briefs: list[dict]) -> dict:
     """补全固定参数并校验方案。不加载选项全量，也不预览数据。"""
     if not isinstance(proposal, dict) or proposal.get("schemaVersion") != SCHEMA_VERSION:
         return {"ok": False, "reason": "schema", "pending": []}
     if not isinstance(proposal.get("layout"), list):
         return {"ok": False, "reason": "layout", "pending": []}
-    by_id = {brief.get("id"): brief for brief in briefs}
-    pending = []
-    layout = []
-    skipped_scene = False
-    for index, item in enumerate(proposal.get("layout") or []):
-        if not isinstance(item, dict):
-            return {"ok": False, "reason": "layout", "pending": []}
-        item = _coerce_widget_item(item)
-        config = dict(item.get("valueConfig") or {})
-        chart_type = config.get("chartType") or config.get("sceneWidgetType")
-        if chart_type in SCENE_CHART_TYPES:
-            skipped_scene = True
-            continue
-        if chart_type not in AI_CHART_TYPES:
-            return {"ok": False, "reason": "chart_type", "pending": [{"index": index, "chartType": chart_type}]}
-        source = _brief_by_id(by_id, config.get("dataSource"))
-        if source is None:
-            pending.append({"index": index, "reason": "datasource_not_found", "dataSource": config.get("dataSource")})
-            continue
-        config["dataSource"] = source.get("id")
-        if chart_type not in (source.get("chart_type") or []):
-            return {
-                "ok": False,
-                "reason": "chart_type_mismatch",
-                "pending": [
-                    {
-                        "index": index,
-                        "chartType": chart_type,
-                        "allowedChartTypes": list(source.get("chart_type") or []),
-                        "fields": _brief_field_names(source),
-                    }
-                ],
-            }
-        known_fields = {field["name"] for field in source.get("fields") or []}
-        unknown = sorted(name for name in _widget_fields(config) if name not in known_fields)
-        if unknown:
-            return {
-                "ok": False,
-                "reason": "unknown_field",
-                "pending": [{"index": index, "fields": unknown, "allowedFields": sorted(known_fields)}],
-            }
-        _fill_missing_role_fields(config, chart_type, source)
-        _apply_display_format(config, source)
-        params = []
-        provided = {param.get("name"): param for param in (config.get("dataSourceParams") or []) if isinstance(param, dict)}
-        for declared in source.get("params") or []:
-            current = dict(provided.get(declared["name"]) or {})
-            current["name"] = declared["name"]
-            current.setdefault("alias_name", declared.get("alias_name"))
-            current.setdefault("type", declared.get("type"))
-            current.setdefault("filterType", declared.get("filterType"))
-            current.setdefault("required", declared.get("required"))
-            if declared.get("inputConfig") and not isinstance(current.get("inputConfig"), dict):
-                current["inputConfig"] = declared.get("inputConfig")
-            _clear_label_used_as_value(current, declared)
-            if current.get("value") in (None, "") and declared.get("default") not in (None, ""):
-                current["value"] = declared.get("default")
-            if declared.get("filterType") == "fixed" and declared.get("default") not in (None, ""):
-                current["value"] = declared.get("default")
-            if current.get("value") in (None, ""):
-                choices = static_param_choices(declared)
-                if choices:
-                    current["value"] = choices[0]["value"]
-            if declared.get("required") and current.get("value") in (None, "") and declared.get("filterType") != "filter":
-                pending.append({"index": index, "reason": "required_param", "name": declared["name"]})
-            params.append(current)
-        config["dataSourceParams"] = params
-        _normalize_table_columns(config)
-        for param in params:
-            if _dynamic_source_error(param.get("inputConfig"), by_id):
-                param.pop("inputConfig", None)
-        layout.append(_label_widget({**item, "valueConfig": config}, config, source))
-    for filt in proposal.get("filters") or []:
-        if not isinstance(filt, dict):
-            return {"ok": False, "reason": "filter", "pending": []}
-        if _dynamic_source_error(filt.get("inputConfig"), by_id):
-            filt.pop("inputConfig", None)
-    from apps.operation_analysis.services.dashboard_widget_draft import moderate_widget_heights
-
-    packed = preserve_placed_widgets(moderate_widget_heights(layout))
-    if pending:
-        payload = {"ok": False, "reason": "pending", "pending": pending, "proposal": {**proposal, "layout": packed}}
-        if any(isinstance(item, dict) and item.get("reason") == "datasource_not_found" for item in pending):
-            payload["sources"] = _compact_source_index(briefs)
-        return payload
-    if skipped_scene and not packed:
-        return {"ok": False, "reason": "chart_type", "pending": []}
-    finished = {**proposal, "layout": packed, "filters": proposal.get("filters") or []}
-    finished.pop("otherConfig", None)
-    finished.pop("refreshInterval", None)
-    finished.update(_page_settings(proposal))
-    return {"ok": True, "proposal": finished, "pending": []}
+    if "filters" in proposal and not isinstance(proposal.get("filters"), list):
+        return {"ok": False, "reason": "filter", "pending": []}
+    if "groups" in proposal and (not isinstance(proposal.get("groups"), list) or any(not isinstance(group, dict) for group in proposal["groups"])):
+        return {"ok": False, "reason": "group", "pending": []}
+    return _build_prepared_proposal(proposal, briefs)
 
 
 PARAM_ASK_PREFIX = "还要先定这些参数"
@@ -1254,9 +2126,10 @@ def classify_dashboard_request(message: str) -> str:
 
 
 def preserve_placed_widgets(layout: list[dict]) -> list[dict]:
-    """能放进 12 列的坐标保持原样。放不下的行按原宽度比例收进栅格，没坐标的新组件再排到后面。"""
+    """能放进当前栅格的坐标保持原样。放不下的行按原宽度比例收进栅格，没坐标的新组件再按 24 列排到后面。"""
     from apps.operation_analysis.services.dashboard_widget_draft import fit_layout_to_grid, pack_widgets
 
+    columns = _proposal_grid_columns()
     placed = []
     missing = []
     for item in layout:
@@ -1264,10 +2137,10 @@ def preserve_placed_widgets(layout: list[dict]) -> list[dict]:
             placed.append(item)
         else:
             missing.append(item)
-    placed = fit_layout_to_grid(placed)
+    placed = fit_layout_to_grid(placed, columns)
     if not missing:
         return placed
-    return placed + pack_widgets(missing)
+    return placed + pack_widgets(missing, columns=columns)
 
 
 def _trim_clause(text: str) -> str:
