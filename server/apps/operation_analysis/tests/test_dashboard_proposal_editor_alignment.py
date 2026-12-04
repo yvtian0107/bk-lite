@@ -709,8 +709,18 @@ def test_line_bar_overlay_follows_the_editor():
     assert closed["ok"] is True
     closed_config = closed["proposal"]["layout"][0]["valueConfig"]
     assert closed_config["overlayFields"] == ["errors"]
-    assert "overlayRightAxis" not in closed_config
+    assert closed_config["overlayRightAxis"] is False
     assert "overlayUnit" not in closed_config
+
+    axis_only = prepare_dashboard_proposal(
+        _proposal([_line({"overlayRightAxis": False, "overlayUnit": "次"})]),
+        briefs,
+    )
+    assert axis_only["ok"] is True
+    axis_config = axis_only["proposal"]["layout"][0]["valueConfig"]
+    assert axis_config["overlayRightAxis"] is False
+    assert "overlayUnit" not in axis_config
+    assert "overlayFields" not in axis_config
 
     cleared = prepare_dashboard_proposal(_proposal([_line({"overlayFields": []})]), briefs)
     assert cleared["ok"] is True

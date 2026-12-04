@@ -108,6 +108,396 @@ test('keeps stored config when the contract matches and overlays written format 
   assert.equal(result.filterValues.filter_organization, 'org-live');
 });
 
+test('turns an existing overlay right axis off when the proposal writes false', () => {
+  const result = applyDashboardProposal({
+    layout: [{
+      i: 'trend-1',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 6,
+      name: '趋势',
+      valueConfig: {
+        chartType: 'line',
+        dataSource: 1,
+        dimensionField: 'day',
+        valueField: 'requests',
+        overlayFields: ['errors'],
+        overlayRightAxis: true,
+        overlayUnit: '次',
+        overlayDecimalPlaces: 1,
+      },
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'trend-1',
+        valueConfig: {
+          chartType: 'line',
+          dataSource: 1,
+          dimensionField: 'day',
+          valueField: 'requests',
+          overlayRightAxis: false,
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'trend-1');
+  assert.ok(card && 'valueConfig' in card && card.valueConfig);
+  if (!card || !('valueConfig' in card) || !card.valueConfig) return;
+  assert.deepEqual(card.valueConfig.overlayFields, ['errors']);
+  assert.equal('overlayRightAxis' in card.valueConfig, false);
+  assert.equal('overlayUnit' in card.valueConfig, false);
+  assert.equal('overlayDecimalPlaces' in card.valueConfig, false);
+});
+
+test('keeps omitted config when only a field role changes on the same chart and source', () => {
+  const stored = {
+    i: 'trend-1',
+    x: 0,
+    y: 0,
+    w: 8,
+    h: 6,
+    name: '趋势',
+    description: '旧说明',
+    valueConfig: {
+      chartType: 'line' as const,
+      dataSource: 1,
+      dimensionField: 'day',
+      valueField: 'requests',
+      descriptionField: 'note',
+      overlayFields: ['errors'],
+      overlayRightAxis: true as const,
+      overlayUnit: '次',
+      interaction: { type: 'url', url: 'https://example.com/trend' },
+      decimalPlaces: 1,
+    },
+  };
+  const changedField = applyDashboardProposal({
+    layout: [stored],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'trend-1',
+        valueConfig: {
+          chartType: 'line',
+          dataSource: 1,
+          dimensionField: 'day',
+          valueField: 'errors',
+        },
+      }],
+    },
+  });
+  assert.equal(changedField.ok, true);
+  if (!changedField.ok) return;
+  const card = changedField.layout.find((item) => item.i === 'trend-1');
+  assert.ok(card && 'valueConfig' in card && card.valueConfig);
+  if (!card || !('valueConfig' in card) || !card.valueConfig) return;
+  assert.equal(card.valueConfig.valueField, 'errors');
+  assert.deepEqual(card.valueConfig.overlayFields, ['errors']);
+  assert.equal(card.valueConfig.overlayRightAxis, true);
+  assert.equal(card.valueConfig.overlayUnit, '次');
+  assert.equal(card.valueConfig.decimalPlaces, 1);
+  assert.equal(card.valueConfig.descriptionField, 'note');
+  assert.deepEqual(card.valueConfig.interaction, { type: 'url', url: 'https://example.com/trend' });
+
+  const changedSource = applyDashboardProposal({
+    layout: [stored],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'trend-1',
+        valueConfig: { chartType: 'bar', dataSource: 2, dimensionField: 'day', valueField: 'requests' },
+      }],
+    },
+  });
+  assert.equal(changedSource.ok, true);
+  if (!changedSource.ok) return;
+  const replaced = changedSource.layout.find((item) => item.i === 'trend-1');
+  assert.equal(replaced && 'valueConfig' in replaced && replaced.valueConfig?.chartType, 'bar');
+  assert.equal(replaced && 'valueConfig' in replaced && replaced.valueConfig?.dataSource, 2);
+  assert.equal(replaced && 'valueConfig' in replaced && 'overlayFields' in replaced.valueConfig, false);
+  assert.equal(replaced && 'valueConfig' in replaced && replaced.valueConfig?.interaction, undefined);
+
+  const omittedType = applyDashboardProposal({
+    layout: [stored],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'trend-1',
+        valueConfig: { dataSource: 1, valueField: 'desk' },
+      }],
+    },
+  });
+  assert.equal(omittedType.ok, true);
+  if (!omittedType.ok) return;
+  const keptType = omittedType.layout.find((item) => item.i === 'trend-1');
+  assert.equal(keptType && 'valueConfig' in keptType && keptType.valueConfig?.chartType, 'line');
+  assert.equal(keptType && 'valueConfig' in keptType && keptType.valueConfig?.valueField, 'desk');
+  assert.deepEqual(
+    keptType && 'valueConfig' in keptType ? keptType.valueConfig?.overlayFields : undefined,
+    ['errors'],
+  );
+});
+
+test('refuses a new radar or card that the component save would reject', () => {
+  const radar = applyDashboardProposal({
+    layout: layout(),
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'radar-new',
+        valueConfig: { chartType: 'radar', dataSource: 12, radar: { max: 80 } },
+      }],
+    },
+  });
+  assert.equal(radar.ok, false);
+  if (radar.ok) return;
+  assert.equal(radar.reason, 'incomplete');
+
+  const card = applyDashboardProposal({
+    layout: layout(),
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'cards-new',
+        valueConfig: { chartType: 'cardList', dataSource: 12 },
+      }],
+    },
+  });
+  assert.equal(card.ok, false);
+
+  const leading = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'cards-leading',
+        valueConfig: {
+          chartType: 'cardList',
+          dataSource: 12,
+          cardList: { titleField: 'name', leading: { type: 'field' } },
+        },
+      }],
+    },
+  });
+  assert.equal(leading.ok, false);
+
+  const converted = applyDashboardProposal({
+    layout: [{
+      i: 'trend-1',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 6,
+      name: '趋势',
+      valueConfig: { chartType: 'line', dataSource: 1, dimensionField: 'day', valueField: 'requests' },
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'trend-1',
+        valueConfig: { chartType: 'radar', dataSource: 1 },
+      }],
+    },
+  });
+  assert.equal(converted.ok, false);
+
+  const line = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{ i: 'bare-line', valueConfig: { chartType: 'line', dataSource: 1 } }],
+    },
+  });
+  assert.equal(line.ok, true);
+
+  const existing = applyDashboardProposal({
+    layout: [{
+      i: 'radar-1',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 6,
+      name: '雷达',
+      valueConfig: {
+        chartType: 'radar',
+        dataSource: 12,
+        radar: { indicators: [{ key: 'cpu', label: 'CPU' }], max: 100 },
+      },
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'radar-1',
+        name: '容量雷达',
+        valueConfig: { chartType: 'radar', dataSource: 12, radar: { max: 80 } },
+      }],
+    },
+  });
+  assert.equal(existing.ok, true);
+  if (!existing.ok) return;
+  const kept = existing.layout.find((item) => item.i === 'radar-1');
+  assert.equal(kept && 'name' in kept && kept.name, '容量雷达');
+  assert.deepEqual(
+    kept && 'valueConfig' in kept ? kept.valueConfig?.radar?.indicators : undefined,
+    [{ key: 'cpu', label: 'CPU' }],
+  );
+  assert.equal(kept && 'valueConfig' in kept && kept.valueConfig?.radar?.max, 80);
+});
+
+test('merges a non-empty filter list by id and deletes only removed', () => {
+  const current = [
+    ...filters(),
+    {
+      id: 'filter_region',
+      key: 'region',
+      name: '区域',
+      type: 'string' as const,
+      defaultValue: 'east',
+      order: 1,
+      enabled: true,
+    },
+  ];
+  const merged = applyDashboardProposal({
+    layout: layout(),
+    filters: current,
+    filterValues: { filter_organization: 'org-live', filter_region: 'east' },
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-1',
+        valueConfig: { chartType: 'single', dataSource: 23, selectedFields: ['value'] },
+      }],
+      filters: [{ ...filters()[0], name: '组织机构' }],
+    },
+  });
+  assert.equal(merged.ok, true);
+  if (!merged.ok) return;
+  assert.equal(merged.filters.find((item) => item.id === 'filter_organization')?.name, '组织机构');
+  assert.equal(merged.filters.find((item) => item.id === 'filter_region')?.name, '区域');
+  assert.equal(merged.filterValues.filter_region, 'east');
+
+  const deleted = applyDashboardProposal({
+    layout: layout(),
+    filters: current,
+    filterValues: { filter_organization: 'org-live', filter_region: 'east' },
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-1',
+        valueConfig: { chartType: 'single', dataSource: 23, selectedFields: ['value'] },
+      }],
+      filters: [{ id: 'filter_region', removed: true }],
+    },
+  });
+  assert.equal(deleted.ok, true);
+  if (!deleted.ok) return;
+  assert.equal(deleted.filters.some((item) => item.id === 'filter_region'), false);
+  assert.equal(deleted.filters.some((item) => item.id === 'filter_organization'), true);
+});
+
+test('keeps an ordinary card the proposal does not mention and deletes only removed', () => {
+  const result = applyDashboardProposal({
+    layout: [
+      ...layout(),
+      {
+        i: 'trend-2',
+        x: 8,
+        y: 0,
+        w: 8,
+        h: 6,
+        name: '另一张',
+        valueConfig: {
+          chartType: 'line',
+          dataSource: 9,
+          dimensionField: 'day',
+          valueField: 'requests',
+          interaction: { type: 'url', url: 'https://example.com/keep' },
+        },
+      },
+    ],
+    filters: filters(),
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'card-1',
+        name: '资产总量',
+        valueConfig: {
+          chartType: 'single',
+          dataSource: 23,
+          selectedFields: ['value'],
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const kept = result.layout.find((item) => item.i === 'trend-2');
+  assert.equal(kept && 'name' in kept && kept.name, '另一张');
+  assert.equal(kept && 'valueConfig' in kept && kept.valueConfig?.valueField, 'requests');
+
+  const removed = applyDashboardProposal({
+    layout: [
+      {
+        i: 'trend-2',
+        x: 8,
+        y: 0,
+        w: 8,
+        h: 6,
+        name: '另一张',
+        valueConfig: { chartType: 'line', dataSource: 9, dimensionField: 'day', valueField: 'requests' },
+      },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{ i: 'trend-2', removed: true }],
+    },
+  });
+  assert.equal(removed.ok, true);
+  if (!removed.ok) return;
+  assert.equal(removed.layout.some((item) => item.i === 'trend-2'), false);
+});
+
 test('replaces the widget config when the chart contract changes and drops omitted datasource widgets', () => {
   const result = applyDashboardProposal({
     layout: layout(),

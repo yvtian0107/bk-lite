@@ -45,6 +45,10 @@ def test_prepare_and_search_hints_match_the_editor_contract():
     assert "tableConfig.columns" in text
     assert "24 列" in text
     assert "filters 不写就保留" in text
+    assert "按 id 合并" in text
+    assert "不能靠省略来删除" in text
+    assert "overlayRightAxis 写 false" in text
+    assert "整份替换" in text
     assert "60000" in text
     assert "dataVariables" in text
     assert "overlayFields" in text

@@ -250,6 +250,58 @@ export const assessMerge = ({
   return { kind: 'ready', committed };
 };
 
+/**
+ * AI 合成图复用合并按钮的硬拒绝：查询失败、类目没有交集。
+ * 部分重叠和单位不同仍返回 null，页面不再弹确认。
+ */
+export const composedSourcesHardRefuse = (
+  sources: readonly unknown[],
+  payloads: { initiator?: MergeQueryPayload; partner?: MergeQueryPayload },
+): 'query-failed' | 'no-overlap' | null => {
+  if (sources.length !== 2) return null;
+  const layout: DashboardLayoutItem[] = sources.map((source, index) => ({
+    i: `source-${index}`,
+    x: 0,
+    y: 0,
+    w: 8,
+    h: 4,
+    name: `source-${index}`,
+    valueConfig: isRecord(source) ? source as ValueConfig : {},
+  }));
+  const assessment = assessMerge({
+    layout,
+    initiatorId: 'source-0',
+    partnerId: 'source-1',
+    payloads,
+  });
+  if (assessment.kind !== 'refuse') return null;
+  if (assessment.reason === 'query-failed' || assessment.reason === 'no-overlap') {
+    return assessment.reason;
+  }
+  return null;
+};
+
+export const refuseComposedProposal = async (
+  layout: readonly { valueConfig?: ValueConfig }[],
+  loadRows: (source: ValueConfig) => Promise<MergeQueryPayload>,
+): Promise<'query-failed' | 'no-overlap' | null> => {
+  for (const item of layout) {
+    const config = item.valueConfig;
+    if (!config || config.chartType !== COMPOSED_LINE_BAR_CHART_TYPE || !Array.isArray(config.sources)) {
+      continue;
+    }
+    const [first, second] = config.sources;
+    if (!isRecord(first) || !isRecord(second)) continue;
+    const [initiator, partner] = await Promise.all([
+      loadRows(first as ValueConfig),
+      loadRows(second as ValueConfig),
+    ]);
+    const reason = composedSourcesHardRefuse(config.sources, { initiator, partner });
+    if (reason) return reason;
+  }
+  return null;
+};
+
 export const commitMerge = (
   layout: readonly DashboardLayoutItem[],
   committed: CommittedMerge,

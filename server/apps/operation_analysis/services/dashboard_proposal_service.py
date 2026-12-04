@@ -501,16 +501,17 @@ def _normalize_overlay(config: dict, chart_type: str) -> None:
     """没有叠加数值时不留下这 7 个键。右轴没打开时不写右轴单位。"""
     if chart_type not in {"line", "bar"} or not _has_overlay_key(config):
         return
+    axis_written = "overlayRightAxis" in config
+    right_axis = config.get("overlayRightAxis") is True
     if "overlayFields" not in config:
-        if "overlayRightAxis" in config and config.get("overlayRightAxis") is not True:
-            config.pop("overlayRightAxis", None)
+        if axis_written and not right_axis:
+            config["overlayRightAxis"] = False
             for key in ("overlayUnit", "overlayUnitId", "overlayConversionFactor", "overlayDecimalPlaces"):
                 config.pop(key, None)
         return
     fields = _overlay_value_fields(config)
     explicit = True
     raw_series = _clean_text(config.get("overlaySeriesField"))
-    right_axis = config.get("overlayRightAxis") is True
     unit = _clean_text(config.get("overlayUnit"))
     unit_id = _clean_text(config.get("overlayUnitId"))
     conversion = _finite_number(config.get("overlayConversionFactor"))
@@ -527,6 +528,8 @@ def _normalize_overlay(config: dict, chart_type: str) -> None:
     if series:
         config["overlaySeriesField"] = series
     if not right_axis:
+        if axis_written:
+            config["overlayRightAxis"] = False
         return
     config["overlayRightAxis"] = True
     if unit:

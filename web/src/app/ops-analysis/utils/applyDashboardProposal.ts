@@ -65,7 +65,7 @@ export interface DashboardProposalWidget {
   description?: string;
   /** 写了才改所属分组。null 表示移出分组，省略则保留。 */
   groupId?: string | null;
-  /** 明确删除这张卡。省略一张普通数据卡仍然会把它从画布拿掉。 */
+  /** 明确删除这张卡。方案没写到的卡留下。 */
   removed?: boolean;
   valueConfig?: ValueConfig;
 }
@@ -91,6 +91,8 @@ export interface DashboardProposalFilter {
   defaultValue?: FilterValue;
   order?: number;
   enabled?: boolean;
+  /** 删掉这一条筛选。编辑器筛选弹窗没有逐条删除，只对齐分组和列的 removed。 */
+  removed?: boolean;
   inputMode?: UnifiedFilterDefinition['inputMode'];
   options?: UnifiedFilterDefinition['options'];
   inputConfig?: UnifiedFilterDefinition['inputConfig'];
@@ -126,7 +128,7 @@ export type ApplyDashboardProposalResult =
   }
   | {
     ok: false;
-    reason: 'schema' | 'proposal';
+    reason: 'schema' | 'proposal' | 'incomplete';
   };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -383,12 +385,34 @@ const stripComposedOverlay = (config: ValueConfig): ValueConfig => {
   };
 };
 
+const NESTED_OVERLAY_KEYS = new Set([
+  'dataSourceParams',
+  'tableConfig',
+  'sources',
+  'eventTimeline',
+  'radar',
+  'cardList',
+]);
+
+const sameChartAndSource = (stored: ValueConfig | undefined, proposal: ValueConfig) => {
+  const proposalType = hasOwn(proposal, 'chartType') ? (proposal.chartType || '') : (stored?.chartType || '');
+  if ((stored?.chartType || '') !== proposalType) return false;
+  if (!hasOwn(proposal, 'dataSource')) return true;
+  const storedSource = stored?.dataSource == null ? '' : String(stored.dataSource);
+  const proposalSource = proposal.dataSource == null ? '' : String(proposal.dataSource);
+  return storedSource === proposalSource;
+};
+
 const overlayValueConfig = (
   stored: ValueConfig,
   proposal: ValueConfig,
   warnings: string[],
 ): ValueConfig => {
   const next: ValueConfig = { ...stored };
+  Object.keys(proposal).forEach((key) => {
+    if (NESTED_OVERLAY_KEYS.has(key) || (LINE_BAR_OVERLAY_KEYS as readonly string[]).includes(key)) return;
+    (next as Record<string, unknown>)[key] = (proposal as Record<string, unknown>)[key];
+  });
   FORMAT_VALUE_CONFIG_KEYS.forEach((key) => {
     if (hasOwn(proposal, key)) {
       (next as Record<string, unknown>)[key] = proposal[key];
@@ -458,6 +482,26 @@ const stripRemovedColumns = (config: ValueConfig): ValueConfig => {
 };
 
 const isComposedValue = (config: ValueConfig | undefined) => config?.chartType === 'composedLineBar';
+
+/** 与 buildWidgetSubmitConfig 的雷达、卡片必填相同。只拦画布上还没有的新卡。 */
+const newChartMissingRequired = (config: ValueConfig): boolean => {
+  if (config.chartType === 'radar') {
+    const radar = config.radar;
+    const indicators = Array.isArray(radar?.indicators)
+      ? radar.indicators.filter((item) => isRecord(item) && typeof item.key === 'string' && item.key.trim())
+      : [];
+    const arrayName = typeof radar?.arrayNameField === 'string' ? radar.arrayNameField.trim() : '';
+    const arrayValue = typeof radar?.arrayValueField === 'string' ? radar.arrayValueField.trim() : '';
+    return indicators.length === 0 && !(arrayName && arrayValue);
+  }
+  if (config.chartType === 'cardList') {
+    const title = config.cardList?.titleField;
+    if (typeof title !== 'string' || !title.trim()) return true;
+    const leading = config.cardList?.leading;
+    return leading?.type === 'field' && !(typeof leading.field === 'string' && leading.field.trim());
+  }
+  return false;
+};
 
 const readNumber = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 
@@ -666,11 +710,16 @@ const mergeFilters = (
   warnings: string[],
 ) => {
   const incoming = proposalFilters || [];
+  if (incoming.length === 0) return [];
   const incomingById = new Map(incoming.flatMap((item) => (item.id ? [[item.id, item] as const] : [])));
   const kept: UnifiedFilterDefinition[] = [];
   filters.forEach((filter) => {
     const proposal = incomingById.get(filter.id);
-    if (!proposal) return;
+    if (!proposal) {
+      kept.push(filter);
+      return;
+    }
+    if (proposal.removed) return;
     if (filterContractDigest(filter) === filterContractDigest(proposal)) {
       kept.push({
         ...filter,
@@ -688,6 +737,7 @@ const mergeFilters = (
   const keptIds = new Set(kept.map((filter) => filter.id));
   let nextOrder = kept.reduce((maxOrder, filter) => Math.max(maxOrder, filter.order), -1) + 1;
   incoming.forEach((proposal) => {
+    if (proposal.removed) return;
     if (proposal.id && keptIds.has(proposal.id)) return;
     const id = allocateId(proposal.id, usedIds);
     usedIds.add(id);
@@ -773,6 +823,7 @@ export const applyDashboardProposal = (
   }));
   const proposalById = new Map(proposalWidgets.flatMap((item) => (item.i ? [[item.i, item] as const] : [])));
   const appliedIds = new Set<string>();
+  let incompleteNewChart = false;
   const warnings: string[] = [];
   const nextLayout: DashboardLayoutItem[] = [];
 
@@ -812,13 +863,27 @@ export const applyDashboardProposal = (
     if (removedWidgetIds.has(item.i)) return;
     const proposal = proposalById.get(item.i);
     if (!proposal?.valueConfig) {
-      if (isComposedValue(item.valueConfig)) {
-        const groupId = item.groupId && removedGroupIds.has(item.groupId) ? null : item.groupId;
-        nextLayout.push(groupId === item.groupId ? item : { ...item, groupId });
+      const groupId = item.groupId && removedGroupIds.has(item.groupId) ? null : item.groupId;
+      const kept = groupId === item.groupId ? item : { ...item, groupId };
+      if (!proposal) {
+        nextLayout.push(kept);
+        return;
       }
+      nextLayout.push(applyPosition({
+        ...kept,
+        groupId: groupIdFor(item.groupId, proposal),
+      }, proposal));
       return;
     }
     appliedIds.add(item.i);
+    if (
+      (proposal.valueConfig.chartType === 'radar' || proposal.valueConfig.chartType === 'cardList')
+      && item.valueConfig?.chartType !== proposal.valueConfig.chartType
+      && newChartMissingRequired(proposal.valueConfig)
+    ) {
+      incompleteNewChart = true;
+      return;
+    }
     if (isComposedValue(proposal.valueConfig) && activeOverlayFields(item.valueConfig).length > 0) {
       nextLayout.push(applyPosition({
         ...item,
@@ -826,7 +891,7 @@ export const applyDashboardProposal = (
       }, proposal));
       return;
     }
-    const sameContract = widgetContractDigest(item.valueConfig) === widgetContractDigest(proposal.valueConfig);
+    const sameContract = sameChartAndSource(item.valueConfig, proposal.valueConfig);
     nextLayout.push(applyPosition({
       ...item,
       groupId: groupIdFor(item.groupId, proposal),
@@ -840,6 +905,10 @@ export const applyDashboardProposal = (
   proposalWidgets.forEach((proposal) => {
     if (proposal.i && appliedIds.has(proposal.i)) return;
     if (!proposal.valueConfig?.chartType) return;
+    if (newChartMissingRequired(proposal.valueConfig)) {
+      incompleteNewChart = true;
+      return;
+    }
     const id = input.allocateId(proposal.i, usedIds);
     usedIds.add(id);
     const widget: DashboardWidgetLayoutItem = {
@@ -902,6 +971,7 @@ export const applyDashboardProposal = (
   const refreshInterval = isCanvasRefreshIntervalMs(input.proposal.refreshInterval)
     ? input.proposal.refreshInterval
     : undefined;
+  if (incompleteNewChart) return { ok: false, reason: 'incomplete' };
   return {
     ok: true,
     layout: layoutWithQueryParams,
