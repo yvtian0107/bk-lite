@@ -56,6 +56,12 @@ def test_prepare_and_search_hints_match_the_editor_contract():
     assert "dataVariables" in text
     assert "overlayFields" in text
     assert "overlayRightAxis" in text
+    assert "不要写 topNScalarFields" in text
+    assert "写了也会被去掉" in text
+    assert "仪表盘没有自动滚动" in text
+    assert "大屏画布" in text
+    assert "写成空字符串" in text
+    assert "不写这个键不会删掉" in text
     assert "12 列" not in text
     assert "selectedFields 填写要展示的列" not in text
     assert "12 列" not in _SEARCH_HINT
@@ -136,6 +142,44 @@ def test_prepare_returns_page_action_without_dispatching_or_caching(monkeypatch)
         },
     }
     assert "不要再次调用" in result["_next_step_hint"]
+
+
+def test_auto_scroll_skip_tells_the_model_to_use_the_screen_canvas(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = {"schemaVersion": "1.0", "layout": [{"i": "rank-1", "name": "告警排行", "valueConfig": {"chartType": "topN"}}]}
+    prepared = {**proposal, "layout": [{**proposal["layout"][0], "valueConfig": {"chartType": "topN", "dataSource": 4}}]}
+
+    def fake_run(method, **kwargs):
+        return {
+            "ok": True,
+            "proposal": prepared,
+            "pending": [],
+            "skipped": [{"i": "rank-1", "name": "告警排行", "reason": "dashboard-no-auto-scroll"}],
+        }
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    result = prepare_dashboard_proposal.func(proposal, "current", _config())
+    hint = result["_next_step_hint"]
+    assert "大屏画布" in hint
+    assert "其余配置已写入" in hint
+    assert "没有放进将要应用的方案" not in hint
+    assert result["data"]["pageAction"]["value"]["skips"][0]["reason"] == "dashboard-no-auto-scroll"
+
+    def mixed_run(method, **kwargs):
+        return {
+            "ok": True,
+            "proposal": prepared,
+            "skipped": [
+                {"i": "radar-new", "name": "新雷达", "reason": "radar-required"},
+                {"i": "rank-1", "name": "告警排行", "reason": "dashboard-no-auto-scroll"},
+            ],
+        }
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", mixed_run)
+    mixed = prepare_dashboard_proposal.func(proposal, "current", _config())
+    assert "没有放进将要应用的方案" in mixed["_next_step_hint"]
+    assert "大屏画布" in mixed["_next_step_hint"]
 
 
 def test_search_catalog_fits_in_the_model_window_and_keeps_real_ids(monkeypatch):

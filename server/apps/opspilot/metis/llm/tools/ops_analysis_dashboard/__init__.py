@@ -300,6 +300,16 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
     return _ok(result)
 
 
+def _applied_with_skips_hint(skipped) -> str:
+    reasons = {item.get("reason") for item in skipped if isinstance(item, dict)}
+    parts = []
+    if reasons - {"dashboard-no-auto-scroll"}:
+        parts.append("部分组件因缺必填没有放进将要应用的方案，原因在 skipped，页面也会提示。" "其余已经返回页面应用动作。不要把被跳过的组件原样再提交。")
+    if "dashboard-no-auto-scroll" in reasons:
+        parts.append("仪表盘没有自动滚动。autoScroll 和 scrollSeconds 已去掉，组件其余配置已写入。" "用户若点名要自动滚动，告诉他要到大屏画布里使用，不要再写这两项。")
+    return "".join(parts)
+
+
 @tool(
     description=(
         "校验并应用运营分析仪表盘方案。通过后页面直接写入当前画布，不要再次调用。"
@@ -317,12 +327,17 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
         "overlayFields 是叠加数值，可与主数值重复，不能是类目列。只有一列时才能写 overlaySeriesField，多列再写系列会冲突。"
         "没有主类目和主数值时不能只写叠加。overlayRightAxis 为 true 才写 overlayUnit、overlayUnitId、overlayConversionFactor、overlayDecimalPlaces。"
         "这 7 个键不写就保留，写了就覆盖。overlayRightAxis 写 false 会关掉已有右轴并去掉右轴单位。清空只写 overlayFields:[]。"
+        "改成两列及以上叠加时，必须同时把 overlaySeriesField 写成空字符串来清掉系列。"
+        "不写这个键不会删掉画布上的旧系列，合并会被拦住，叠加不会更新。"
         "已叠加的图不要改成 composedLineBar，sources 里不要写 overlay 键。"
         "pie 的 dimensionField 与 valueField 成对，或 pieScalarFields 至少两项。可写 displayLimit、sortByValue，以及 unit、decimalPlaces、conversionFactor。"
         "table、eventTable 用 tableConfig.columns，字段是 key、title、visible、order、width。"
         "table 还可写 cellType、valueMappings、cellThresholdColors。eventTable 不要写单元格样式。"
         "列按 key 更新，没写到的原列保留。新 key 是新增列。删除列写 removed:true。可写 tableConfig.filterFields。不要把 table 的列写成 selectedFields。"
         "topN 写 topNLabelField、topNValueField，可写 displayLimit。不要写 topNScalarFields、barMode、barMax。"
+        "这三项写了也会被去掉，不会因此失败，也不单独警告。"
+        "仪表盘没有自动滚动，不要写 autoScroll 或 scrollSeconds。"
+        "用户点名要自动滚动时，告诉他要到大屏画布里使用。写了会被去掉，其余配置仍写入。"
         "multiValue 写 multiValueLabelField、multiValueValueField。"
         "eventTimeline 的 timeField 和 titleField 必填，description、category、status、link 可选，sortOrder 为 asc 或 desc，缺省 desc。"
         "radar 写 indicators，或同时写 arrayNameField 与 arrayValueField，可写 min、max。"
@@ -414,7 +429,7 @@ def prepare_dashboard_proposal(
     elif result.get("ok") is False:
         hint = "方案未应用。根据 reason 和 pending 修正对应组件后再调用，禁止原样重试，也不要换成未检索到的 id。"
     elif result.get("ok") is True and result.get("skipped") and isinstance(result.get("pageAction"), dict):
-        hint = "部分组件因缺必填没有放进将要应用的方案，原因在 skipped，页面也会提示。其余已经返回页面应用动作。不要把被跳过的组件原样再提交。"
+        hint = _applied_with_skips_hint(result.get("skipped"))
     elif result.get("ok") is True and isinstance(result.get("pageAction"), dict):
         hint = _PROPOSAL_APPLIED_HINT
     data = result if result.get("ok") is True else _model_failure(result)

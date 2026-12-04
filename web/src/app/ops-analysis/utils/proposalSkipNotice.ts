@@ -5,7 +5,9 @@ export type ProposalSkipReason =
   | 'query-failed'
   | 'no-overlap'
   | 'filter-remove-ignored'
-  | 'filter-unmatched';
+  | 'filter-unmatched'
+  | 'dashboard-no-auto-scroll'
+  | 'overlay-series-conflict';
 
 export interface ProposalSkip {
   i?: string;
@@ -43,6 +45,14 @@ const NOTICE_KEYS: Record<ProposalSkipReason, { added: string; kept: string }> =
   'filter-unmatched': {
     added: 'dashboard.aiSkipFilterUnmatched',
     kept: 'dashboard.aiSkipFilterUnmatched',
+  },
+  'dashboard-no-auto-scroll': {
+    added: 'dashboard.aiSkipDashboardScroll',
+    kept: 'dashboard.aiSkipDashboardScroll',
+  },
+  'overlay-series-conflict': {
+    added: 'dashboard.aiSkipOverlaySeriesConflict',
+    kept: 'dashboard.aiSkipOverlaySeriesConflict',
   },
 };
 

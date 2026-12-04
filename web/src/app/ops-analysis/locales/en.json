@@ -1202,6 +1202,8 @@
     "aiSkipFilterKept": "Filter \"{label}\" cannot be deleted. The definition stays.",
     "aiSkipFilterUnmatched": "Filter \"{label}\" does not match a component parameter, so it was not added.",
     "aiSkipRemovedNote": "{names} was removed.",
+    "aiSkipDashboardScroll": "{label} has no auto-scroll on a dashboard. Use the screen canvas.",
+    "aiSkipOverlaySeriesConflict": "{label} still has a series field, so the multi-column overlay was not changed.",
     "undoAiApply": "Undo (Ctrl+Z)",
     "undoAiApplySuccess": "Undone",
     "redo": "Redo (Ctrl+Y)",

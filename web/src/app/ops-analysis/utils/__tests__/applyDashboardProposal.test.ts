@@ -2047,7 +2047,46 @@ test('refuses a second overlay column when the stored series would conflict', ()
   assert.equal(card.name, '请求趋势');
   assert.deepEqual(card.valueConfig.overlayFields, ['errors']);
   assert.equal(card.valueConfig.overlaySeriesField, 'region');
-  assert.ok(result.warnings?.includes('overlay_series_conflict'));
+  assert.equal(card.valueConfig.overlayRightAxis, true);
+  assert.equal(result.warnings, undefined);
+  assert.deepEqual(result.skips, [{
+    i: 'trend-1',
+    name: '请求趋势',
+    reason: 'overlay-series-conflict',
+    kept: true,
+  }]);
+});
+
+test('an explicit empty overlay series lets a second column replace the stored overlay', () => {
+  const result = applyDashboardProposal({
+    layout: [overlaidLine()],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'trend-1',
+        valueConfig: {
+          chartType: 'line',
+          dataSource: 1,
+          dimensionField: 'day',
+          valueField: 'requests',
+          overlayFields: ['requests', 'errors'],
+          overlaySeriesField: '',
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'trend-1');
+  assert.ok(card && 'valueConfig' in card && card.valueConfig);
+  if (!card || !('valueConfig' in card) || !card.valueConfig) return;
+  assert.deepEqual(card.valueConfig.overlayFields, ['requests', 'errors']);
+  assert.equal('overlaySeriesField' in card.valueConfig, false);
+  assert.equal(result.skips, undefined);
+  assert.equal(result.warnings, undefined);
 });
 
 test('an empty overlayFields list clears the overlay the way the editor save does', () => {
@@ -2221,6 +2260,157 @@ test('a new line stores an overlay only when the editor would write one', () => 
   assert.equal('displayLimit' in bare.valueConfig, false);
   assert.equal('sortByValue' in bare.valueConfig, false);
   assert.equal('stackBars' in bare.valueConfig, false);
+});
+
+test('drops retired topN fields on new and existing cards without failing', () => {
+  const stored = applyDashboardProposal({
+    layout: [{
+      i: 'rank-1',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 6,
+      name: '告警排行',
+      valueConfig: {
+        chartType: 'topN',
+        dataSource: 4,
+        topNLabelField: 'name',
+        topNValueField: 'count',
+        topNScalarFields: [{ field: 'count', label: '次数' }],
+        barMode: 'absolute',
+        barMax: 100,
+      },
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'rank-1',
+        valueConfig: {
+          chartType: 'topN',
+          dataSource: 4,
+          displayLimit: 5,
+        },
+      }],
+    },
+  });
+  assert.equal(stored.ok, true);
+  if (!stored.ok) return;
+  const existing = stored.layout.find((item) => item.i === 'rank-1');
+  assert.ok(existing && 'valueConfig' in existing && existing.valueConfig);
+  if (!existing || !('valueConfig' in existing) || !existing.valueConfig) return;
+  assert.equal(existing.valueConfig.topNLabelField, 'name');
+  assert.equal(existing.valueConfig.topNValueField, 'count');
+  assert.equal(existing.valueConfig.displayLimit, 5);
+  assert.equal('topNScalarFields' in existing.valueConfig, false);
+  assert.equal('barMode' in existing.valueConfig, false);
+  assert.equal('barMax' in existing.valueConfig, false);
+  assert.equal(stored.warnings, undefined);
+  assert.equal(stored.skips, undefined);
+
+  const created = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'rank-2',
+        name: '新排行',
+        valueConfig: {
+          chartType: 'topN',
+          dataSource: 4,
+          topNLabelField: 'name',
+          topNValueField: 'count',
+          topNScalarFields: [{ field: 'count' }],
+          barMode: 'absolute',
+          barMax: 80,
+        },
+      }],
+    },
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const fresh = created.layout.find((item) => item.i === 'rank-2');
+  assert.ok(fresh && 'valueConfig' in fresh && fresh.valueConfig);
+  if (!fresh || !('valueConfig' in fresh) || !fresh.valueConfig) return;
+  assert.equal(fresh.valueConfig.topNLabelField, 'name');
+  assert.equal(fresh.valueConfig.topNValueField, 'count');
+  assert.equal('topNScalarFields' in fresh.valueConfig, false);
+  assert.equal('barMode' in fresh.valueConfig, false);
+  assert.equal('barMax' in fresh.valueConfig, false);
+  assert.equal(created.warnings, undefined);
+  assert.equal(created.skips, undefined);
+});
+
+test('drops dashboard auto-scroll and names the card without dropping the rest', () => {
+  const result = applyDashboardProposal({
+    layout: [{
+      i: 'rank-1',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 6,
+      name: '告警排行',
+      valueConfig: {
+        chartType: 'topN',
+        dataSource: 4,
+        topNLabelField: 'name',
+        topNValueField: 'count',
+      },
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [
+        {
+          i: 'rank-1',
+          name: '告警排行',
+          valueConfig: {
+            chartType: 'topN',
+            dataSource: 4,
+            displayLimit: 5,
+            autoScroll: true,
+            scrollSeconds: 3,
+          },
+        },
+        {
+          i: 'total',
+          name: '总数',
+          valueConfig: {
+            chartType: 'single',
+            dataSource: 1,
+            selectedFields: ['value'],
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const rank = result.layout.find((item) => item.i === 'rank-1');
+  const total = result.layout.find((item) => item.i === 'total');
+  assert.ok(rank && 'valueConfig' in rank && rank.valueConfig);
+  assert.ok(total && 'valueConfig' in total && total.valueConfig);
+  if (!rank || !('valueConfig' in rank) || !rank.valueConfig) return;
+  if (!total || !('valueConfig' in total) || !total.valueConfig) return;
+  assert.equal(rank.valueConfig.topNLabelField, 'name');
+  assert.equal(rank.valueConfig.displayLimit, 5);
+  assert.equal('autoScroll' in rank.valueConfig, false);
+  assert.equal('scrollSeconds' in rank.valueConfig, false);
+  assert.deepEqual(total.valueConfig.selectedFields, ['value']);
+  assert.deepEqual(result.skips, [{
+    i: 'rank-1',
+    name: '告警排行',
+    reason: 'dashboard-no-auto-scroll',
+    kept: true,
+  }]);
+  assert.equal(result.warnings, undefined);
 });
 
 test('directory node id matches the open dashboard numeric id', () => {

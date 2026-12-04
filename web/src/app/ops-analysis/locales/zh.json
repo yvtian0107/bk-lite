@@ -1202,6 +1202,8 @@
     "aiSkipFilterKept": "筛选「{label}」不能删除，定义仍在。",
     "aiSkipFilterUnmatched": "筛选「{label}」对不上组件上的参数，没有加上。",
     "aiSkipRemovedNote": "{names} 已被去掉。",
+    "aiSkipDashboardScroll": "{label} 仪表盘里没有自动滚动，要到大屏画布中使用。",
+    "aiSkipOverlaySeriesConflict": "{label} 叠加改成多列后不能再保留系列字段，没有改上叠加，仍保持原样。",
     "undoAiApply": "撤销(Ctrl+Z)",
     "undoAiApplySuccess": "已撤销",
     "redo": "恢复(Ctrl+Y)",

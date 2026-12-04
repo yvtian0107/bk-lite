@@ -360,11 +360,10 @@ const mergeLineBarOverlay = (
   stored: ValueConfig,
   proposal: ValueConfig,
   next: ValueConfig,
-  warnings: string[],
-) => {
+): boolean => {
   const chartType = next.chartType;
-  if (chartType !== 'line' && chartType !== 'bar') return;
-  if (!overlayKeysTouched(proposal)) return;
+  if (chartType !== 'line' && chartType !== 'bar') return false;
+  if (!overlayKeysTouched(proposal)) return false;
   const record = next as Record<string, unknown>;
   const clearing = hasOwn(proposal, 'overlayFields') && activeOverlayFields({
     dimensionField: next.dimensionField,
@@ -375,14 +374,12 @@ const mergeLineBarOverlay = (
       delete record[key];
     });
     if (chartType === 'line') dropLineBarSide(record);
-    return;
+    return false;
   }
   const values = mergedOverlayInput(stored, proposal, next);
-  if (planOverlayMapping(values).kind === 'conflict') {
-    warnings.push('overlay_series_conflict');
-    return;
-  }
+  if (planOverlayMapping(values).kind === 'conflict') return true;
   writePersistedOverlay(record, persistLineBarOverlay(values) as Record<string, unknown>);
+  return false;
 };
 
 const stripComposedOverlay = (config: ValueConfig): ValueConfig => {
@@ -421,8 +418,7 @@ const sameChartAndSource = (stored: ValueConfig | undefined, proposal: ValueConf
 const overlayValueConfig = (
   stored: ValueConfig,
   proposal: ValueConfig,
-  warnings: string[],
-): ValueConfig => {
+): { config: ValueConfig; overlayConflict: boolean } => {
   const next: ValueConfig = { ...stored };
   Object.keys(proposal).forEach((key) => {
     if (NESTED_OVERLAY_KEYS.has(key) || (LINE_BAR_OVERLAY_KEYS as readonly string[]).includes(key)) return;
@@ -469,8 +465,8 @@ const overlayValueConfig = (
     }
     next.cardList = cardList;
   }
-  mergeLineBarOverlay(stored, proposal, next, warnings);
-  return stripComposedOverlay(next);
+  const overlayConflict = mergeLineBarOverlay(stored, proposal, next);
+  return { config: stripComposedOverlay(next), overlayConflict };
 };
 
 const materializeValueConfig = (config: ValueConfig): ValueConfig => {
@@ -494,6 +490,39 @@ const stripRemovedColumns = (config: ValueConfig): ValueConfig => {
       columns: columns.filter((column) => !column.removed).map((column) => withoutRemovedFlag(column)),
     },
   };
+};
+
+const RETIRED_TOPN_KEYS = ['topNScalarFields', 'barMode', 'barMax'] as const;
+const DASHBOARD_SCROLL_KEYS = ['autoScroll', 'scrollSeconds'] as const;
+
+const withoutKeys = (config: ValueConfig, keys: readonly string[]): ValueConfig => {
+  if (!keys.some((key) => hasOwn(config, key))) return config;
+  const next = { ...config } as Record<string, unknown>;
+  keys.forEach((key) => {
+    delete next[key];
+  });
+  return next as ValueConfig;
+};
+
+/**
+ * 编辑器保存 TopN 时丢掉已退役的三项。仪表盘表单不提供自动滚动，
+ * 方案写了 autoScroll 或 scrollSeconds 时丢掉这两项并记一条跳过原因。
+ */
+const finishWrittenConfig = (
+  config: ValueConfig,
+  proposal: ValueConfig,
+  label: { i?: string; name?: string },
+  skips: ProposalSkip[],
+): ValueConfig => {
+  const retired = withoutKeys(config, RETIRED_TOPN_KEYS);
+  if (!DASHBOARD_SCROLL_KEYS.some((key) => hasOwn(proposal, key))) return retired;
+  skips.push({
+    i: label.i,
+    name: label.name,
+    reason: 'dashboard-no-auto-scroll',
+    kept: true,
+  });
+  return withoutKeys(retired, DASHBOARD_SCROLL_KEYS);
 };
 
 const isComposedValue = (config: ValueConfig | undefined) => config?.chartType === 'composedLineBar';
@@ -978,19 +1007,29 @@ export const applyDashboardProposal = (
       return;
     }
     const sameContract = sameChartAndSource(item.valueConfig, proposal.valueConfig);
-    const nextConfig = sameContract
-      ? overlayValueConfig(item.valueConfig || {}, proposal.valueConfig, warnings)
-      : materializeValueConfig(proposal.valueConfig);
+    const overlaid = sameContract
+      ? overlayValueConfig(item.valueConfig || {}, proposal.valueConfig)
+      : { config: materializeValueConfig(proposal.valueConfig), overlayConflict: false };
+    const nextConfig = overlaid.config;
     const gap = requiredGap(nextConfig);
     if (gap) {
       nextLayout.push(keepStoredWidget(item));
       skipWidget(proposal, gap, item);
       return;
     }
+    const writtenName = typeof proposal.name === 'string' ? proposal.name : item.name;
+    if (overlaid.overlayConflict) {
+      skips.push({
+        i: item.i,
+        name: writtenName,
+        reason: 'overlay-series-conflict',
+        kept: true,
+      });
+    }
     nextLayout.push(applyPosition({
       ...item,
       groupId: groupIdFor(item.groupId, proposal),
-      valueConfig: nextConfig,
+      valueConfig: finishWrittenConfig(nextConfig, proposal.valueConfig, { i: item.i, name: writtenName }, skips),
     }, proposal));
   });
 
@@ -1014,7 +1053,12 @@ export const applyDashboardProposal = (
       groupId: groupIdFor(null, proposal),
       name: proposal.name || proposal.valueConfig.chartType,
       description: proposal.description,
-      valueConfig: materializeValueConfig(proposal.valueConfig),
+      valueConfig: finishWrittenConfig(
+        materializeValueConfig(proposal.valueConfig),
+        proposal.valueConfig,
+        { i: id, name: proposal.name || proposal.valueConfig.chartType },
+        skips,
+      ),
     };
     nextLayout.push(widget);
   });

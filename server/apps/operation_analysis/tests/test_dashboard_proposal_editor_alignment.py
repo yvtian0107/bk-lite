@@ -763,6 +763,29 @@ def test_line_bar_overlay_follows_the_editor():
     assert conflict["reason"] == "incomplete_widget"
     assert conflict["pending"][0]["missing"] == ["overlay_series_conflict"]
 
+    cleared_series = prepare_dashboard_proposal(
+        _proposal([_line({"overlayFields": ["errors", "requests"], "overlaySeriesField": ""})]),
+        briefs,
+    )
+    assert cleared_series["ok"] is True
+    cleared_config = cleared_series["proposal"]["layout"][0]["valueConfig"]
+    assert cleared_config["overlayFields"] == ["errors", "requests"]
+    assert cleared_config["overlaySeriesField"] == ""
+
+    colliding = prepare_dashboard_proposal(
+        _proposal([_line({"overlayFields": ["errors", "requests"], "overlaySeriesField": "day"})]),
+        briefs,
+    )
+    assert colliding["ok"] is True
+    assert "overlaySeriesField" not in colliding["proposal"]["layout"][0]["valueConfig"]
+
+    missing_series = prepare_dashboard_proposal(
+        _proposal([_line({"overlayFields": ["errors", "requests"], "overlaySeriesField": None})]),
+        briefs,
+    )
+    assert missing_series["ok"] is True
+    assert "overlaySeriesField" not in missing_series["proposal"]["layout"][0]["valueConfig"]
+
     unknown = prepare_dashboard_proposal(_proposal([_line({"overlayFields": ["missing"]})]), briefs)
     assert unknown["ok"] is False
     assert unknown["reason"] == "unknown_field"
@@ -847,3 +870,89 @@ def test_one_incomplete_radar_does_not_drop_the_rest_or_delete_filters():
     assert prepared["skipped"][0]["name"] == "新雷达"
     assert prepared["proposal"]["filters"] == [{"id": "org__string", "key": "organization", "name": "组织", "enabled": False}]
     assert any(item["reason"] == "filter-remove-ignored" for item in prepared["skipped"])
+
+
+def test_retired_topn_fields_are_stripped_without_failing():
+    prepared = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "i": "rank-1",
+                    "name": "告警排行",
+                    "valueConfig": {
+                        "chartType": "topN",
+                        "dataSource": 4,
+                        "topNLabelField": "name",
+                        "topNValueField": "count",
+                        "displayLimit": 5,
+                        "topNScalarFields": [{"field": "count", "label": "次数"}],
+                        "barMode": "absolute",
+                        "barMax": 100,
+                    },
+                },
+                {"i": "total", "valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["value"]}},
+            ]
+        ),
+        [
+            {
+                "id": 4,
+                "name": "排行",
+                "chart_type": ["topN"],
+                "fields": [{"name": "name", "type": "string"}, {"name": "count", "type": "number"}],
+                "params": [],
+            },
+            _single(),
+        ],
+    )
+    assert prepared["ok"] is True
+    config = prepared["proposal"]["layout"][0]["valueConfig"]
+    assert config["topNLabelField"] == "name"
+    assert config["topNValueField"] == "count"
+    assert config["displayLimit"] == 5
+    assert "topNScalarFields" not in config
+    assert "barMode" not in config
+    assert "barMax" not in config
+    assert prepared["proposal"]["layout"][1]["i"] == "total"
+    assert "skipped" not in prepared or prepared["skipped"] == []
+
+
+def test_dashboard_auto_scroll_is_dropped_and_reported():
+    prepared = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "i": "rank-1",
+                    "name": "告警排行",
+                    "valueConfig": {
+                        "chartType": "topN",
+                        "dataSource": 4,
+                        "topNLabelField": "name",
+                        "topNValueField": "count",
+                        "displayLimit": 5,
+                        "autoScroll": True,
+                        "scrollSeconds": 3,
+                    },
+                },
+                {"i": "total", "valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["value"]}},
+            ]
+        ),
+        [
+            {
+                "id": 4,
+                "name": "排行",
+                "chart_type": ["topN"],
+                "fields": [{"name": "name", "type": "string"}, {"name": "count", "type": "number"}],
+                "params": [],
+            },
+            _single(),
+        ],
+    )
+    assert prepared["ok"] is True
+    config = prepared["proposal"]["layout"][0]["valueConfig"]
+    assert config["topNLabelField"] == "name"
+    assert config["displayLimit"] == 5
+    assert "autoScroll" not in config
+    assert "scrollSeconds" not in config
+    assert prepared["proposal"]["layout"][1]["i"] == "total"
+    assert prepared["skipped"] == [{"i": "rank-1", "name": "告警排行", "reason": "dashboard-no-auto-scroll"}]
+    assert prepared["pending"] == []

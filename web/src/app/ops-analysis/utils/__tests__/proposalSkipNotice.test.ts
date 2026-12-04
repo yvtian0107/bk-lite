@@ -40,6 +40,34 @@ test('an existing card that stays unchanged says it was not modified', () => {
   assert.equal(text.includes('已被去掉'), false);
 });
 
+test('an overlay conflict uses its own sentence and does not mention a removed card', () => {
+  const text = sentence({
+    i: 'trend-1',
+    name: '请求趋势',
+    reason: 'overlay-series-conflict',
+    kept: true,
+  });
+  assert.equal(text, '请求趋势 (trend-1) 叠加改成多列后不能再保留系列字段，没有改上叠加，仍保持原样。');
+  assert.equal(text.includes('部分查询入参无效'), false);
+});
+
+test('dashboard auto-scroll names the card and points at the screen canvas', () => {
+  const text = sentence({
+    i: 'rank-1',
+    name: '告警排行',
+    reason: 'dashboard-no-auto-scroll',
+    kept: true,
+  });
+  assert.equal(text, '告警排行 (rank-1) 仪表盘里没有自动滚动，要到大屏画布中使用。');
+  const explained = explainProposalSkips(
+    [{ i: 'rank-1', name: '告警排行', reason: 'dashboard-no-auto-scroll', kept: false }],
+    [{ i: 'old-line', name: '旧趋势' }],
+    { layout: [{ i: 'old-line', removed: true }] },
+  );
+  assert.equal(explained[0]?.removed, undefined);
+  assert.equal(sentence(explained[0]).includes('已被去掉'), false);
+});
+
 test('prepare skips are explained against the canvas before they are shown', () => {
   const explained = explainProposalSkips(
     [{ i: 'radar-new', name: '新雷达', reason: 'radar-required' }],

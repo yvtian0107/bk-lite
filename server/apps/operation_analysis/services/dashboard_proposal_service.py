@@ -511,7 +511,9 @@ def _normalize_overlay(config: dict, chart_type: str) -> None:
         return
     fields = _overlay_value_fields(config)
     explicit = True
-    raw_series = _clean_text(config.get("overlaySeriesField"))
+    raw_series_value = config.get("overlaySeriesField")
+    series_explicitly_blank = isinstance(raw_series_value, str) and not raw_series_value.strip()
+    raw_series = _clean_text(raw_series_value)
     unit = _clean_text(config.get("overlayUnit"))
     unit_id = _clean_text(config.get("overlayUnitId"))
     conversion = _finite_number(config.get("overlayConversionFactor"))
@@ -527,6 +529,10 @@ def _normalize_overlay(config: dict, chart_type: str) -> None:
     series = "" if not raw_series or raw_series == dimension or raw_series in fields else raw_series
     if series:
         config["overlaySeriesField"] = series
+    elif series_explicitly_blank:
+        # 只有空字符串才是明确清掉系列。丢掉这个键会被页面当成省略，旧系列会留下来。
+        # 撞上类目或叠加列的值、以及非字符串，都不当成清空。
+        config["overlaySeriesField"] = ""
     if not right_axis:
         if axis_written:
             config["overlayRightAxis"] = False
@@ -1372,7 +1378,37 @@ def _chart_type_mismatch(index: int, chart_type, source: dict) -> dict:
     }
 
 
-def _take_datasource_widget(item: dict, config: dict, chart_type, index: int, by_id: dict, pending: list, layout: list) -> dict | None:
+def _drop_retired_topn(config: dict) -> None:
+    """编辑器保存 TopN 时丢掉这三项。准备阶段同样丢掉，不因此失败或记入 skipped。"""
+    for key in ("topNScalarFields", "barMode", "barMax"):
+        config.pop(key, None)
+
+
+def _note_dashboard_scroll(config: dict, item: dict, skipped: list) -> None:
+    """仪表盘没有自动滚动。写了就去掉，并留下模型能看见的原因。组件其余配置仍写入。"""
+    found = "autoScroll" in config or "scrollSeconds" in config
+    config.pop("autoScroll", None)
+    config.pop("scrollSeconds", None)
+    for source in config.get("sources") or []:
+        if not isinstance(source, dict):
+            continue
+        if "autoScroll" in source or "scrollSeconds" in source:
+            found = True
+        source.pop("autoScroll", None)
+        source.pop("scrollSeconds", None)
+    if not found:
+        return
+    skipped.append(
+        {
+            "i": item.get("i") or item.get("id"),
+            "name": item.get("name"),
+            "reason": "dashboard-no-auto-scroll",
+        }
+    )
+
+
+def _take_datasource_widget(item: dict, config: dict, chart_type, index: int, by_id: dict, pending: list, layout: list, skipped: list) -> dict | None:
+    _drop_retired_topn(config)
     source = _brief_by_id(by_id, config.get("dataSource"))
     if source is None:
         pending.append({"index": index, "reason": "datasource_not_found", "dataSource": config.get("dataSource")})
@@ -1397,6 +1433,7 @@ def _take_datasource_widget(item: dict, config: dict, chart_type, index: int, by
     if gaps:
         return {"ok": False, "reason": "incomplete_widget", "pending": [{"index": index, "chartType": chart_type, "missing": gaps}]}
     _normalize_overlay(config, chart)
+    _note_dashboard_scroll(config, item, skipped)
     layout.append(_label_widget({**item, "valueConfig": config}, config, source))
     return None
 
@@ -1426,11 +1463,12 @@ def _take_layout_item(item, index: int, by_id: dict, state: dict) -> dict | None
         if composed["status"] == "pending":
             state["pending"].extend(composed["pending"])
             return None
+        _note_dashboard_scroll(config, item, state["skipped"])
         state["layout"].append(composed["item"])
         return None
     if chart_type not in AI_CHART_TYPES:
         return {"ok": False, "reason": "chart_type", "pending": [{"index": index, "chartType": chart_type}]}
-    return _take_datasource_widget(item, config, chart_type, index, by_id, state["pending"], state["layout"])
+    return _take_datasource_widget(item, config, chart_type, index, by_id, state["pending"], state["layout"], state["skipped"])
 
 
 _SKIPPABLE_REQUIRED_GAPS = {
@@ -1517,7 +1555,9 @@ def _pack_prepared_proposal(proposal: dict, briefs: list[dict], by_id: dict, sta
     result = {"ok": True, "proposal": _finish_proposal(proposal, packed, state["lifted_groups"]), "pending": []}
     if state["skipped"]:
         result["skipped"] = state["skipped"]
-        result["pending"] = state["skipped"]
+        blocking = [item for item in state["skipped"] if item.get("reason") != "dashboard-no-auto-scroll"]
+        if blocking:
+            result["pending"] = blocking
     return result
 
 
