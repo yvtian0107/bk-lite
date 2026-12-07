@@ -135,4 +135,32 @@ describe('monitor public widgets fetch once', () => {
     expect(apis.lookupInstance).toHaveBeenCalledTimes(1);
     expect(apis.getInstanceList).not.toHaveBeenCalled();
   });
+
+  it('keeps a new-tab monitor link when instance lookup fails', async () => {
+    apis.lookupInstance.mockRejectedValueOnce(new Error('not_found'));
+    render(<MonitorViewWidget monitorId="missing-1" />);
+    const link = await screen.findByRole('link', { name: 'monitor.views.openInMonitor' });
+    expect(link.getAttribute('href')).toBe('/monitor/view/detail?instance_id=missing-1');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(link.getAttribute('href')).not.toContain('screen');
+  });
+
+  it('keeps a new-tab alert link when instance lookup fails', async () => {
+    apis.lookupInstance.mockRejectedValueOnce(new Error('not_found'));
+    render(<AlertListWidget monitorId="missing-2" />);
+    const link = await screen.findByRole('link', { name: 'monitor.views.openInAlerts' });
+    expect(link.getAttribute('href')).toBe('/monitor/event/alert?instanceId=missing-2');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(link.getAttribute('href')).not.toContain('/alarm/');
+  });
+
+  it('does not render an open link when the host already owns one', async () => {
+    render(<MonitorViewWidget monitorId="mon-1" hideOpenLink />);
+    await waitFor(() => {
+      expect(screen.getByTestId('monitor-view')).toBeTruthy();
+    });
+    expect(screen.queryByRole('link', { name: 'monitor.views.openInMonitor' })).toBeNull();
+  });
 });

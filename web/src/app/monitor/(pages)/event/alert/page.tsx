@@ -65,6 +65,7 @@ import {
   resolveMonitorObjectTreeKey
 } from '@/app/monitor/utils/monitorObjectQuery';
 import { buildMonitorObjectSidebarTree } from '@/app/monitor/utils/monitorObject';
+import MonitorInstancePresence from '@/app/monitor/components/public/MonitorInstancePresence';
 const { Option } = Select;
 
 const alertLevelTone = (level: string): StatusTone => {
@@ -691,6 +692,7 @@ const Alert: React.FC = () => {
         </ResizableSidebar>
         <div className={alertStyle.alarmList}>
           <Tabs className="shrink-0" activeKey={activeTab} items={tabs} onChange={changeTab} />
+          <MonitorInstancePresence instanceId={instanceIdFilter}>
           <div className={alertStyle.searchCondition}>
             <div className="mb-[10px]">
               {t('monitor.search.searchCriteria')}
@@ -844,6 +846,7 @@ const Alert: React.FC = () => {
             />
             </div>
           </div>
+          </MonitorInstancePresence>
         </div>
       </div>
       <AlertDetail

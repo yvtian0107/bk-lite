@@ -16,6 +16,7 @@ import {
 } from '@/app/monitor/dashboards/shared/utils/content-i18n';
 import { resolveDashboardInstanceIdentity } from '@/app/monitor/dashboards/shared/utils/instance';
 import EllipsisWithTooltip from '@/components/ellipsis-with-tooltip';
+import MonitorInstancePresence from '@/app/monitor/components/public/MonitorInstancePresence';
 
 const ViewDetail = () => {
   const { t } = useTranslation();
@@ -51,6 +52,7 @@ const ViewDetail = () => {
   };
 
   return (
+    <MonitorInstancePresence instanceId={instanceId}>
     <div className={detailStyle.detail}>
       <div className={detailStyle.leftSide}>
         <div className={detailStyle.topIntro}>
@@ -125,6 +127,7 @@ const ViewDetail = () => {
         )}
       </div>
     </div>
+    </MonitorInstancePresence>
   );
 };
 

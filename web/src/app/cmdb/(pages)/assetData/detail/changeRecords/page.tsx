@@ -30,6 +30,7 @@ import {
   getChangeRecordRelationInfo,
 } from './changeRecordView';
 import { localizedEnumLabel } from '@/app/cmdb/utils/changeRecordLabel';
+import { publicWidgetErrorMessage } from '@/app/cmdb/components/public/publicWidgetError';
 
 const { RangePicker } = DatePicker;
 
@@ -65,6 +66,7 @@ const ChangeRecords: React.FC = () => {
   );
   const [selectedId, setSelectedId] = useState<number | string | null>(null);
   const [detailCollapsed, setDetailCollapsed] = useState(false);
+  const [assetError, setAssetError] = useState<string | null>(null);
 
   const fetchRecords = useCallback(
     async (params: any = {}) => {
@@ -89,24 +91,41 @@ const ChangeRecords: React.FC = () => {
   );
 
   useEffect(() => {
+    let cancelled = false;
     (async () => {
+      if (instUuid) {
+        try {
+          const inst = await instanceApi.getInstanceDetail(instUuid);
+          if (cancelled) return;
+          setCurrentInstance(inst || {});
+          setAssetError(null);
+        } catch (error) {
+          if (!cancelled) {
+            setAssetError(
+              publicWidgetErrorMessage(error, t, 'Model.publicWidgetNotFound'),
+            );
+          }
+          return;
+        }
+      }
       try {
-        const [typeData, scenarioData, attrs, inst] = await Promise.all([
+        const [typeData, scenarioData, attrs] = await Promise.all([
           changeRecordApi.getChangeRecordEnumData(),
           changeRecordApi.getChangeRecordScenarioEnum(),
-          modelApi.getModelAttrList(modelId),
-          instUuid ? instanceApi.getInstanceDetail(instUuid) : Promise.resolve({}),
+          modelId ? modelApi.getModelAttrList(modelId) : Promise.resolve([]),
         ]);
+        if (cancelled) return;
         setTypeEnum(typeData || {});
         setScenarioEnum(scenarioData || {});
         setAttrList(attrs || []);
-        setCurrentInstance(inst || {});
       } catch {
-        // ignore — 各项失败不阻塞主列表加载
+        // 枚举和属性名失败不决定资产是否还在
       }
-      fetchRecords();
+      if (!cancelled) fetchRecords();
     })();
-     
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const attrFieldMap = useMemo(() => {
@@ -243,6 +262,14 @@ const ChangeRecords: React.FC = () => {
     : -1;
   const canPrev = idxInFiltered > 0;
   const canNext = idxInFiltered >= 0 && idxInFiltered < filtered.length - 1;
+
+  if (assetError) {
+    return (
+      <div className="flex min-h-[280px] items-center justify-center">
+        <CompactEmptyState description={assetError} />
+      </div>
+    );
+  }
 
   return (
     <div

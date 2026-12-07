@@ -4,14 +4,17 @@ import '../register-dashboard-pilot';
 import { useEffect, useState } from 'react';
 import { Spin } from 'antd';
 import CompactEmptyState from '@/components/compact-empty-state';
-import { useParams } from 'next/navigation';
-import type { ComponentType } from 'react';
+import { useParams, useSearchParams } from 'next/navigation';
+import MonitorInstancePresence from '@/app/monitor/components/public/MonitorInstancePresence';
+import type { ComponentType, ReactNode } from 'react';
 import { loadDashboardComponent } from '@/app/monitor/dashboards/component-loaders';
 import { normalizeDashboardKey } from '@/app/monitor/dashboards/shared/utils';
 import { useResolveObjectId } from '@/app/monitor/dashboards/shared/utils/use-resolve-object-id';
 
 export default function ProfessionalDashboardPage() {
   const params = useParams<{ objectKey: string }>();
+  const searchParams = useSearchParams();
+  const instanceId = searchParams.get('instance_id') || '';
   const objectKey = normalizeDashboardKey(params?.objectKey);
   const [DashboardComponent, setDashboardComponent] = useState<ComponentType | null>(null);
   const [loadedObjectKey, setLoadedObjectKey] = useState<string>('');
@@ -48,22 +51,27 @@ export default function ProfessionalDashboardPage() {
     };
   }, [objectKey]);
 
+  let body: ReactNode;
   if (DashboardComponent && loadedObjectKey === objectKey) {
-    return <DashboardComponent key={loadedObjectKey} />;
-  }
-
-  if (loadState === 'loading') {
-    return (
+    body = <DashboardComponent key={loadedObjectKey} />;
+  } else if (loadState === 'loading') {
+    body = (
       <div className="flex min-h-[240px] items-center justify-center">
         <Spin />
       </div>
     );
+  } else {
+    body = (
+      <CompactEmptyState
+        description="未找到对应的专业仪表盘"
+        className="mx-auto my-[120px]"
+      />
+    );
   }
 
   return (
-    <CompactEmptyState
-      description="未找到对应的专业仪表盘"
-      className="mx-auto my-[120px]"
-    />
+    <MonitorInstancePresence instanceId={instanceId}>
+      {body}
+    </MonitorInstancePresence>
   );
 }

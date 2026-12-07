@@ -28,6 +28,8 @@ describe('cmdb.assetChange public widget', () => {
     expect(widgetSource).toContain('getInstanceDetail');
     expect(widgetSource).toContain('getChangeRecords');
     expect(widgetSource).toContain("t('Model.openInCmdb')");
+    expect(widgetSource).toContain('target="_blank"');
+    expect(widgetSource).toContain('rel="noopener noreferrer"');
     expect(widgetSource).toContain('/cmdb/assetData/detail/changeRecords');
     expect(widgetSource).toContain('inst_uuid');
     expect(widgetSource).toContain('model_id');
