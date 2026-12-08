@@ -15,7 +15,6 @@ import SubscriptionDrawer from '@/app/cmdb/components/subscription/subscriptionD
 import SubscriptionRuleForm, { type SubscriptionRuleFormRef } from '@/app/cmdb/components/subscription/subscriptionRuleForm';
 import { useQuickSubscribeDefaults, useSubscriptionMutation } from '@/app/cmdb/hooks/useSubscription';
 import { useTranslation } from '@/utils/i18n';
-import { publicWidgetErrorMessage } from '@/app/cmdb/components/public/publicWidgetError';
 import {
   AttrFieldType,
   UserItem,
@@ -45,7 +44,6 @@ const BaseInfo = () => {
   const [instDetail, setInstDetail] = useState<InstDetail>({});
   const [pageLoading, setPageLoading] = useState<boolean>(false);
   const [uuidMissing, setUuidMissing] = useState<boolean>(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
 
   const quickDefaults = useQuickSubscribeDefaults('detail', {
     model_id: modelId,
@@ -77,16 +75,22 @@ const BaseInfo = () => {
       return;
     }
     setPageLoading(true);
-    setLoadError(null);
     try {
+
+      // 通过Promise.all并发获取模型属性列表和实例详情
       const [propertData, instDetailData] = await Promise.all([
+        // getModelAttrList(modelId),
         getModelAttrGroupsFullInfo(modelId),
         getInstanceDetail(instUuid),
       ]);
+
+      // 模型属性列表+值：propertData.groups
+      // console.log("test7.5", propertData.groups);
+
       setPropertyList(propertData.groups);
       setInstDetail(instDetailData);
-    } catch (error) {
-      setLoadError(publicWidgetErrorMessage(error, t, 'Model.publicWidgetNotFound'));
+    } catch {
+      console.log('获取数据失败');
     } finally {
       setPageLoading(false);
     }
@@ -127,8 +131,6 @@ const BaseInfo = () => {
             </section>
           ))}
         </div>
-      ) : loadError ? (
-        <Empty description={loadError} />
       ) : (
         <>
       {/* propertyList是模型属性列表+值 */}
