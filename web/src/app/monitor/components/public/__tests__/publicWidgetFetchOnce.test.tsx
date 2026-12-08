@@ -136,14 +136,30 @@ describe('monitor public widgets fetch once', () => {
     expect(apis.getInstanceList).not.toHaveBeenCalled();
   });
 
-  it('keeps a new-tab monitor link when instance lookup fails', async () => {
-    apis.lookupInstance.mockRejectedValueOnce(new Error('not_found'));
-    render(<MonitorViewWidget monitorId="missing-1" />);
+  it('shows a disabled monitor entry until the href can locate the instance', async () => {
+    render(<MonitorViewWidget monitorId="mon-1" />);
+    const pending = screen.getByRole('button', { name: 'monitor.views.openInMonitor' });
+    expect(pending.hasAttribute('disabled')).toBe(true);
+    expect(pending.getAttribute('href')).toBeNull();
     const link = await screen.findByRole('link', { name: 'monitor.views.openInMonitor' });
-    expect(link.getAttribute('href')).toBe('/monitor/view/detail?instance_id=missing-1');
+    const href = link.getAttribute('href') || '';
+    expect(href).toContain('monitorObjId=11');
+    expect(href).toContain('instance_id=mon-1');
     expect(link.getAttribute('target')).toBe('_blank');
     expect(link.getAttribute('rel')).toBe('noopener noreferrer');
-    expect(link.getAttribute('href')).not.toContain('screen');
+    expect(href).not.toContain('screen');
+  });
+
+  it('keeps the monitor entry visible but disabled when lookup cannot locate the instance', async () => {
+    apis.lookupInstance.mockRejectedValueOnce(new Error('not_found'));
+    render(<MonitorViewWidget monitorId="missing-1" />);
+    const pending = await screen.findByRole('button', { name: 'monitor.views.openInMonitor' });
+    await waitFor(() => {
+      expect(screen.getByText('common.loadFailed')).toBeTruthy();
+    });
+    expect(pending.hasAttribute('disabled')).toBe(true);
+    expect(pending.getAttribute('href')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'monitor.views.openInMonitor' })).toBeNull();
   });
 
   it('keeps a new-tab alert link when instance lookup fails', async () => {

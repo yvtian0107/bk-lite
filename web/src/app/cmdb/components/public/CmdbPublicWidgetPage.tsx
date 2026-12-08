@@ -119,13 +119,14 @@ export function CmdbPublicWidgetPage({
   }
 
   const fallbackHref = embedFallbackHref(widgetKey, identifier);
-  const openNode = headerAction || (fallbackHref ? (
+  const monitorLocatePending = widgetKey === 'monitor.monitorView' && !headerAction;
+  const openNode = headerAction || (monitorLocatePending ? (
+    <Button type="link" disabled>
+      {t('monitor.views.openInMonitor')}
+    </Button>
+  ) : fallbackHref ? (
     <Button type="link" href={fallbackHref} target="_blank" rel="noopener noreferrer">
-      {t(
-        widgetKey === 'monitor.alertList'
-          ? 'monitor.views.openInAlerts'
-          : 'monitor.views.openInMonitor',
-      )}
+      {t('monitor.views.openInAlerts')}
     </Button>
   ) : null);
   let body: React.ReactNode;

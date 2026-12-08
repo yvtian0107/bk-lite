@@ -136,7 +136,8 @@ describe('embedded open links stay in a new tab', () => {
     const drawer = read(
       'src/app/ops-analysis/(pages)/view/architecture/components/resourceDetailDrawer.tsx',
     );
-    expect(drawer).toContain('buildEmbeddedMonitorHref');
+    expect(drawer).toContain('buildMonitorHrefFromContext');
+    expect(drawer).toContain('monitorLocatePending');
     expect(drawer).toContain('buildEmbeddedAlarmHref');
     expect(drawer).toContain('target="_blank"');
     expect(drawer).toContain('rel="noopener noreferrer"');
@@ -149,7 +150,8 @@ describe('embedded open links stay in a new tab', () => {
     const panel = read(
       'src/app/ops-analysis/components/widgets/applicationTopology/detailPanel.tsx',
     );
-    expect(panel).toContain('buildEmbeddedMonitorHref');
+    expect(panel).toContain('activeTab === \'monitor\' && node.monitorId');
+    expect(panel).toContain('<Button type="link" disabled>');
     expect(panel).toContain('buildEmbeddedAlarmHref');
     expect(panel).toContain("activeTab === 'monitor' || activeTab === 'alerts'");
     expect(panel).toContain('target="_blank"');

@@ -27,10 +27,7 @@ import {
   type ThemeMode,
 } from '@/theme';
 import { useTranslation } from '@/utils/i18n';
-import {
-  buildEmbeddedAlarmHref,
-  buildEmbeddedMonitorHref,
-} from '@/app/monitor/utils/embeddedObjectLink';
+import { buildEmbeddedAlarmHref } from '@/app/monitor/utils/embeddedObjectLink';
 import { fullscreenPopupContainer } from '@/utils/fullscreenPopupContainer';
 import type { ApplicationTopologyBandNode } from './bandModel';
 import styles from './detailPanel.module.scss';
@@ -221,20 +218,24 @@ const ApplicationTopologyDetailPanel = ({
     monitorId: string;
     onHeaderAction?: (action: React.ReactNode) => void;
   }> | null;
-  const monitorFallbackHref = headerAction
-    ? ''
-    : activeTab === 'monitor'
-      ? buildEmbeddedMonitorHref(node.monitorId, null)
-      : activeTab === 'alerts'
-        ? buildEmbeddedAlarmHref(node.monitorId)
-        : '';
-  const monitorFallback = monitorFallbackHref ? (
-    <Button type="link" href={monitorFallbackHref} target="_blank" rel="noopener noreferrer">
-      {t(activeTab === 'alerts'
-        ? 'opsAnalysis.architecture.linkOpenAlarm'
-        : 'opsAnalysis.architecture.linkOpenMonitor')}
-    </Button>
-  ) : null;
+  const alertFallbackHref = !headerAction && activeTab === 'alerts'
+    ? buildEmbeddedAlarmHref(node.monitorId)
+    : '';
+  const monitorFallback = headerAction
+    ? null
+    : activeTab === 'monitor' && node.monitorId
+      ? (
+        <Button type="link" disabled>
+          {t('opsAnalysis.architecture.linkOpenMonitor')}
+        </Button>
+      )
+      : alertFallbackHref
+        ? (
+          <Button type="link" href={alertFallbackHref} target="_blank" rel="noopener noreferrer">
+            {t('opsAnalysis.architecture.linkOpenAlarm')}
+          </Button>
+        )
+        : null;
 
   const screenSurface = chrome.surface
     ? {

@@ -193,7 +193,10 @@ export function PublicWidgetPane({
   /** 可选 live 查询窗（目前仅 APM 两键消费；其它键忽略）。 */
   startedAt?: string;
   endedAt?: string;
-  /** Shown until the widget publishes its own new-tab link, including chunk failure. */
+  /**
+   * Monitor view only. Shown disabled until the widget publishes a
+   * locate-capable new-tab link, including while the chunk is still loading.
+   */
   fallbackOpenHref?: string;
   fallbackOpenLabel?: string;
 }) {
@@ -217,7 +220,7 @@ export function PublicWidgetPane({
   const missingIdentifier = (active && !identifier) || !boundIdentifier;
   const hasContent = Boolean(Widget) && !loadFailed && !missingIdentifier;
   const fallbackNode = !headerAction && fallbackOpenHref ? (
-    <Button type="link" href={fallbackOpenHref} target="_blank" rel="noopener noreferrer">
+    <Button type="link" disabled>
       {fallbackOpenLabel}
     </Button>
   ) : null;

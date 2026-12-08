@@ -9,7 +9,7 @@ import { useTranslation } from '@/utils/i18n';
 import { fullscreenPopupContainer } from '@/utils/fullscreenPopupContainer';
 import {
   buildEmbeddedAlarmHref,
-  buildEmbeddedMonitorHref,
+  buildMonitorHrefFromContext,
   monitorObjectIdFromContext,
 } from '../binding/links';
 import { useArchitectureMonitorLink } from '../binding/useMonitorLink';
@@ -356,13 +356,14 @@ const ResourceBody = ({
     hideOpenLink?: boolean;
   }> | null;
   const monitorHref = activeTab === 'monitor'
-    ? buildEmbeddedMonitorHref(monitorId, linkContext)
+    ? buildMonitorHrefFromContext(linkContext)
     : '';
   const alarmHref = activeTab === 'alerts'
     ? buildEmbeddedAlarmHref(monitorId, monitorObjectIdFromContext(linkContext) || undefined)
     : '';
   const openHref = monitorHref || alarmHref;
-  const openLabel = monitorHref
+  const monitorLocatePending = activeTab === 'monitor' && Boolean(monitorId) && !monitorHref;
+  const openLabel = activeTab === 'monitor'
     ? t('opsAnalysis.architecture.linkOpenMonitor')
     : t('opsAnalysis.architecture.linkOpenAlarm');
 
@@ -402,7 +403,11 @@ const ResourceBody = ({
               setTab(value as DetailTab);
             }}
             tabBarExtraContent={activeTab === 'cmdb' ? headerAction : (
-              openHref ? (
+              monitorLocatePending ? (
+                <Button type="link" disabled>
+                  {openLabel}
+                </Button>
+              ) : openHref ? (
                 <Button type="link" href={openHref} target="_blank" rel="noopener noreferrer">
                   {openLabel}
                 </Button>
