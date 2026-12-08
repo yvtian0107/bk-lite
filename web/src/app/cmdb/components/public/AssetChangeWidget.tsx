@@ -6,7 +6,14 @@ import { LeftOutlined } from '@ant-design/icons';
 import { useTranslation } from '@/utils/i18n';
 import CompactEmptyState from '@/components/compact-empty-state';
 import { useChangeRecordApi, useInstanceApi, useModelApi } from '@/app/cmdb/api';
+import { useCommon } from '@/app/cmdb/context/common';
 import { resolveCmdbInstUuid } from '@/app/cmdb/utils/instUuid';
+import {
+  buildCmdbDetailOpenHref,
+  mergeCmdbOpenFields,
+  modelOpenFieldsFromCatalog,
+  readCmdbInstanceOpenFields,
+} from '@/app/cmdb/utils/detailOpenHref';
 import { publicWidgetErrorMessage } from './publicWidgetError';
 import type { AttrFieldType, InstDetail } from '@/app/cmdb/types/assetManage';
 import { ChangeRecordTimeline } from '@/app/cmdb/(pages)/assetData/detail/changeRecords/ChangeRecordTimeline';
@@ -92,6 +99,7 @@ const AssetChangeWidget = ({
     getInstanceDetail,
     getModelAttrList,
   };
+  const modelList = useCommon()?.modelList;
   const uuid = resolveCmdbInstUuid(instUuid) || '';
   const [records, setRecords] = useState<ChangeRecord[]>([]);
   const [modelId, setModelId] = useState('');
@@ -108,11 +116,16 @@ const AssetChangeWidget = ({
   const [reloadKey, setReloadKey] = useState(0);
 
   const openHref = useMemo(() => {
-    if (!uuid) return '';
-    const params = new URLSearchParams({ inst_uuid: uuid });
-    if (modelId) params.set('model_id', modelId);
-    return `/cmdb/assetData/detail/changeRecords?${params.toString()}`;
-  }, [modelId, uuid]);
+    const instanceFields = readCmdbInstanceOpenFields(currentInstance);
+    return buildCmdbDetailOpenHref(
+      'changeRecords',
+      uuid,
+      mergeCmdbOpenFields(
+        instanceFields,
+        modelOpenFieldsFromCatalog(modelList, modelId || instanceFields.modelId || ''),
+      ),
+    );
+  }, [currentInstance, modelId, modelList, uuid]);
 
   useEffect(() => {
     let cancelled = false;
@@ -125,6 +138,8 @@ const AssetChangeWidget = ({
     setLoading(true);
     setError(null);
     setPane('list');
+    setModelId('');
+    setCurrentInstance({});
     const {
       getChangeRecords: fetchRecords,
       getChangeRecordEnumData: fetchTypeEnum,
