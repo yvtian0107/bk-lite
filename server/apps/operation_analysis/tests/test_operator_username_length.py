@@ -1,6 +1,7 @@
 """运营分析 created_by / updated_by 与登录用户名同为 150。
 
-SQLite 不强制 varchar 长度。这里用模型 full_clean、接口回读，以及迁移后的列声明类型验收。
+列宽用数据库内省的字符长度断言，SQLite 和 PostgreSQL 都能读到。
+保存回读仍依赖当前测试库是否强制 varchar 长度。
 """
 
 import importlib
@@ -123,11 +124,32 @@ def _validate_operators(obj):
     obj.full_clean(exclude=exclude, validate_unique=False)
 
 
-def _column_type(table, column):
+def _column_max_length(table, column):
+    """varchar 列的字符上限。
+
+    SQLite 把声明长度放在 display_size。PostgreSQL 的 psycopg2 把 varchar(n)
+    放在 display_size，internal_size 常为 -1。两边都不是正整数时，再读
+    information_schema。
+    """
     with connection.cursor() as cursor:
         description = connection.introspection.get_table_description(cursor, table)
-    matched = next(row for row in description if row.name == column)
-    return str(matched.type_code)
+        matched = next(row for row in description if row.name == column)
+        for size in (matched.display_size, matched.internal_size):
+            if isinstance(size, int) and size > 0:
+                return size
+        if connection.vendor == "postgresql":
+            cursor.execute(
+                """
+                SELECT character_maximum_length
+                FROM information_schema.columns
+                WHERE table_name = %s AND column_name = %s
+                """,
+                [table, column],
+            )
+            row = cursor.fetchone()
+            if row and row[0]:
+                return int(row[0])
+    raise AssertionError(f"{table}.{column} 没有可读的字符长度: {matched!r}")
 
 
 @pytest.mark.django_db
@@ -143,11 +165,11 @@ def test_operator_fields_match_username_length_only_on_ops_analysis_models():
     for model in OPERATOR_MODELS:
         assert model._meta.get_field("created_by").max_length == OPERATOR_USERNAME_MAX_LENGTH
         assert model._meta.get_field("updated_by").max_length == OPERATOR_USERNAME_MAX_LENGTH
-        assert _column_type(model._meta.db_table, "created_by") == "varchar(150)"
-        assert _column_type(model._meta.db_table, "updated_by") == "varchar(150)"
+        assert _column_max_length(model._meta.db_table, "created_by") == OPERATOR_USERNAME_MAX_LENGTH
+        assert _column_max_length(model._meta.db_table, "updated_by") == OPERATOR_USERNAME_MAX_LENGTH
 
-    assert _column_type(LogGroup._meta.db_table, "created_by") == "varchar(32)"
-    assert _column_type(LogGroup._meta.db_table, "updated_by") == "varchar(32)"
+    assert _column_max_length(LogGroup._meta.db_table, "created_by") == 32
+    assert _column_max_length(LogGroup._meta.db_table, "updated_by") == 32
 
     state = MigrationLoader(connection).project_state()
     dashboard = state.models[("operation_analysis", "dashboard")].get_field("created_by")

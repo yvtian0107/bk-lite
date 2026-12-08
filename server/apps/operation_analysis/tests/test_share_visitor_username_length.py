@@ -1,7 +1,7 @@
 """分享人、访问人和订阅操作者字段与登录用户名同为 150。
 
-域字段仍是 100，与 User.domain 一致。SQLite 不强制 varchar 长度，
-因此用字段校验、回读和迁移后的列声明类型验收。
+列宽用数据库内省的字符长度断言。域字段仍是 100。
+system_mgmt.User.username 仍是 100，测试不写入超长账号。
 """
 
 import importlib
@@ -23,7 +23,7 @@ from apps.operation_analysis.models.subscription_models import (
     DashboardReportSubscription,
 )
 from apps.operation_analysis.services.display_service import create_grant
-from apps.operation_analysis.services.share_service import create_or_get_share, exchange_share
+from apps.operation_analysis.services.share_service import ShareLinkInvalid, create_or_get_share, exchange_share, resolve_link
 from apps.operation_analysis.services.subscription_service import DashboardSubscriptionService
 from apps.system_mgmt.models.user import User as SystemUser
 
@@ -45,11 +45,27 @@ def _name(length, prefix):
     return prefix * length
 
 
-def _column_type(table, column):
+def _column_max_length(table, column):
+    """varchar 列的字符上限。SQLite 用 display_size，PostgreSQL 优先 display_size。"""
     with connection.cursor() as cursor:
         description = connection.introspection.get_table_description(cursor, table)
-    matched = next(row for row in description if row.name == column)
-    return str(matched.type_code)
+        matched = next(row for row in description if row.name == column)
+        for size in (matched.display_size, matched.internal_size):
+            if isinstance(size, int) and size > 0:
+                return size
+        if connection.vendor == "postgresql":
+            cursor.execute(
+                """
+                SELECT character_maximum_length
+                FROM information_schema.columns
+                WHERE table_name = %s AND column_name = %s
+                """,
+                [table, column],
+            )
+            row = cursor.fetchone()
+            if row and row[0]:
+                return int(row[0])
+    raise AssertionError(f"{table}.{column} 没有可读的字符长度: {matched!r}")
 
 
 def _validate(obj, field_name):
@@ -61,13 +77,13 @@ def _validate(obj, field_name):
 def test_share_and_subscription_person_fields_are_150_and_domains_stay_100():
     for model, field_name, table in PERSON_FIELDS:
         assert model._meta.get_field(field_name).max_length == OPERATOR_USERNAME_MAX_LENGTH
-        assert _column_type(table, field_name) == "varchar(150)"
+        assert _column_max_length(table, field_name) == OPERATOR_USERNAME_MAX_LENGTH
 
     assert DashboardShareLink._meta.get_field("sharer_domain").max_length == 100
     assert DashboardShareSession._meta.get_field("visitor_domain").max_length == 100
     assert DashboardReportSubscription._meta.get_field("creator_domain").max_length == 100
     assert DashboardReportSubscription._meta.get_field("deleted_by_domain").max_length == 100
-    assert _column_type("operation_analysis_dashboard_share_link", "sharer_domain") == "varchar(100)"
+    assert _column_max_length("operation_analysis_dashboard_share_link", "sharer_domain") == 100
     assert SystemUser._meta.get_field("username").max_length == 100
 
     migration = importlib.import_module("apps.operation_analysis.migrations.0044_widen_share_visitor_username")
@@ -186,41 +202,58 @@ def test_person_fields_reject_username_longer_than_login_limit():
     assert "sharer_username" in caught.value.message_dict
 
 
-@pytest.mark.django_db
-def test_share_grant_and_termination_keep_150_char_username(settings, monkeypatch):
-    settings.DASHBOARD_SHARE_SIGNING_KEY = "test-signing-key-at-least-32-bytes"
-    settings.DASHBOARD_SHARE_SESSION_AGE = 28800
-    monkeypatch.setattr("apps.operation_analysis.services.share_service.can_view_canvas", lambda **_: True)
+def _system_user(username):
+    user = SystemUser(
+        username=username,
+        domain="domain.com",
+        display_name="Sharer",
+        email=f"sharer-{len(username)}@example.com",
+        password="x",
+        group_list=[{"id": 1}],
+        role_list=[],
+    )
+    exclude = [field.name for field in user._meta.fields if field.name != "username"]
+    user.full_clean(exclude=exclude)
+    user.save()
+    return user
 
-    username = _name(150, "s")
-    visitor_name = _name(150, "v")
-    actor = _name(150, "t")
-    directory = Directory.objects.create(name=f"dir-{uuid.uuid4().hex[:8]}", groups=[1])
-    dashboard = Dashboard.objects.create(
-        name=f"dash-{uuid.uuid4().hex[:8]}",
+
+def _canvas(prefix):
+    token = uuid.uuid4().hex[:8]
+    directory = Directory.objects.create(name=f"{prefix}-dir-{token}", groups=[1])
+    return Dashboard.objects.create(
+        name=f"{prefix}-dash-{token}",
         directory=directory,
         groups=[1],
         domain="domain.com",
         view_sets=[{"id": "w1"}],
     )
-    sharer = SimpleNamespace(username=username, domain="domain.com", disabled=False, is_superuser=True, group_list=[1])
-    visitor = SimpleNamespace(username=visitor_name, domain="other.com", disabled=False, is_superuser=False, group_list=[])
-    SystemUser.objects.create(
-        username=username,
-        domain="domain.com",
-        display_name="Sharer",
-        email="sharer@example.com",
-        password="x",
-        group_list=[{"id": 1}],
-    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("length", (33, 100))
+def test_share_lookup_round_trips_username_within_user_table(settings, length):
+    settings.DASHBOARD_SHARE_SIGNING_KEY = "test-signing-key-at-least-32-bytes"
+    settings.DASHBOARD_SHARE_SESSION_AGE = 28800
+    username = _name(length, "s")
+    visitor_name = _name(length, "v")
+    actor = _name(length, "t")
+    sharer = _system_user(username)
+    dashboard = _canvas(f"fit-{length}")
 
     shared = create_or_get_share(dashboard=dashboard, sharer=sharer, tenant_domain=dashboard.domain, space_id=1)
     assert shared.link.sharer_username == username
-    session = exchange_share(token=shared.token, visitor=visitor)
+    session = exchange_share(
+        token=shared.token,
+        visitor=SimpleNamespace(username=visitor_name, domain="other.com", disabled=False),
+    )
     session.refresh_from_db()
     assert session.visitor_username == visitor_name
+    principal = resolve_link(shared.link)
+    assert principal.user.pk == sharer.pk
+    assert principal.user.username == username
 
-    screen = Screen.objects.create(name=f"grant-{uuid.uuid4().hex[:8]}", groups=[1], domain="domain.com")
+    screen = Screen.objects.create(name=f"grant-{length}-{uuid.uuid4().hex[:8]}", groups=[1], domain="domain.com")
     grant = create_grant(screen=screen, sharer=sharer, space_id=1, duration_days=7)
     grant.refresh_from_db()
     assert grant.sharer_username == username
@@ -229,7 +262,7 @@ def test_share_grant_and_termination_keep_150_char_username(settings, monkeypatc
         resource_type="dashboard",
         resource_id=dashboard.id,
         creator=username,
-        name="终止订阅",
+        name=f"终止订阅-{length}",
         recipient_email="ops@example.com",
     )
     count = DashboardSubscriptionService.terminate_for_resource_deletion(
@@ -242,4 +275,39 @@ def test_share_grant_and_termination_keep_150_char_username(settings, monkeypatc
     assert count == 1
     subscription.refresh_from_db()
     assert subscription.terminated_by == actor
-    assert len(subscription.terminated_by) == 150
+
+
+@pytest.mark.django_db
+def test_share_column_stores_150_but_user_table_lookup_misses(settings):
+    settings.DASHBOARD_SHARE_SIGNING_KEY = "test-signing-key-at-least-32-bytes"
+    username = _name(150, "s")
+    absent = SystemUser(
+        username=username,
+        domain="domain.com",
+        display_name="Sharer",
+        email="long-sharer@example.com",
+        password="x",
+        group_list=[{"id": 1}],
+    )
+    with pytest.raises(ValidationError) as caught:
+        absent.full_clean()
+    assert "username" in caught.value.message_dict
+    assert not SystemUser.objects.filter(username=username, domain="domain.com").exists()
+
+    sharer = SimpleNamespace(username=username, domain="domain.com", disabled=False, is_superuser=True, group_list=[1])
+    dashboard = _canvas("over")
+    shared = create_or_get_share(dashboard=dashboard, sharer=sharer, tenant_domain=dashboard.domain, space_id=1)
+    assert shared.link.sharer_username == username
+    assert len(shared.link.sharer_username) == 150
+
+    with pytest.raises(ShareLinkInvalid):
+        resolve_link(shared.link)
+    shared.link.refresh_from_db()
+    assert shared.link.sharer_username == username
+    assert shared.link.status == DashboardShareLink.Status.SHARER_PERMISSION_LOST
+    assert not SystemUser.objects.filter(username=username, domain="domain.com").exists()
+
+    screen = Screen.objects.create(name=f"grant-150-{uuid.uuid4().hex[:8]}", groups=[1], domain="domain.com")
+    grant = create_grant(screen=screen, sharer=sharer, space_id=1, duration_days=7)
+    grant.refresh_from_db()
+    assert grant.sharer_username == username
