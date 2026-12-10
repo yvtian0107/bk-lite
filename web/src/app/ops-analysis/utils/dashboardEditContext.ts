@@ -59,9 +59,6 @@ export const buildDashboardEditStateSection = (input: DashboardEditSnapshotInput
   };
 };
 
-export const dashboardEditStateAllowsApply = (input: DashboardEditSnapshotInput): boolean =>
-  buildDashboardEditStateSection(input).content !== TOO_LARGE;
-
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 );

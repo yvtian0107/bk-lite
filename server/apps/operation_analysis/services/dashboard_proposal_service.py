@@ -3502,10 +3502,6 @@ def load_declared_option_rows(source_id, source_ref, query, *, team_id, user_inf
     return _rows_from_query_payload(payload)
 
 
-PARAM_ASK_PREFIX = "还要先定这些参数"
-PARAM_FILLED_PREFIX = "已把参数写进方案"
-
-
 def _preset_ask_choices(declared: dict) -> list[dict] | None:
     """没有静态选项时，时间范围和日期范围用页面固定预设。有静态选项时不用这份。"""
     if declared.get("type") == "timeRange":
@@ -3570,171 +3566,6 @@ def static_param_choices(declared: dict) -> list[dict]:
         if isinstance(item, dict) and item.get("value") not in (None, ""):
             choices.append({"label": str(item.get("label") or item.get("value")), "value": item.get("value")})
     return choices
-
-
-def recommend_param_value(choices: list[dict], utterance: str) -> dict | None:
-    """用户原话只对上一个选项时用那个。否则有选项就用第一项作为默认值，不再追问。"""
-    usable = [item for item in choices or [] if isinstance(item, dict) and item.get("value") not in (None, "")]
-    if not usable:
-        return None
-    text = compact_text(user_utterance(utterance))
-    hits = []
-    if text:
-        for item in usable:
-            label = compact_text(str(item.get("label") or ""))
-            value = compact_text(str(item.get("value") or ""))
-            if (label and label in text) or (value and value in text):
-                hits.append(item)
-    unique = {str(item.get("value")): item for item in hits}
-    if len(unique) == 1:
-        return next(iter(unique.values()))
-    return usable[0]
-
-
-def proposal_has_param_gaps(proposal: dict | None) -> bool:
-    if not isinstance(proposal, dict):
-        return False
-    for item in proposal.get("layout") or []:
-        if not isinstance(item, dict):
-            continue
-        for param in _params_on(item.get("valueConfig") or {}):
-            if isinstance(param, dict) and param.get("required") and param.get("filterType") != "filter" and param.get("value") in (None, ""):
-                return True
-    return False
-
-
-_RELATIVE_TIME_RE = re.compile(r"(?:默认(?:时间范围|时间|范围)?(?:为|是)?|过去|最近|近|前)\s*" r"(?P<count>\d{1,4})\s*(?P<unit>分钟|小时|天|日|周|个月|月)")
-_RELATIVE_TIME_UNIT_MINUTES = {
-    "分钟": 1,
-    "小时": 60,
-    "天": 1440,
-    "日": 1440,
-    "周": 10080,
-    "个月": 43200,
-    "月": 43200,
-}
-_MAX_RELATIVE_TIME_MINUTES = 525600
-
-
-def _explicit_relative_time(utterance: str) -> tuple[int, str] | None:
-    matched = _RELATIVE_TIME_RE.search(user_utterance(utterance))
-    if not matched:
-        return None
-    count = int(matched.group("count"))
-    unit = matched.group("unit")
-    minutes = count * _RELATIVE_TIME_UNIT_MINUTES[unit]
-    if minutes <= 0 or minutes > _MAX_RELATIVE_TIME_MINUTES:
-        return None
-    return minutes, f"{count}{unit}"
-
-
-def _direct_param_answer(utterance: str) -> str:
-    """用户单独回复的短值。确认、取消和搭盘句不是参数值。"""
-    text = user_utterance(utterance).strip()
-    compact = compact_text(text)
-    if not compact or len(compact) > 24:
-        return ""
-    if classify_dashboard_request(text) != "none":
-        return ""
-    if compact in {"确认", "可以", "就这样", "符合", "是", "好", "好的", "行"}:
-        return ""
-    return re.sub(r"^(用|填|选择|选)", "", text).strip()
-
-
-def fill_confirmed_param_values(proposal: dict, briefs: list[dict], utterance: str = "", choice_loader=None) -> tuple[dict, list[dict], list[str]]:
-    """能确定的必填参数写进方案。确定不了的留给用户，不删组件。"""
-    if not isinstance(proposal, dict):
-        return proposal, [], []
-    by_id = {brief.get("id"): brief for brief in briefs or [] if isinstance(brief, dict)}
-    layout = []
-    gaps = []
-    notes = []
-    explicit_time = _explicit_relative_time(utterance)
-    for item in proposal.get("layout") or []:
-        if not isinstance(item, dict):
-            layout.append(item)
-            continue
-        config = dict(item.get("valueConfig") or {})
-        brief = _brief_by_id(by_id, config.get("dataSource")) or {}
-        provided = {param.get("name"): dict(param) for param in _params_on(config) if param.get("name")}
-        declared_list = [param for param in (brief.get("params") or []) if isinstance(param, dict) and param.get("name")] or list(provided.values())
-        next_params = []
-        for declared in declared_list:
-            current = dict(provided.get(declared.get("name")) or {})
-            current["name"] = declared.get("name")
-            current.setdefault("alias_name", declared.get("alias_name") or declared.get("name"))
-            current.setdefault("type", declared.get("type") or "string")
-            current.setdefault("filterType", declared.get("filterType") or "params")
-            current.setdefault("required", bool(declared.get("required")))
-            if declared.get("inputConfig") and not isinstance(current.get("inputConfig"), dict):
-                current["inputConfig"] = declared.get("inputConfig")
-            if current.get("type") == "timeRange" and explicit_time:
-                current["value"] = explicit_time[0]
-                notes.append(f"{item.get('name') or '组件'} 的「{current.get('alias_name')}」使用 {explicit_time[1]}")
-                next_params.append(current)
-                continue
-            if not current.get("required") or current.get("filterType") == "filter" or current.get("value") not in (None, ""):
-                next_params.append(current)
-                continue
-            choices = static_param_choices(declared)
-            if not choices and callable(choice_loader):
-                loaded = choice_loader(declared)
-                choices = [item for item in loaded if isinstance(item, dict)] if isinstance(loaded, list) else []
-            picked = recommend_param_value(choices, utterance)
-            if picked:
-                current["value"] = picked["value"]
-                notes.append(f"{item.get('name') or '组件'} 的「{current.get('alias_name')}」使用 {picked.get('label') or picked.get('value')}")
-            else:
-                gaps.append(
-                    {
-                        "widget": item.get("name") or "组件",
-                        "alias": current.get("alias_name") or current.get("name"),
-                        "choices": choices,
-                    }
-                )
-            next_params.append(current)
-        if next_params:
-            config["dataSourceParams"] = next_params
-        layout.append({**item, "valueConfig": config})
-    answer = _direct_param_answer(utterance)
-    if answer and gaps:
-        alias = gaps[0]["alias"]
-        widget_name = gaps[0]["widget"]
-        for item in layout:
-            if not isinstance(item, dict) or (item.get("name") or "组件") != widget_name:
-                continue
-            config = dict(item.get("valueConfig") or {})
-            params = []
-            for param in _params_on(config):
-                current = dict(param)
-                if (current.get("alias_name") == alias or current.get("name") == alias) and current.get("value") in (None, ""):
-                    current["value"] = answer
-                params.append(current)
-            item["valueConfig"] = {**config, "dataSourceParams": params}
-            break
-        notes.append(f"{widget_name} 的「{alias}」使用 {answer}")
-        gaps = gaps[1:]
-    return {**proposal, "layout": layout}, gaps, notes
-
-
-def param_gap_reply(gaps: list[dict], notes: list[str] | None = None) -> str:
-    first = gaps[0]
-    choices = "、".join(str(item.get("label") or item.get("value")) for item in (first.get("choices") or [])[:8])
-    lines = [f"{PARAM_ASK_PREFIX}：{first.get('widget')} 的「{first.get('alias')}」。"]
-    if choices:
-        lines.append(f"可选：{choices}")
-    if notes:
-        lines.append("已写入：")
-        lines.extend(f"- {note}" for note in notes)
-    if len(gaps) > 1:
-        lines.append(f"还有 {len(gaps) - 1} 个参数，这个定完再问。")
-    lines.append("回复要用的值。全部定完并校验通过后，我会直接套上画布。")
-    return "\n".join(lines)
-
-
-def param_filled_reply(notes: list[str]) -> str:
-    body = "\n".join(f"- {note}" for note in notes)
-    return f"{PARAM_FILLED_PREFIX}。\n{body}\n正在应用到画布。"
 
 
 VISIBLE_BRIEF_LIMIT = 500
@@ -3919,13 +3750,6 @@ _SIDE_RE = re.compile(r"把(?P<a>.+?)和(?P<b>.+?)并排")
 _SWAP_RE = re.compile(r"交换(?P<a>.+?)和(?P<b>.+)")
 _WIDTH_ONE_RE = re.compile(r"把(?P<src>.+?)的?宽度(?:改成|改为|为|到)(?P<size>\d+)")
 _HEIGHT_ONE_RE = re.compile(r"把(?P<src>.+?)的?高度(?:改成|改为|为|到)(?P<size>\d+)")
-
-
-def should_keep_existing_widgets(message: str, current: dict | None) -> bool:
-    """已有组件时，「新增/添加」是追加，不能用一份新方案把原组件换掉。"""
-    if not isinstance(current, dict) or not current.get("layout"):
-        return False
-    return bool(_EXTEND_ACTION_RE.search(user_utterance(message)))
 
 
 def _creates_new_dashboard(utterance: str) -> bool:
