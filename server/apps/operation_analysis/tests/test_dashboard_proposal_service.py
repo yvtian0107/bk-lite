@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from apps.operation_analysis.services.dashboard_proposal_service import brief_from_source, prepare_dashboard_proposal, search_briefs
 from apps.operation_analysis.services.dashboard_widget_draft import proposal_from_edit_state
 
@@ -3090,3 +3092,122 @@ def test_required_date_range_asks_with_page_presets_and_not_custom():
     values = [item["value"] for item in asked["choices"]]
     assert "custom" not in values
     assert {"rangeType": "custom"} not in values
+
+
+def _organization_groups():
+    from django.contrib.auth.hashers import make_password
+
+    from apps.system_mgmt.models import Group, Role, User
+
+    company = Group.objects.create(name="AskOrgCompany", parent_id=0)
+    ops = Group.objects.create(name="AskOrgOps", parent_id=company.id)
+    finance = Group.objects.create(name="AskOrgFinance", parent_id=company.id)
+    admin_role = Role.objects.create(name="module_admin", app="ops-analysis", menu_list=[])
+    admin = User.objects.create(
+        username="ask-org-admin",
+        display_name="ask-org-admin",
+        email="ask-org-admin@example.com",
+        password=make_password("password123"),
+        domain="ask-org.example",
+        group_list=[ops.id],
+        role_list=[admin_role.id],
+    )
+    member = User.objects.create(
+        username="ask-org-member",
+        display_name="ask-org-member",
+        email="ask-org-member@example.com",
+        password=make_password("password123"),
+        domain="ask-org.example",
+        group_list=[ops.id],
+        role_list=[],
+    )
+    return company, ops, finance, admin, member
+
+
+def _organization_brief(*, required):
+    return brief_from_source(
+        {
+            "id": 180,
+            "name": "组织数量",
+            "chart_type": ["bar"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "organization",
+                    "alias_name": "组织",
+                    "required": required,
+                    "filterType": "params",
+                    "inputConfig": {
+                        "control": "organization",
+                        "optionsSource": {"type": "static", "staticItems": [{"label": "全部", "value": "all"}]},
+                    },
+                }
+            ],
+        }
+    )
+
+
+def _organization_proposal():
+    return {
+        "schemaVersion": "1.0",
+        "layout": [
+            {
+                "i": "org-bar",
+                "valueConfig": {"chartType": "bar", "dataSource": 180, "dimensionField": "name", "valueField": "count"},
+            }
+        ],
+    }
+
+
+@pytest.mark.django_db
+def test_required_organization_asks_with_page_operable_groups_not_the_current_team():
+    from apps.system_mgmt.nats.users import get_authorized_groups_scoped
+
+    company, ops, finance, admin, member = _organization_groups()
+    admin_result = prepare_dashboard_proposal(
+        _organization_proposal(),
+        [_organization_brief(required=True)],
+        utterance="加一张柱状图",
+        user_info={"user": admin.username, "domain": admin.domain},
+    )
+    assert admin_result["ok"] is False
+    asked = next(item for item in admin_result["pending"] if item.get("name") == "organization")
+    labels = {item["label"] for item in asked["choices"]}
+    values = {item["value"] for item in asked["choices"]}
+    assert {"AskOrgCompany", "AskOrgOps", "AskOrgFinance"} <= labels
+    assert "全部" not in labels
+    assert "all" not in values
+    scoped = get_authorized_groups_scoped(
+        {"username": admin.username, "domain": admin.domain, "current_team": ops.id, "app": "ops-analysis"},
+        include_children=False,
+    )
+    assert scoped["data"] == [ops.id]
+    assert values != set(scoped["data"])
+    assert finance.id in values
+
+    member_result = prepare_dashboard_proposal(
+        _organization_proposal(),
+        [_organization_brief(required=True)],
+        utterance="加一张柱状图",
+        user_info={"user": member.username, "domain": member.domain},
+    )
+    member_asked = next(item for item in member_result["pending"] if item.get("name") == "organization")
+    member_values = {item["value"] for item in member_asked["choices"]}
+    assert member_values == {ops.id}
+    assert company.id not in member_values
+    assert finance.id not in member_values
+
+
+@pytest.mark.django_db
+def test_optional_organization_stays_empty_when_the_utterance_does_not_name_it():
+    _company, _ops, _finance, admin, _member = _organization_groups()
+    prepared = prepare_dashboard_proposal(
+        _organization_proposal(),
+        [_organization_brief(required=False)],
+        utterance="加一张柱状图",
+        user_info={"user": admin.username, "domain": admin.domain},
+    )
+    assert prepared["ok"] is True
+    param = _param_by_name(prepared, "organization")
+    assert "value" not in param
+    assert not any(item.get("name") == "organization" and item.get("reason") == "required_param" for item in prepared.get("pending") or [])

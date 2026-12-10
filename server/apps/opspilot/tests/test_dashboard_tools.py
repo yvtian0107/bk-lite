@@ -1377,6 +1377,61 @@ def test_search_publishes_fixed_time_and_date_presets(monkeypatch):
     assert {"rangeType": "custom"} not in date_values
 
 
+@pytest.mark.django_db
+def test_search_publishes_page_organization_choices_not_the_current_team(monkeypatch):
+    from django.contrib.auth.hashers import make_password
+
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
+    from apps.system_mgmt.models import Group, Role, User
+
+    company = Group.objects.create(name="SearchOrgCompany", parent_id=0)
+    ops = Group.objects.create(name="SearchOrgOps", parent_id=company.id)
+    finance = Group.objects.create(name="SearchOrgFinance", parent_id=company.id)
+    role = Role.objects.create(name="module_admin", app="ops-analysis", menu_list=[])
+    User.objects.create(
+        username="search-org-admin",
+        display_name="search-org-admin",
+        email="search-org-admin@example.com",
+        password=make_password("password123"),
+        domain="search-org.example",
+        group_list=[ops.id],
+        role_list=[role.id],
+    )
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {
+            "candidates": [
+                {
+                    "id": 180,
+                    "name": "组织数量",
+                    "chart_type": ["bar"],
+                    "fields": [{"name": "count"}],
+                    "params": [
+                        {
+                            "name": "organization",
+                            "alias_name": "组织",
+                            "type": "string",
+                            "required": False,
+                            "filterType": "params",
+                            "inputConfig": {"control": "organization"},
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+    config = _config(team_id=ops.id)
+    config["configurable"]["caller_identity"]["username"] = "search-org-admin"
+    config["configurable"]["caller_identity"]["domain"] = "search-org.example"
+    result = search_data_sources.func([{"text": "组织数量"}], config)
+    items = result["data"]["candidates"][0]["params"][0]["options"]["items"]
+    labels = {item["label"] for item in items}
+    values = {item["value"] for item in items}
+    assert {"SearchOrgCompany", "SearchOrgOps", "SearchOrgFinance"} <= labels
+    assert finance.id in values
+    assert values != {ops.id}
+
+
 def test_empty_chart_search_does_not_hand_over_option_lists(monkeypatch):
     from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
 
