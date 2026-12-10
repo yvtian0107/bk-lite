@@ -1249,6 +1249,132 @@ def test_dashboard_tool_descriptions_obey_desc_rules_and_do_not_pick_the_first_o
     assert "声明默认" in _PROPOSAL_APPLIED_HINT
     assert "向用户询问" in _PROPOSAL_PENDING_HINT
     assert "不要用选项第一项" in _PROPOSAL_PENDING_HINT
+    ask_rules = (
+        "只询问 pending 里仍缺的必填参数",
+        "把其中的 label 和 value 列给用户选",
+        "不要问用户数据源支持哪些选项",
+        "不要编造选项名",
+        "不要编 7d、168h",
+        "不要把 0 列成可写入的值",
+        "不要把 filledParams 里已经补上的参数再问一遍",
+        "不要说用户选择了原话里没有的时间范围",
+    )
+    for phrase in ask_rules:
+        assert phrase in _PROPOSAL_PENDING_HINT
+        assert phrase in prepare_dashboard_proposal.description
+    assert "timeRange" in search_data_sources.description
+    assert "dateRange" in search_data_sources.description
+    assert "不要编 7d、168h" in search_data_sources.description
+
+
+def test_alarm_distribution_failure_keeps_real_choices_and_filled_group(monkeypatch):
+    from apps.operation_analysis.services.dashboard_proposal_service import brief_from_source
+    from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal as prepare
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    utterance = "用「告警中心分布」加一张柱状图，按状态分组。"
+    brief = brief_from_source(
+        {
+            "id": 178,
+            "name": "告警中心分布",
+            "chart_type": ["bar"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "group_by",
+                    "alias_name": "分组",
+                    "required": True,
+                    "inputConfig": {
+                        "control": "select",
+                        "optionsSource": {
+                            "type": "static",
+                            "staticItems": [
+                                {"label": "级别", "value": "level"},
+                                {"label": "状态", "value": "status"},
+                            ],
+                        },
+                    },
+                },
+                {
+                    "name": "time_field",
+                    "alias_name": "时间字段",
+                    "required": True,
+                    "inputConfig": {
+                        "control": "select",
+                        "optionsSource": {"type": "static", "staticItems": [{"label": "创建时间", "value": "created_at"}]},
+                    },
+                },
+                {"name": "time_range", "alias_name": "时间范围", "type": "timeRange", "required": True},
+            ],
+        }
+    )
+    proposal = {
+        "schemaVersion": "1.0",
+        "layout": [
+            {
+                "i": "alarm-bar",
+                "valueConfig": {"chartType": "bar", "dataSource": 178, "dimensionField": "name", "valueField": "count"},
+            }
+        ],
+    }
+
+    def fake_run(method, **kwargs):
+        return prepare(kwargs["proposal"], [brief], utterance=kwargs.get("utterance") or "")
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    config = _config()
+    config["configurable"]["user_message"] = utterance
+    result = prepare_dashboard_proposal.func(proposal, "current", config)
+
+    assert result["success"] is False
+    data = result["data"]
+    assert "proposal" not in data
+    assert data["filledParams"][0]["name"] == "group_by"
+    assert data["filledParams"][0]["value"] == "status"
+    asked = {item["name"]: item for item in data["pending"]}
+    assert set(asked) == {"time_field", "time_range"}
+    assert asked["time_field"]["choices"][0] == {"label": "创建时间", "value": "created_at"}
+    assert {"gmt_create", "create_time", "event_time", "7d", "168h"} & {item["value"] for item in asked["time_field"]["choices"]} == set()
+    assert asked["time_range"]["choices"][-1] == {"label": "最近30天", "value": 43200}
+    assert 0 not in {item["value"] for item in asked["time_range"]["choices"]}
+    hint = result["_next_step_hint"]
+    assert "pending.choices" in hint
+    assert "不要问用户" in hint
+    assert "不要编造" in hint
+    assert "filledParams" in hint
+    assert "不要说用户选择了" in hint
+
+
+def test_search_publishes_fixed_time_and_date_presets(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
+
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {
+            "candidates": [
+                {
+                    "id": 178,
+                    "name": "告警中心分布",
+                    "chart_type": ["bar"],
+                    "fields": [{"name": "count"}],
+                    "params": [
+                        {"name": "time_range", "alias_name": "时间范围", "type": "timeRange", "required": True, "filterType": "params"},
+                        {"name": "date_range", "alias_name": "日期范围", "type": "dateRange", "required": True, "filterType": "params"},
+                    ],
+                }
+            ]
+        },
+    )
+    result = search_data_sources.func([{"text": "告警中心分布"}], _config())
+    params = {item["name"]: item for item in result["data"]["candidates"][0]["params"]}
+    time_values = [item["value"] for item in params["time_range"]["options"]["items"]]
+    assert time_values == [15, 30, 60, 360, 720, 1440, 10080, 43200]
+    assert 0 not in time_values
+    date_values = [item["value"] for item in params["date_range"]["options"]["items"]]
+    assert date_values[0] == {"rangeType": "today"}
+    assert {"rangeType": "last_90_days"} in date_values
+    assert "custom" not in date_values
+    assert {"rangeType": "custom"} not in date_values
 
 
 def test_empty_chart_search_does_not_hand_over_option_lists(monkeypatch):

@@ -2893,6 +2893,10 @@ def test_required_dynamic_params_follow_upstream_and_do_not_use_the_first_option
         "cloud_region_ids",
         "model_asst_ids",
     }
+    asked = {item["name"]: item for item in missed["pending"] if item.get("reason") == "required_param"}
+    assert asked["cloud_region_ids"]["choices"] == [{"label": "默认云区域", "value": 7}, {"label": "华南", "value": 8}]
+    assert asked["model_asst_ids"]["missingUpstream"] == "cloud_region_ids"
+    assert "choices" not in asked["model_asst_ids"]
     written = {item["name"]: item.get("value") for item in missed["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
     assert written["cloud_region_ids"] in (None, "", [])
     assert written["model_asst_ids"] in (None, "", [])
@@ -2911,3 +2915,177 @@ def test_required_dynamic_params_follow_upstream_and_do_not_use_the_first_option
     assert calls[-1][1]["cloud_region_ids"] == [8]
     noted = {item["name"]: item["fromUtterance"] for item in prepared["filledParams"]}
     assert noted == {"cloud_region_ids": True, "model_asst_ids": False}
+
+
+_TIME_RANGE_PRESETS = [
+    {"label": "最近15分钟", "value": 15},
+    {"label": "最近30分钟", "value": 30},
+    {"label": "最近1小时", "value": 60},
+    {"label": "最近6小时", "value": 360},
+    {"label": "最近12小时", "value": 720},
+    {"label": "最近1天", "value": 1440},
+    {"label": "最近7天", "value": 10080},
+    {"label": "最近30天", "value": 43200},
+]
+
+_DATE_RANGE_PRESETS = [
+    {"label": "今天", "value": {"rangeType": "today"}},
+    {"label": "昨天", "value": {"rangeType": "yesterday"}},
+    {"label": "本周", "value": {"rangeType": "this_week"}},
+    {"label": "上周", "value": {"rangeType": "last_week"}},
+    {"label": "本月", "value": {"rangeType": "this_month"}},
+    {"label": "上月", "value": {"rangeType": "last_month"}},
+    {"label": "最近7天", "value": {"rangeType": "last_7_days"}},
+    {"label": "最近30天", "value": {"rangeType": "last_30_days"}},
+    {"label": "最近90天", "value": {"rangeType": "last_90_days"}},
+]
+
+
+def _alarm_distribution_brief():
+    def static_param(name, alias, items):
+        return {
+            "name": name,
+            "alias_name": alias,
+            "required": True,
+            "filterType": "params",
+            "inputConfig": {"control": "select", "optionsSource": {"type": "static", "staticItems": items}},
+        }
+
+    return brief_from_source(
+        {
+            "id": 178,
+            "name": "告警中心分布",
+            "chart_type": ["bar"],
+            "field_schema": [{"key": "name", "title": "名称"}, {"key": "count", "title": "数量", "value_type": "number"}],
+            "params": [
+                static_param(
+                    "group_by",
+                    "分组",
+                    [
+                        {"label": "级别", "value": "level"},
+                        {"label": "状态", "value": "status"},
+                        {"label": "来源名称", "value": "source_name"},
+                    ],
+                ),
+                static_param(
+                    "time_field",
+                    "时间字段",
+                    [
+                        {"label": "创建时间", "value": "created_at"},
+                        {"label": "更新时间", "value": "updated_at"},
+                        {"label": "首次事件时间", "value": "first_event_at"},
+                        {"label": "最近事件时间", "value": "last_event_at"},
+                        {"label": "关闭时间", "value": "closed_at"},
+                        {"label": "接收时间", "value": "received_at"},
+                        {"label": "开始时间", "value": "started_at"},
+                        {"label": "结束时间", "value": "ended_at"},
+                    ],
+                ),
+                {
+                    "name": "time_range",
+                    "alias_name": "时间范围",
+                    "type": "timeRange",
+                    "required": True,
+                    "filterType": "params",
+                    "desc": "时间范围必填，最长 90 天",
+                },
+            ],
+        }
+    )
+
+
+def _alarm_bar_proposal():
+    return {
+        "schemaVersion": "1.0",
+        "layout": [
+            {
+                "i": "alarm-bar",
+                "name": "告警中心分布",
+                "valueConfig": {
+                    "chartType": "bar",
+                    "dataSource": 178,
+                    "dimensionField": "name",
+                    "valueField": "count",
+                },
+            }
+        ],
+    }
+
+
+def test_alarm_distribution_asks_only_unresolved_params_with_their_own_choices():
+    utterance = "用「告警中心分布」加一张柱状图，按状态分组。"
+    prepared = prepare_dashboard_proposal(_alarm_bar_proposal(), [_alarm_distribution_brief()], utterance=utterance)
+    assert prepared["ok"] is False
+    assert prepared["reason"] == "pending"
+    asked = [item for item in prepared["pending"] if item.get("reason") == "required_param"]
+    assert [item["name"] for item in asked] == ["time_field", "time_range"]
+    time_field = asked[0]
+    assert time_field["alias"] == "时间字段"
+    assert time_field["choices"] == [
+        {"label": "创建时间", "value": "created_at"},
+        {"label": "更新时间", "value": "updated_at"},
+        {"label": "首次事件时间", "value": "first_event_at"},
+        {"label": "最近事件时间", "value": "last_event_at"},
+        {"label": "关闭时间", "value": "closed_at"},
+        {"label": "接收时间", "value": "received_at"},
+        {"label": "开始时间", "value": "started_at"},
+        {"label": "结束时间", "value": "ended_at"},
+    ]
+    assert {"gmt_create", "create_time", "event_time"} & {item["value"] for item in time_field["choices"]} == set()
+    time_range = asked[1]
+    assert time_range["alias"] == "时间范围"
+    assert time_range["choices"] == _TIME_RANGE_PRESETS
+    assert 0 not in {item["value"] for item in time_range["choices"]}
+    assert {"7d", "168h"} & {item["value"] for item in time_range["choices"]} == set()
+    assert prepared["filledParams"] == [
+        {
+            "widget": "alarm-bar",
+            "name": "group_by",
+            "alias": "分组",
+            "label": ["状态"],
+            "value": "status",
+            "fromUtterance": True,
+        }
+    ]
+    params = {item["name"]: item for item in prepared["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
+    assert params["group_by"]["value"] == "status"
+    assert "value" not in params["time_field"]
+    assert "value" not in params["time_range"]
+
+
+def test_required_date_range_asks_with_page_presets_and_not_custom():
+    brief = brief_from_source(
+        {
+            "id": 179,
+            "name": "告警日期分布",
+            "chart_type": ["bar"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "date_range",
+                    "alias_name": "日期范围",
+                    "type": "dateRange",
+                    "required": True,
+                    "filterType": "params",
+                }
+            ],
+        }
+    )
+    prepared = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                {
+                    "i": "dates",
+                    "valueConfig": {"chartType": "bar", "dataSource": 179, "dimensionField": "name", "valueField": "count"},
+                }
+            ],
+        },
+        [brief],
+        utterance="加一张柱状图",
+    )
+    assert prepared["ok"] is False
+    asked = next(item for item in prepared["pending"] if item.get("name") == "date_range")
+    assert asked["choices"] == _DATE_RANGE_PRESETS
+    assert "custom" not in {item["value"] for item in asked["choices"]}
+    assert {"rangeType": "custom"} not in {item["value"] for item in asked["choices"]}
