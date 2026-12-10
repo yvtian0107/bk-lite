@@ -340,7 +340,7 @@ def test_prepare_drops_alias_used_as_param_value_and_marks_table_columns_visible
     params = {item["name"]: item for item in prepared["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
     assert params["instance_ids"].get("value") in (None, "")
     list_params = {item["name"]: item for item in prepared["proposal"]["layout"][1]["valueConfig"]["dataSourceParams"]}
-    assert list_params["instance_ids"].get("value") == []
+    assert "value" not in list_params["instance_ids"]
     assert params["metric_type"]["value"] == "cpu"
     columns = prepared["proposal"]["layout"][0]["valueConfig"]["tableConfig"]["columns"]
     assert columns[0]["visible"] is True
@@ -1454,7 +1454,7 @@ def test_removal_ignores_the_explanation_after_the_title():
     assert revised["filters"][0]["id"] == "org"
 
 
-def test_prepare_uses_first_static_option_and_keeps_display_and_page_settings():
+def test_prepare_keeps_a_written_static_option_and_page_settings():
     brief = brief_from_source(
         {
             "id": 12,
@@ -1482,7 +1482,16 @@ def test_prepare_uses_first_static_option_and_keeps_display_and_page_settings():
     prepared = prepare_dashboard_proposal(
         {
             "schemaVersion": "1.0",
-            "layout": [{"valueConfig": {"chartType": "single", "dataSource": 12, "selectedFields": ["pct"]}}],
+            "layout": [
+                {
+                    "valueConfig": {
+                        "chartType": "single",
+                        "dataSource": 12,
+                        "selectedFields": ["pct"],
+                        "dataSourceParams": [{"name": "region", "value": "north"}],
+                    }
+                }
+            ],
             "filters": [],
             "otherConfig": {"displayMode": "compact"},
             "refreshInterval": 60,
@@ -1491,7 +1500,7 @@ def test_prepare_uses_first_static_option_and_keeps_display_and_page_settings():
     )
     config = prepared["proposal"]["layout"][0]["valueConfig"]
     assert prepared["ok"] is True
-    assert config["dataSourceParams"][0]["value"] == "east"
+    assert config["dataSourceParams"][0]["value"] == "north"
     assert config["unitId"] == "percent"
     assert config["decimalPlaces"] == 2
     assert prepared["proposal"]["otherConfig"] == {"displayMode": "compact"}
@@ -1500,7 +1509,17 @@ def test_prepare_uses_first_static_option_and_keeps_display_and_page_settings():
     dropped = prepare_dashboard_proposal(
         {
             "schemaVersion": "1.0",
-            "layout": [{"valueConfig": {"chartType": "single", "dataSource": 12, "selectedFields": ["pct"], "thresholdColors": "red"}}],
+            "layout": [
+                {
+                    "valueConfig": {
+                        "chartType": "single",
+                        "dataSource": 12,
+                        "selectedFields": ["pct"],
+                        "thresholdColors": "red",
+                        "dataSourceParams": [{"name": "region", "value": "north"}],
+                    }
+                }
+            ],
             "filters": [],
             "otherConfig": {},
             "refreshInterval": 15,
@@ -2056,7 +2075,7 @@ def test_param_options_keep_upstream_and_resolve_the_declared_choice():
         option_rows=option_rows,
     )
     assert both["ok"] is True
-    written = {item["name"]: item["value"] for item in both["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
+    written = {item["name"]: item["value"] for item in both["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"] if "value" in item}
     assert written["monitor_object_type_ids"] == [3]
     assert written["monitor_object_id"] == 9
     assert calls[-1][1] == {"monitor_object_type_ids": [3]}
@@ -2131,7 +2150,7 @@ def test_loose_icon_fields_use_a_catalog_id_and_link_open_mode():
     assert "proposal" not in rejected
 
 
-def test_sum_uses_the_selected_field_and_required_options_follow_upstream():
+def test_sum_uses_the_selected_field_and_unmatched_required_params_are_not_filled():
     source = _count_source()
     summed = prepare_dashboard_proposal(
         {
@@ -2230,15 +2249,16 @@ def test_sum_uses_the_selected_field_and_required_options_follow_upstream():
         [region],
         option_rows=option_rows,
     )
-    assert filled["ok"] is True
-    written = {item["name"]: item["value"] for item in filled["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
-    assert written["cloud_region_ids"] == [7]
-    assert written["model_asst_ids"] == ["host_run"]
-    assert calls[-1]["cloud_region_ids"] == [7]
-    assert {(item["name"], item["fromUtterance"], tuple(item["label"])) for item in filled["filledParams"]} == {
-        ("cloud_region_ids", False, ("默认云区域",)),
-        ("model_asst_ids", False, ("主机",)),
+    assert filled["ok"] is False
+    assert filled["reason"] == "pending"
+    assert {item.get("name") for item in filled["pending"] if item.get("reason") == "required_param"} == {
+        "cloud_region_ids",
+        "model_asst_ids",
     }
+    written = {item["name"]: item.get("value") for item in filled["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
+    assert written["cloud_region_ids"] in (None, "", [])
+    assert written["model_asst_ids"] in (None, "", [])
+    assert "filledParams" not in filled
 
     empty = prepare_dashboard_proposal(
         {
@@ -2284,7 +2304,7 @@ def _resource_proposal():
     }
 
 
-def test_required_empty_params_follow_the_user_sentence_before_the_first_item():
+def test_required_params_follow_a_unique_utterance_match_and_otherwise_ask():
     region = brief_from_source(
         {
             "id": 126,
@@ -2359,9 +2379,16 @@ def test_required_empty_params_follow_the_user_sentence_before_the_first_item():
     assert queries[-1]["cloud_region_ids"] == [7, 8]
 
     fallback = prepare_dashboard_proposal(_resource_proposal(), [region], option_rows=option_rows, utterance="搭一个资源总览")
-    fallback_values = {item["name"]: item["value"] for item in fallback["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
-    assert fallback_values == {"cloud_region_ids": [7], "model_asst_ids": ["host_run"]}
-    assert {(item["alias"], item["fromUtterance"]) for item in fallback["filledParams"]} == {("云区域", False), ("模型关联", False)}
+    assert fallback["ok"] is False
+    assert fallback["reason"] == "pending"
+    assert {item.get("name") for item in fallback["pending"] if item.get("reason") == "required_param"} == {
+        "cloud_region_ids",
+        "model_asst_ids",
+    }
+    fallback_values = {item["name"]: item.get("value") for item in fallback["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
+    assert fallback_values["cloud_region_ids"] in (None, "", [])
+    assert fallback_values["model_asst_ids"] in (None, "", [])
+    assert "filledParams" not in fallback
 
     status = brief_from_source(
         {
@@ -2415,11 +2442,13 @@ def test_required_empty_params_follow_the_user_sentence_before_the_first_item():
     by_value = prepare_dashboard_proposal(status_proposal(), [status], utterance="用 inactive")
     assert by_value["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"][0]["value"] == "inactive"
     ambiguous = prepare_dashboard_proposal(status_proposal(), [status], utterance="启用和停用都要")
-    assert ambiguous["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"][0]["value"] == "active"
-    assert ambiguous["filledParams"][0]["fromUtterance"] is False
+    assert ambiguous["ok"] is False
+    assert ambiguous["reason"] == "pending"
+    assert ambiguous["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"][0].get("value") in (None, "", [])
     ignored_desc = prepare_dashboard_proposal(status_proposal(), [status], utterance="看一下数量")
-    assert ignored_desc["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"][0]["value"] == "active"
-    assert ignored_desc["filledParams"][0]["fromUtterance"] is False
+    assert ignored_desc["ok"] is False
+    assert ignored_desc["reason"] == "pending"
+    assert ignored_desc["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"][0].get("value") in (None, "", [])
 
 
 def _live_canvas():
@@ -2695,7 +2724,8 @@ def test_required_param_without_a_match_or_declared_default_asks_instead_of_the_
     missed = prepare_dashboard_proposal(_status_card(), [brief], utterance="看一下数量")
     assert missed["ok"] is False
     assert missed["reason"] == "pending"
-    assert {"reason": "required_param", "name": "status"} <= missed["pending"][0].items()
+    assert missed["pending"][0]["reason"] == "required_param"
+    assert missed["pending"][0]["name"] == "status"
     assert _param_by_name(missed, "status").get("value") in (None, "", [])
     assert "filledParams" not in missed
 

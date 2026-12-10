@@ -1442,7 +1442,7 @@ def _load_option_choices(source: dict, query: dict, option_rows):
 
 
 def _choose_required_options(choices: list, utterance: str, multiple: bool) -> tuple[list, bool]:
-    """用用户原话对选项的名称和值。对上就用对上的；对不上再用第一项。"""
+    """用用户原话对选项的名称和值。唯一对上才返回；单选对上多个则不选。"""
     usable = [item for item in choices or [] if isinstance(item, dict) and item.get("value") not in (None, "")]
     if not usable:
         return [], False
@@ -1478,7 +1478,54 @@ def _choose_required_options(choices: list, utterance: str, multiple: bool) -> t
             hits.append(item)
     if len(hits) == 1 or (multiple and len(hits) > 1):
         return hits, True
-    return [usable[0]], False
+    return [], False
+
+
+def _resolve_declared_default(default, choices: list[dict], multiple: bool):
+    """声明默认能落到这些选项时返回选项值。没有选项时原样返回。对不上返回 None。"""
+    if _empty_param_value(default):
+        return None
+    if not choices:
+        if multiple and not isinstance(default, list):
+            return [default]
+        return default
+    if not multiple and isinstance(default, list):
+        return None
+    tokens = default if isinstance(default, list) else [default]
+    resolved = []
+    for token in tokens:
+        matched = _match_option_value(token, choices)
+        if matched is None:
+            return None
+        resolved.append(matched)
+    return resolved if multiple else resolved[0]
+
+
+def _choices_for_value(value, choices: list[dict]) -> list[dict]:
+    tokens = value if isinstance(value, list) else [value]
+    chosen = []
+    for token in tokens:
+        found = next((item for item in choices if item.get("value") == token), None)
+        chosen.append(found or {"label": "" if token in (None, "") else str(token), "value": token})
+    return chosen
+
+
+def _fill_from_choices_or_default(param, declared, choices, utterance, fills, widget_id) -> bool:
+    """唯一对上才写入。对不上时，声明默认落在选项里才写入，并记 fromUtterance 为 false。"""
+    multiple = _param_multiple(declared)
+    if choices:
+        chosen, matched = _choose_required_options(choices, utterance, multiple)
+        if chosen:
+            value = [item["value"] for item in chosen] if multiple else chosen[0]["value"]
+            param["value"] = value
+            _note_param_fill(fills, declared, chosen, matched, value, widget_id)
+            return True
+    resolved = _resolve_declared_default(declared.get("default"), choices or [], multiple)
+    if resolved is None:
+        return False
+    param["value"] = resolved
+    _note_param_fill(fills, declared, _choices_for_value(resolved, choices or []), False, resolved, widget_id)
+    return True
 
 
 def _note_param_fill(fills, declared: dict, chosen: list, matched: bool, value, widget_id) -> None:
@@ -1505,7 +1552,7 @@ def _fill_required_dynamic_params(
     fills=None,
     widget_id=None,
 ) -> dict | None:
-    """必填又没写值时，先用用户原话对这个参数自己的选项。对不上再用第一项。上游先补，再查下游。"""
+    """必填又没写值时，先用用户原话对这个参数自己的选项。唯一对上才写入。对不上时，声明默认落在选项里才写入。上游先补，再查下游。"""
     if option_rows is None:
         return None
     by_name = {item.get("name"): item for item in params if isinstance(item, dict)}
@@ -1535,19 +1582,23 @@ def _fill_required_dynamic_params(
             declared = declared_by_name.get(param.get("name")) or {}
             source = _declared_option_source(declared)
             query = {}
+            blocked = False
             for key, ref in _upstream_refs(source).items():
                 upstream = by_name.get(ref)
                 upstream_value = upstream.get("value") if isinstance(upstream, dict) else None
                 if _empty_param_value(upstream_value):
+                    upstream_declared = declared_by_name.get(ref) or {}
+                    if upstream_declared.get("required") and upstream_declared.get("filterType") != "filter":
+                        blocked = True
+                        break
                     return _option_failure(index, param, missing_upstream=ref)
                 query[key] = upstream_value
+            if blocked:
+                continue
             choices = _load_option_choices(source, query, option_rows)
             if not choices:
                 return _option_failure(index, param, choices=choices or [])
-            multiple = _param_multiple(declared)
-            chosen, matched = _choose_required_options(choices, utterance, multiple)
-            param["value"] = [item["value"] for item in chosen] if multiple else chosen[0]["value"]
-            _note_param_fill(fills, declared, chosen, matched, param["value"], widget_id)
+            _fill_from_choices_or_default(param, declared, choices, utterance, fills, widget_id)
         pending = waiting
     return None
 
@@ -1650,20 +1701,23 @@ def _complete_declared_params(
         if declared.get("inputConfig") and not isinstance(current.get("inputConfig"), dict):
             current["inputConfig"] = declared.get("inputConfig")
         _clear_label_used_as_value(current, declared)
-        if _empty_param_value(current.get("value")) and declared.get("default") not in (None, ""):
-            current["value"] = declared.get("default")
-        if declared.get("filterType") == "fixed" and declared.get("default") not in (None, ""):
-            current["value"] = declared.get("default")
-        if _empty_param_value(current.get("value")):
-            choices = static_param_choices(declared)
-            if choices:
-                multiple = bool((declared.get("inputConfig") or {}).get("multiple")) if isinstance(declared.get("inputConfig"), dict) else False
-                if declared.get("required") and declared.get("filterType") != "filter":
-                    chosen, matched = _choose_required_options(choices, utterance, multiple)
-                    current["value"] = [item["value"] for item in chosen] if multiple else chosen[0]["value"]
-                    _note_param_fill(fills, declared, chosen, matched, current["value"], widget_id)
-                else:
+        if declared.get("filterType") == "fixed":
+            if declared.get("default") not in (None, ""):
+                current["value"] = declared.get("default")
+        elif declared.get("required") and declared.get("filterType") != "filter":
+            source_type = _declared_option_source(declared).get("type")
+            if _empty_param_value(current.get("value")) and source_type != "dynamic":
+                _fill_from_choices_or_default(current, declared, static_param_choices(declared), utterance, fills, widget_id)
+        elif declared.get("required") and declared.get("filterType") == "filter":
+            if _empty_param_value(current.get("value")) and declared.get("default") not in (None, ""):
+                current["value"] = declared.get("default")
+            if _empty_param_value(current.get("value")):
+                choices = static_param_choices(declared)
+                if choices:
+                    multiple = _param_multiple(declared)
                     current["value"] = [choices[0]["value"]] if multiple else choices[0]["value"]
+        elif _empty_param_value(current.get("value")):
+            current.pop("value", None)
         params.append(current)
     failure = _align_option_values(params, declared_by_name, index, option_rows)
     if failure:

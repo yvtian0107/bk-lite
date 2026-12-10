@@ -68,8 +68,8 @@ _PROPOSAL_APPLIED_HINT = (
     "本轮搭盘步骤已完成。说明只根据返回 proposal 里实际写上的配置，用组件和数据源名称简短说明，不要写数据源数字 id。"
     "原话或数据源说明里有、但方案里没有的配置，不要说成已经配上。"
     "方案里没有 x、y、w、h，就表示位置和尺寸没改，不要说成已经移动或改了大小。"
-    "filledParams 是这次替没写值的必填参数补上的选项。fromUtterance 为 true 表示用户原话对上了 label。"
-    "为 false 表示原话没点到，用了该参数选项的第一项。回复要写出 alias 和 label，并说明这是默认补上的，不要说成用户指定的。"
+    "filledParams 是这次替没写值的必填参数补上的值。fromUtterance 为 true 表示原话对上了选项：单选是唯一一个，多选是对上的那些。"
+    "为 false 表示单选对上多个，或一个都对不上，用了数据源声明的默认值。回复要写出 alias 和 label，并说明这是声明默认，不是用户指定的。"
     "画布草稿由用户点击保存后持久化。"
 )
 _INSTRUCTION_UNCLEAR_HINT = "方案未写入画布。用户原话有多种解法，不能从原话和这份方案里选定。用 request_user_choice 问清要哪一种，不要猜，也不要写入画布。"
@@ -86,8 +86,7 @@ _SEARCH_MISS_HINT = (
 _PROPOSAL_PENDING_HINT = (
     "方案未应用。根据 pending 中的 index 定位 layout 组件并修正，禁止原样重试。"
     "datasource_not_found：使用本轮检索候选的数字 id；已有候选时不要让用户提供数据源。"
-    "required_param：在 valueConfig.dataSourceParams 中补齐对应 name 的 value；"
-    "只能使用已知值或声明的默认值，确实缺少业务参数时再向用户询问该参数。"
+    "required_param：这个必填参数没有从原话里确定选项，也没有可用的声明默认。向用户询问该参数，不要用选项第一项，也不要猜一个值再提交。"
 )
 
 
@@ -232,6 +231,7 @@ def _public_candidate(candidate: dict, *, include_id: bool = True) -> dict:
             "alias": str(param.get("alias_name") or param.get("alias") or param["name"]),
             "type": str(param.get("type") or "string"),
             "filterType": str(param.get("filterType") or "params"),
+            "required": bool(param.get("required")),
         }
         if param.get("default") not in (None, ""):
             public["default"] = param.get("default")
@@ -617,6 +617,8 @@ def _instruction_gap_hint(result: dict) -> str:
         "optionSources 是不出图的列表。参数是否用某条列表做下拉，由你按语义决定，并写入 inputConfig.optionsSource.sourceId。"
         "params[].options 是该参数自己的选项。dataSourceParams 的值必须是 options.items 的 value，或该选项源 labelField 对上的 valueField。"
         "options.queryParams 的值是要先写好的上游参数名。不能用其它接口返回的 id。"
+        "params[].required 为 true 或 false，false 也会返回。"
+        "candidates[].desc 和 params[].desc 里写明的规则必须遵守。例如「必须同时填写时间字段和时间范围，时间都空表示不按时间过滤」。"
         "用户要求搭建或修改仪表盘时，检索后的下一步才调用 prepare_dashboard_proposal，不要只回复文字，也不要让用户手工添加。"
     )
 )
@@ -685,6 +687,57 @@ def _applied_with_skips_hint(skipped) -> str:
     return "".join(parts)
 
 
+def _proposal_next_hint(result: dict):
+    reason = result.get("reason")
+    if reason in {"schema", "layout"}:
+        return _PROPOSAL_SCHEMA_HINT
+    if reason == "pending":
+        pending = result.get("pending") or []
+        missed_source = any(isinstance(item, dict) and item.get("reason") == "datasource_not_found" for item in pending)
+        return _DATASOURCE_MISS_HINT if missed_source else _PROPOSAL_PENDING_HINT
+    if reason == "unknown_field":
+        return _unknown_field_hint(result)
+    if reason == "instruction_gap":
+        return _instruction_gap_hint(result)
+    if reason == "chart_type":
+        return _PROPOSAL_SCHEMA_HINT + "layout 每一项都要有 valueConfig.chartType，不要用 row 或 children 包一层。"
+    static = {
+        "chart_type_mismatch": "chartType 不在 pending.allowedChartTypes 里。改成允许的类型，字段只用 pending.fields，不要换一个没列出的 id。",
+        "instruction_unclear": _INSTRUCTION_UNCLEAR_HINT,
+        "same_source_composed": (
+            "这两路是同一个数据源，不能做成合成图。chartType 改成 line 或 bar，另一种形状写进 valueConfig.overlayFields。"
+            "分组写在 groups，组件 groupId 指向分组编号，分组编号不能和组件编号相同。不要 request_user_choice。"
+        ),
+        "icon_key": (
+            "iconKey 不在图标库里，方案未写入。"
+            "用户没点名具体图标时写 cc-default。"
+            "点了名字就用图标 id，或和下划线后面的名字完全一致的那一个。"
+            "有多条同名时用 pending.choices 里的 value。不要编名称，也不要拿部分重合的 id 凑合，不要 request_user_choice。"
+        ),
+        "param_option": (
+            "参数值不在该参数自己的选项里，方案未写入。"
+            "用 pending.choices 里的 value 重写 dataSourceParams，label 只是显示名。"
+            "pending.missingUpstream 表示要先写被引用的上游参数。"
+            "不要用其它接口返回的 id，也不要 request_user_choice。"
+        ),
+        "incomplete_widget": "组件字段不符合编辑器要求。按 pending.missing 补字段。single 和 gauge 不能提交空的 selectedFields，除非写了 scalarCalc。合成图 sources 必须是两路 line 或 bar。",
+        "data_variable": "dataVariables 不合法。dataSourceId 必须是检索到的数字 id，valueField 必须是该源字段。不改变量时不要写 otherConfig。",
+        "group": "groups 必须是对象数组。不改分组时不要写 groups。",
+        "canvas_target": (
+            "方案里的编号对不上当前画布，未写入。" "删改组件用 widgets 里的 i，删改分组用 groups 里的 i，放入分组的 groupId 也用分组的 i。" "不要新编编号，也不要 request_user_choice。没点名的组件和分组不要写。"
+        ),
+    }
+    if reason in static:
+        return static[reason]
+    if result.get("ok") is False:
+        return "方案未应用。根据 reason 和 pending 修正对应组件后再调用，禁止原样重试，也不要换成未检索到的 id。"
+    if result.get("ok") is True and isinstance(result.get("pageAction"), dict):
+        if result.get("skipped"):
+            return _applied_with_skips_hint(result.get("skipped"))
+        return _PROPOSAL_APPLIED_HINT
+    return None
+
+
 @tool(
     description=(
         "校验并应用运营分析仪表盘方案。通过后页面直接写入当前画布，不要再次调用。"
@@ -698,7 +751,10 @@ def _applied_with_skips_hint(skipped) -> str:
         "合成图任一路查询失败或两类目没有交集时，只跳过这一张并提示，其余照常写入。部分重叠和单位不同直接写入，不弹确认。"
         "single、gauge 没有 scalarCalc 时 selectedFields 必须有一个字段。scalarCalc.method 可以是 count、avg、max、min、sum、latest，latest 还要 timeField。"
         "除了 count，scalarCalc.field 用 selectedFields 里的数值字段。必填参数不要写空数组。"
-        "没写值时用用户原话对这个参数自己的选项名称或值。对上一个就用那个，多选对上多个就用这几个。对不上才用第一项，并在 filledParams 里说明。有上游就先确定上游。"
+        "没写值的必填参数，用用户原话对这个参数自己的选项名称或值。唯一对上一个就用那个；多选把对上的那些都用上。这两种 fromUtterance 为 true。"
+        "单选对上多个，或一个都对不上时，有数据源声明的默认值就用声明默认，fromUtterance 为 false。回复要说明这是声明默认，不是用户指定。静态选项的第一项不是声明默认。"
+        "没有声明默认就不要写入，向用户询问该参数，不要用选项第一项。非必填没写值时不要填，省略 value，画布上的原值才会留下。有上游就先确定上游。"
+        "candidates[].desc 和 params[].desc 里写明的规则必须遵守。例如「必须同时填写时间字段和时间范围，时间都空表示不按时间过滤」。"
         "single 可写 descriptionField 和 valueConfig.singleStyle。showIcon 为 true 才显示图标，iconPosition 为 left 或 right，iconSize 为 small、medium 或 large。"
         "iconKey 必须是图标库 id，例如 cc-host。用户没点名具体图标就写 cc-default。不能编一个库里没有的名字。"
         "showIcon、iconKey、iconPosition、iconSize 写在组件根上也会收进 valueConfig.singleStyle。"
@@ -751,57 +807,6 @@ def _applied_with_skips_hint(skipped) -> str:
     )
     + _INPUT_CONTROL_HINT
 )
-def _proposal_next_hint(result: dict):
-    reason = result.get("reason")
-    if reason in {"schema", "layout"}:
-        return _PROPOSAL_SCHEMA_HINT
-    if reason == "pending":
-        pending = result.get("pending") or []
-        missed_source = any(isinstance(item, dict) and item.get("reason") == "datasource_not_found" for item in pending)
-        return _DATASOURCE_MISS_HINT if missed_source else _PROPOSAL_PENDING_HINT
-    if reason == "unknown_field":
-        return _unknown_field_hint(result)
-    if reason == "instruction_gap":
-        return _instruction_gap_hint(result)
-    if reason == "chart_type":
-        return _PROPOSAL_SCHEMA_HINT + "layout 每一项都要有 valueConfig.chartType，不要用 row 或 children 包一层。"
-    static = {
-        "chart_type_mismatch": "chartType 不在 pending.allowedChartTypes 里。改成允许的类型，字段只用 pending.fields，不要换一个没列出的 id。",
-        "instruction_unclear": _INSTRUCTION_UNCLEAR_HINT,
-        "same_source_composed": (
-            "这两路是同一个数据源，不能做成合成图。chartType 改成 line 或 bar，另一种形状写进 valueConfig.overlayFields。"
-            "分组写在 groups，组件 groupId 指向分组编号，分组编号不能和组件编号相同。不要 request_user_choice。"
-        ),
-        "icon_key": (
-            "iconKey 不在图标库里，方案未写入。"
-            "用户没点名具体图标时写 cc-default。"
-            "点了名字就用图标 id，或和下划线后面的名字完全一致的那一个。"
-            "有多条同名时用 pending.choices 里的 value。不要编名称，也不要拿部分重合的 id 凑合，不要 request_user_choice。"
-        ),
-        "param_option": (
-            "参数值不在该参数自己的选项里，方案未写入。"
-            "用 pending.choices 里的 value 重写 dataSourceParams，label 只是显示名。"
-            "pending.missingUpstream 表示要先写被引用的上游参数。"
-            "不要用其它接口返回的 id，也不要 request_user_choice。"
-        ),
-        "incomplete_widget": "组件字段不符合编辑器要求。按 pending.missing 补字段。single 和 gauge 不能提交空的 selectedFields，除非写了 scalarCalc。合成图 sources 必须是两路 line 或 bar。",
-        "data_variable": "dataVariables 不合法。dataSourceId 必须是检索到的数字 id，valueField 必须是该源字段。不改变量时不要写 otherConfig。",
-        "group": "groups 必须是对象数组。不改分组时不要写 groups。",
-        "canvas_target": (
-            "方案里的编号对不上当前画布，未写入。" "删改组件用 widgets 里的 i，删改分组用 groups 里的 i，放入分组的 groupId 也用分组的 i。" "不要新编编号，也不要 request_user_choice。没点名的组件和分组不要写。"
-        ),
-    }
-    if reason in static:
-        return static[reason]
-    if result.get("ok") is False:
-        return "方案未应用。根据 reason 和 pending 修正对应组件后再调用，禁止原样重试，也不要换成未检索到的 id。"
-    if result.get("ok") is True and isinstance(result.get("pageAction"), dict):
-        if result.get("skipped"):
-            return _applied_with_skips_hint(result.get("skipped"))
-        return _PROPOSAL_APPLIED_HINT
-    return None
-
-
 def prepare_dashboard_proposal(
     proposal: dict,
     dashboard_id: str = "current",
@@ -855,7 +860,7 @@ def prepare_dashboard_proposal(
         }
     hint = _proposal_next_hint(result)
     if result.get("ok") is True and result.get("filledParams") and hint and "fromUtterance" not in hint:
-        hint += "filledParams 里 fromUtterance 为 false 的是原话没点到、用了选项第一项。回复要写出 alias 和 label，并说明这是默认补上的，不要说成用户指定的。"
+        hint += "filledParams 里 fromUtterance 为 false 的是单选对上多个或完全对不上、用了数据源声明的默认值。回复要写出 alias 和 label，并说明这是声明默认，不是用户指定的。"
     data = result if result.get("ok") is True else _model_failure(result)
     # 成功结果保留完整 pageAction 给页面。失败结果去掉回显的 proposal。
     # 外层 success 仍为 true 时，结束语会把没写入的方案说成已经提交。

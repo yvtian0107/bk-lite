@@ -86,7 +86,8 @@ def test_prepare_and_search_hints_match_the_editor_contract():
     assert "iconSize 为 small、medium 或 large" in text
     assert "cc-default" in text
     assert "自己的选项" in text
-    assert "对不上才用第一项" in text
+    assert "不要用选项第一项" in text
+    assert "对不上才用第一项" not in text
     assert "不要新编编号" in text
     assert "fromUtterance" in _PROPOSAL_APPLIED_HINT
 
@@ -654,6 +655,7 @@ def test_search_catalog_fits_in_the_model_window_and_keeps_real_ids(monkeypatch)
             "alias": "组织",
             "type": "string",
             "filterType": "filter",
+            "required": False,
             "options": {"control": "organization", "type": "static", "items": [{"label": "全部", "value": "all"}]},
         },
     ]
@@ -1195,6 +1197,8 @@ def test_search_hands_option_lists_to_the_model_without_choosing_one(monkeypatch
     assert [item["id"] for item in result["data"]["optionSources"]] == [70, 71]
     assert "由你根据参数别名" in result["_next_step_hint"]
     assert "服务端不会替你选列表" in result["_next_step_hint"]
+    assert "optionsSource.queryParams" in result["_next_step_hint"]
+    assert "{ref:" in result["_next_step_hint"]
 
 
 def test_search_publishes_required_on_every_param(monkeypatch):
@@ -1238,12 +1242,13 @@ def test_dashboard_tool_descriptions_obey_desc_rules_and_do_not_pick_the_first_o
         assert "必须遵守" in text
         assert rule in text
     assert "对不上才用第一项" not in prepare_dashboard_proposal.description
+    assert "多选把对上的那些都用上" in prepare_dashboard_proposal.description
+    assert "这两种 fromUtterance 为 true" in prepare_dashboard_proposal.description
+    assert "对不上或对上多个时" not in prepare_dashboard_proposal.description
     assert "用了该参数选项的第一项" not in _PROPOSAL_APPLIED_HINT
     assert "声明默认" in _PROPOSAL_APPLIED_HINT
     assert "向用户询问" in _PROPOSAL_PENDING_HINT
     assert "不要用选项第一项" in _PROPOSAL_PENDING_HINT
-    assert "optionsSource.queryParams" in result["_next_step_hint"]
-    assert "{ref:" in result["_next_step_hint"]
 
 
 def test_empty_chart_search_does_not_hand_over_option_lists(monkeypatch):
