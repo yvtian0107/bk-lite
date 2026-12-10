@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1634,6 +1635,245 @@ def _fill_from_choices_or_default(param, declared, choices, utterance, fills, wi
     return True
 
 
+_UTTERANCE_SPLIT_RE = re.compile(r"[。！？!?；;]+")
+_CUSTOM_ONLY = {
+    "自定义",
+    "用自定义",
+    "选择自定义",
+    "选自定义",
+    "自定义时间",
+    "自定义日期",
+    "自定义时间范围",
+    "自定义日期范围",
+    "时间自定义",
+    "日期自定义",
+}
+_DATETIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?")
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_MS_MIN = 10**12
+_CUSTOM_CHOICE = {"label": "自定义", "requires": "start_end"}
+_ALIAS_SPECIFIER = ("选择", "用", "为", "是", "选", "填", "：", ":")
+_REJECT_FLUFF = {"请", "一下", "下", "帮我", "给我", "要", "的", "这个", "那个", "请择"}
+
+
+def _utterance_parts(utterance: str) -> list[str]:
+    """按用户句切开。工具把同一轮更早的用户句用换行接在前面，先后还在。"""
+    text = user_utterance(utterance).strip()
+    if not text:
+        return []
+    parts = []
+    for line in text.splitlines():
+        for piece in _UTTERANCE_SPLIT_RE.split(line):
+            piece = piece.strip()
+            if piece:
+                parts.append(piece)
+    return parts
+
+
+def _labels_in_part(choices, part: str) -> list[dict]:
+    text = compact_text(user_utterance(part))
+    found = []
+    seen = set()
+    for item in choices or []:
+        if not isinstance(item, dict):
+            continue
+        label = compact_text(str(item.get("label") or ""))
+        if len(label) < 2 or label not in text:
+            continue
+        key = str(item.get("value"))
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(item)
+    return found
+
+
+def _parse_utc_ms(token: str):
+    """没写时区的起止按 UTC 收成毫秒。页面把无时区的时间字符串也按 UTC 解析。"""
+    normalized = token.strip().replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            parsed = datetime.strptime(normalized, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        return int(parsed.timestamp() * 1000)
+    return None
+
+
+def _strict_date(value: str) -> bool:
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
+
+
+def _spoken_time_bounds(part: str):
+    tokens = _DATETIME_RE.findall(part)
+    if len(tokens) < 2:
+        return None
+    start = _parse_utc_ms(tokens[0])
+    end = _parse_utc_ms(tokens[1])
+    if start is None or end is None or start > end:
+        return "invalid"
+    return [start, end]
+
+
+def _spoken_date_bounds(part: str):
+    tokens = _DATE_RE.findall(part)
+    if len(tokens) < 2:
+        return None
+    start, end = tokens[0], tokens[1]
+    if not _strict_date(start) or not _strict_date(end) or start > end:
+        return "invalid"
+    return {"rangeType": "custom", "startDate": start, "endDate": end}
+
+
+def _is_custom_time_value(value) -> bool:
+    if not isinstance(value, list) or len(value) != 2:
+        return False
+    if any(isinstance(item, bool) or not isinstance(item, int) for item in value):
+        return False
+    start, end = value
+    return start >= _MS_MIN and end >= _MS_MIN and start <= end
+
+
+def _is_custom_date_value(value) -> bool:
+    if not isinstance(value, dict) or value.get("rangeType") != "custom":
+        return False
+    if set(value) - {"rangeType", "startDate", "endDate"}:
+        return False
+    start = value.get("startDate")
+    end = value.get("endDate")
+    return _strict_date(start) and _strict_date(end) and start <= end
+
+
+def _accepted_custom_value(declared: dict, value) -> bool:
+    if declared.get("type") == "timeRange":
+        return _is_custom_time_value(value)
+    if declared.get("type") == "dateRange":
+        return _is_custom_date_value(value)
+    return False
+
+
+def _is_bare_custom_request(part: str, alias: str) -> bool:
+    compact = compact_text(part)
+    if compact in _CUSTOM_ONLY:
+        return True
+    alias_compact = compact_text(alias)
+    return bool(alias_compact and len(alias_compact) >= 2 and alias_compact in compact and "自定义" in part)
+
+
+def _rejected_phrase(part: str, alias: str) -> str:
+    """去掉参数名和开头的「用 / 为 / 是」，留下用户说的那个值。值中间的字不删。"""
+    text = str(part or "")
+    if alias:
+        text = text.replace(alias, "", 1)
+    text = text.strip(" ，,。:：")
+    changed = True
+    while changed and text:
+        changed = False
+        for token in (*_ALIAS_SPECIFIER, "从"):
+            if token and text.startswith(token):
+                text = text[len(token) :].strip(" ，,。:：")
+                changed = True
+                break
+    return text or str(part or "").strip()
+
+
+def _custom_from_part(declared: dict, part: str):
+    kind = declared.get("type")
+    if kind == "timeRange":
+        parsed = _spoken_time_bounds(part)
+    elif kind == "dateRange":
+        parsed = _spoken_date_bounds(part)
+    else:
+        return None
+    alias = str(declared.get("alias_name") or declared.get("name") or "")
+    if parsed == "invalid":
+        return ("reject", _rejected_phrase(part, alias), "invalid")
+    if isinstance(parsed, (list, dict)):
+        return ("value", parsed, "custom")
+    if _is_bare_custom_request(part, alias):
+        return ("reject", "自定义", "custom_missing")
+    return None
+
+
+def _mentions_param_value(part: str, alias: str) -> bool:
+    """点了参数名并且跟着一个对不上选项的值，才算用户指定了不合理的值。"""
+    compact = compact_text(part)
+    alias_compact = compact_text(alias)
+    if not alias_compact or len(alias_compact) < 2 or alias_compact not in compact:
+        return False
+    if not any(token in part for token in _ALIAS_SPECIFIER):
+        return False
+    phrase = compact_text(_rejected_phrase(part, alias))
+    return len(phrase) >= 2 and phrase not in _REJECT_FLUFF
+
+
+def _user_param_decision(declared: dict, choices: list, utterance: str):
+    """较晚的那句用户指定优先。同一句里对上多个选项仍不算指定。"""
+    if not choices and declared.get("type") not in {"timeRange", "dateRange"}:
+        return ("none", None, None)
+    multiple = _param_multiple(declared)
+    alias = str(declared.get("alias_name") or declared.get("name") or "")
+    for part in reversed(_utterance_parts(utterance)):
+        if choices:
+            chosen, matched = _choose_required_options(choices, part, multiple)
+            if matched and chosen:
+                value = [item["value"] for item in chosen] if multiple else chosen[0]["value"]
+                return ("value", value, chosen)
+            if not multiple and len(_labels_in_part(choices, part)) > 1:
+                return ("none", None, None)
+        custom = _custom_from_part(declared, part)
+        if custom is not None:
+            return custom
+        if choices and _mentions_param_value(part, alias):
+            return ("reject", _rejected_phrase(part, alias), "invalid")
+    return ("none", None, None)
+
+
+def _rejected_value_failure(index, param, declared, choices, rejected, *, custom_missing=False):
+    shown, truncated = _shown_choices(choices or [])
+    item = {
+        "index": index,
+        "name": declared.get("name") or param.get("name"),
+        "alias": declared.get("alias_name") or param.get("alias_name") or declared.get("name"),
+        "rejected": rejected,
+    }
+    if shown:
+        item["choices"] = shown
+    if truncated:
+        item["choicesTruncated"] = True
+    if declared.get("type") in {"timeRange", "dateRange"}:
+        item["customChoice"] = dict(_CUSTOM_CHOICE)
+    if custom_missing:
+        item["needRange"] = True
+    return {"ok": False, "reason": "param_value_rejected", "pending": [item]}
+
+
+def _apply_user_decision(current, declared, choices, utterance, fills, widget_id, index):
+    """用户指定了合法值就写入，包括覆盖方案里已有的合法值。不合理则不应用。"""
+    kind, payload, extra = _user_param_decision(declared, choices, utterance)
+    if kind == "value":
+        current["value"] = payload
+        chosen = [{"label": "自定义", "value": payload}] if extra == "custom" else extra
+        _note_param_fill(fills, declared, chosen, True, payload, widget_id)
+        return None
+    if kind == "reject":
+        return _rejected_value_failure(
+            index,
+            current,
+            declared,
+            choices,
+            payload,
+            custom_missing=extra == "custom_missing",
+        )
+    return None
+
+
 def _note_param_fill(fills, declared: dict, chosen: list, matched: bool, value, widget_id) -> None:
     if fills is None:
         return
@@ -1658,7 +1898,7 @@ def _fill_required_dynamic_params(
     fills=None,
     widget_id=None,
 ) -> dict | None:
-    """必填又没写值时，先用用户原话对这个参数自己的选项。唯一对上才写入。对不上时，声明默认落在选项里才写入。上游先补，再查下游。"""
+    """必填动态参数：用户指定了就写入，包括覆盖已写的合法值；指定的值不在选项里则不应用。没指定且值为空时，唯一对上才写入，否则声明默认落在选项里才写入。上游先补，再查下游。"""
     if option_rows is None:
         return None
     by_name = {item.get("name"): item for item in params if isinstance(item, dict)}
@@ -1667,8 +1907,6 @@ def _fill_required_dynamic_params(
         declared = declared_by_name.get(param.get("name")) or {}
         source = _declared_option_source(declared)
         if source.get("type") != "dynamic" or declared.get("filterType") == "filter" or not declared.get("required"):
-            continue
-        if not _empty_param_value(param.get("value")):
             continue
         pending.append(param)
     while pending:
@@ -1701,9 +1939,14 @@ def _fill_required_dynamic_params(
                 query[key] = upstream_value
             if blocked:
                 continue
-            choices = _load_option_choices(source, query, option_rows)
+            choices = _load_option_choices(source, query, option_rows) or []
+            failure = _apply_user_decision(param, declared, choices, utterance, fills, widget_id, index)
+            if failure:
+                return failure
+            if not _empty_param_value(param.get("value")):
+                continue
             if not choices:
-                return _option_failure(index, param, choices=choices or [])
+                return _option_failure(index, param, choices=[])
             _fill_from_choices_or_default(param, declared, choices, utterance, fills, widget_id)
         pending = waiting
     return None
@@ -1738,7 +1981,11 @@ def _align_option_values(params: list, declared_by_name: dict, index: int, optio
             dynamic.append(param)
         else:
             presets = _preset_ask_choices(declared)
-            if presets and _rewrite_param_value(param, presets, False) == "miss":
+            if not presets:
+                continue
+            if _accepted_custom_value(declared, param.get("value")):
+                continue
+            if _rewrite_param_value(param, presets, False) == "miss":
                 return _option_failure(index, param, choices=presets)
     pending = dynamic
     while pending:
@@ -1828,15 +2075,13 @@ def _complete_declared_params(
                 current["value"] = declared.get("default")
         elif declared.get("required") and declared.get("filterType") != "filter":
             source_type = _declared_option_source(declared).get("type")
-            if _empty_param_value(current.get("value")) and (_param_control(declared) == "organization" or source_type != "dynamic"):
-                _fill_from_choices_or_default(
-                    current,
-                    declared,
-                    _completion_choices(declared, organization_choices),
-                    utterance,
-                    fills,
-                    widget_id,
-                )
+            if _param_control(declared) == "organization" or source_type != "dynamic":
+                choices = _completion_choices(declared, organization_choices)
+                failure = _apply_user_decision(current, declared, choices, utterance, fills, widget_id, index)
+                if failure:
+                    return params, pending, failure
+                if _empty_param_value(current.get("value")):
+                    _fill_from_choices_or_default(current, declared, choices, utterance, fills, widget_id)
         elif declared.get("required") and declared.get("filterType") == "filter":
             if _empty_param_value(current.get("value")) and declared.get("default") not in (None, ""):
                 current["value"] = declared.get("default")
@@ -1872,6 +2117,8 @@ def _complete_declared_params(
                     item["choices"] = shown
                 if truncated:
                     item["choicesTruncated"] = True
+            if declared.get("type") in {"timeRange", "dateRange"} and _preset_ask_choices(declared):
+                item["customChoice"] = dict(_CUSTOM_CHOICE)
             pending.append(item)
     return params, pending, None
 

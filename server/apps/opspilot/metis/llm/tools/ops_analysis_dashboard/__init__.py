@@ -90,6 +90,9 @@ _PROPOSAL_PENDING_HINT = (
     "只询问 pending 里仍缺的必填参数。该条有 choices 时，把其中的 label 和 value 列给用户选。"
     "不要问用户数据源支持哪些选项，不要编造选项名。时间范围和日期范围用 pending.choices 里的固定预设，不要编 7d、168h。"
     "自定义只说明需要起止时间。不要把 0 列成可写入的值。"
+    "同一轮里用户前后指定了不同的值时，用较晚的那句。用户指定的合法值优先于方案里已经写下的值。"
+    "询问时间范围或日期范围时，可以把「自定义」和预设一起告诉用户。自定义必须给出起止时间。"
+    "时间范围写成长度为 2 的毫秒时间戳数组。日期范围写成 {rangeType:\"custom\", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。不要把 0 写成参数值。"
     "不要把 filledParams 里已经补上的参数再问一遍。不要说用户选择了原话里没有的时间范围。"
 )
 
@@ -258,6 +261,7 @@ def _public_candidate(candidate: dict, *, include_id: bool = True) -> dict:
             presets = _fixed_range_items(param)
             if presets:
                 options["items"] = presets
+                options["custom"] = {"label": "自定义", "requires": "start_end"}
         if options:
             public["options"] = options
         params.append(public)
@@ -702,7 +706,9 @@ def _instruction_gap_hint(result: dict) -> str:
         "params[].required 为 true 或 false，false 也会返回。"
         "candidates[].desc 和 params[].desc 里写明的规则必须遵守。例如「必须同时填写时间字段和时间范围，时间都空表示不按时间过滤」。"
         "type 为 timeRange 或 dateRange 且没有自己的 staticItems 时，options.items 是页面固定预设。"
-        "timeRange 的 value 是分钟数。dateRange 的 value 是 {rangeType}。不要编 7d、168h，也不要把 0 当成可写入的值。自定义要另给起止时间，不在这些预设里。"
+        "timeRange 的 value 是分钟数。dateRange 的 value 是 {rangeType}。不要编 7d、168h，也不要把 0 当成可写入的值。"
+        "询问时可以把「自定义」告诉用户，但必须给出起止时间，不要把 0 写成参数值。"
+        "时间范围的自定义存盘是长度为 2 的毫秒时间戳数组。日期范围的自定义存盘是 {rangeType:\"custom\", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。"
         "用户要求搭建或修改仪表盘时，检索后的下一步才调用 prepare_dashboard_proposal，不要只回复文字，也不要让用户手工添加。"
     )
 )
@@ -806,6 +812,12 @@ def _proposal_next_hint(result: dict):
             "pending.missingUpstream 表示要先写被引用的上游参数。"
             "不要用其它接口返回的 id，也不要 request_user_choice。"
         ),
+        "param_value_rejected": (
+            "方案未应用。用户说的 pending.rejected 不在该参数的可选值里。"
+            "向用户说明这个值不合理，并把 pending.choices 的 label 和 value 列出来。"
+            "也可以告诉用户可以选自定义，但自定义必须给出起止时间。needRange 为 true 时用户只说了自定义、没有说清起止，向用户询问起止时间，不要编一段起止。"
+            "不要改成别的值再提交，也不要说方案里原来的值已经生效。不要把 0 写成参数值。"
+        ),
         "incomplete_widget": "组件字段不符合编辑器要求。按 pending.missing 补字段。single 和 gauge 不能提交空的 selectedFields，除非写了 scalarCalc。合成图 sources 必须是两路 line 或 bar。",
         "data_variable": "dataVariables 不合法。dataSourceId 必须是检索到的数字 id，valueField 必须是该源字段。不改变量时不要写 otherConfig。",
         "group": "groups 必须是对象数组。不改分组时不要写 groups。",
@@ -843,6 +855,9 @@ def _proposal_next_hint(result: dict):
         "只询问 pending 里仍缺的必填参数。该条有 choices 时，把其中的 label 和 value 列给用户选。"
         "不要问用户数据源支持哪些选项，不要编造选项名。时间范围和日期范围用 pending.choices 里的固定预设，不要编 7d、168h。"
         "自定义只说明需要起止时间。不要把 0 列成可写入的值。"
+        "同一轮里用户前后指定了不同的值时，用较晚的那句。用户指定的合法值优先于方案里已经写下的值。"
+        "询问时间范围或日期范围时，可以把「自定义」和预设一起告诉用户。自定义必须给出起止时间。"
+        "时间范围写成长度为 2 的毫秒时间戳数组。日期范围写成 {rangeType:\"custom\", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。不要把 0 写成参数值。"
         "不要把 filledParams 里已经补上的参数再问一遍。不要说用户选择了原话里没有的时间范围。"
         "非必填没写值时不要填，省略 value，画布上的原值才会留下。有上游就先确定上游。"
         "candidates[].desc 和 params[].desc 里写明的规则必须遵守。例如「必须同时填写时间字段和时间范围，时间都空表示不按时间过滤」。"
