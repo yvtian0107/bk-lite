@@ -553,6 +553,37 @@ def _dashboard_canvas(config: RunnableConfig | None) -> dict | None:
     return canvas if isinstance(canvas, dict) else None
 
 
+def _configurable(config: RunnableConfig | None) -> dict:
+    configurable = config.get("configurable") if isinstance(config, dict) else None
+    return configurable if isinstance(configurable, dict) else {}
+
+
+def _conversation_key(config: RunnableConfig | None) -> str:
+    from apps.opspilot.utils.pending_question import resolve_conversation_key_from_mapping
+
+    return resolve_conversation_key_from_mapping(_configurable(config))
+
+
+def _editing_dashboard_id(config: RunnableConfig | None) -> int | None:
+    configurable = _configurable(config)
+    raw = configurable.get("editing_dashboard_id")
+    if raw in (None, ""):
+        request = configurable.get("graph_request")
+        extra = getattr(request, "extra_config", None) if request is not None else None
+        if not isinstance(extra, dict):
+            extra = configurable.get("extra_config")
+        if isinstance(extra, dict):
+            raw = extra.get("editing_dashboard_id")
+    if isinstance(raw, bool) or raw in (None, ""):
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    if isinstance(raw, str) and raw.strip().isdigit():
+        number = int(raw.strip())
+        return number if number > 0 else None
+    return None
+
+
 def _dashboard_instruction(config: RunnableConfig | None) -> str:
     from apps.operation_analysis.services.dashboard_proposal_service import classify_dashboard_request
     from apps.opspilot.metis.llm.tools.search_terms import user_message_from_config
@@ -1037,7 +1068,9 @@ _ORIGIN_HINTS = {
         "不要修改内置数据源。地址被该类型现有保存校验拒绝时不要保存。凭据不要回显明文，也不要把 ledger 读给用户。"
         "intent 带 source_type、address、queries。queries 里写 widget_key 和 sql、body、path、query、time_range、step、rest_api、fields。"
         "用户选定后带 selected_source_id。仍要新建带 force_new。取不到数带 fetch_failed_source_id。"
-        "ledger 原样传回上一轮返回的 ledger。action 为 saved、reuse 或 revise_widget 后才用返回的 dataSource 调用 prepare_dashboard_proposal。"
+        "ledger 原样传回上一轮返回的 ledger。没有上一轮 ledger 时传空字符串，服务端按本会话保留待确认计划。"
+        "不要把 ledger 读给用户。"
+        "action 为 saved、reuse 或 revise_widget 后才用返回的 dataSource 调用 prepare_dashboard_proposal。"
         "cancelled 或 save_failed 时不要配上依赖这条数据源的组件。"
     )
 )
@@ -1056,6 +1089,8 @@ def resolve_dashboard_data_origin(intent: dict, ledger: str, config: RunnableCon
             utterance=utterance,
             team_id=caller["team"],
             user_info=caller,
+            conversation_key=_conversation_key(config),
+            editing_dashboard_id=_editing_dashboard_id(config),
         )
     except Exception as exc:
         _log_rpc_failure("resolve_dashboard_data_origin", exc)

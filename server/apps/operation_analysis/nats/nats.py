@@ -146,7 +146,16 @@ def prepare_dashboard_proposal(proposal, team_id, user_info=None, utterance="", 
 
 
 @nats_client.register
-def resolve_dashboard_data_origin(intent, team_id, user_info=None, utterance="", ledger="", _internal_auth=None):
+def resolve_dashboard_data_origin(
+    intent,
+    team_id,
+    user_info=None,
+    utterance="",
+    ledger="",
+    conversation_key="",
+    editing_dashboard_id=None,
+    _internal_auth=None,
+):
     from apps.operation_analysis.services.dashboard_datasource_acquisition import actor_for_user_info
     from apps.operation_analysis.services.dashboard_datasource_acquisition import resolve_dashboard_data_origin as resolve
 
@@ -159,4 +168,6 @@ def resolve_dashboard_data_origin(intent, team_id, user_info=None, utterance="",
         actor=actor_for_user_info(user_info if isinstance(user_info, dict) else {}),
         team_id=verified_team,
         group_ids=group_ids,
+        conversation_key=conversation_key or "",
+        editing_dashboard_id=editing_dashboard_id,
     )

@@ -363,7 +363,9 @@ def test_prepare_accepts_list_param_value_on_second_pass():
     first = prepare_dashboard_proposal(
         {
             "schemaVersion": "1.0",
-            "layout": [{"i": "ai-267", "name": "主机数", "valueConfig": {"chartType": "single", "dataSource": 267, "selectedFields": ["host_count"]}}],
+            "layout": [
+                {"i": "ai-267", "name": "主机数", "valueConfig": {"chartType": "single", "dataSource": 267, "selectedFields": ["host_count"]}}
+            ],
             "filters": [],
         },
         [brief],
@@ -2377,6 +2379,30 @@ def _live_canvas():
         ],
         "groups": [{"i": "group-1", "name": "图表"}],
     }
+
+
+def test_editing_dashboard_id_comes_only_from_the_edit_snapshot():
+    from apps.operation_analysis.services.dashboard_proposal_service import editing_dashboard_id_from_page_context
+    from apps.opspilot.services.skill_channel_chat_service import _remember_dashboard_canvas
+
+    page = {
+        "sections": [
+            {"id": "dashboard-canvas-targets", "content": json.dumps({"widgets": [], "groups": []})},
+            {"id": "dashboard-edit-state", "content": json.dumps({"dashboardId": "7", "layout": []})},
+        ]
+    }
+    assert editing_dashboard_id_from_page_context(page) == 7
+    params = {}
+    _remember_dashboard_canvas(params, page)
+    assert params["editing_dashboard_id"] == 7
+    assert "dashboardId" not in params["dashboard_canvas"]
+
+    short_list = {"sections": [page["sections"][0]]}
+    assert editing_dashboard_id_from_page_context(short_list) is None
+    overflow = {"sections": [{"id": "dashboard-edit-state", "content": "仪表盘编辑配置过长，已省略。"}]}
+    assert editing_dashboard_id_from_page_context(overflow) is None
+    unsaved = {"sections": [{"id": "dashboard-edit-state", "content": json.dumps({"dashboardId": "current", "layout": []})}]}
+    assert editing_dashboard_id_from_page_context(unsaved) is None
 
 
 def test_canvas_targets_come_from_the_page_snapshot():

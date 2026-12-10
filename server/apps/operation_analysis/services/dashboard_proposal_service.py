@@ -3102,6 +3102,22 @@ def _targets_from_layout(layout) -> dict:
     return {"widgets": widgets, "groups": groups}
 
 
+def editing_dashboard_id_from_page_context(page_context) -> int | None:
+    """当前已保存盘的编号。只读 dashboard-edit-state。短名单和过长提示句没有这个编号。"""
+    snapshot = _canvas_from_section(page_context, "dashboard-edit-state")
+    if not isinstance(snapshot, dict):
+        return None
+    value = snapshot.get("dashboardId")
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        number = int(value.strip())
+        return number if number > 0 else None
+    return None
+
+
 def dashboard_canvas_targets(page_context) -> dict | None:
     """从本轮页面状态抽出组件编号、名称、数据源和已存参数。
 

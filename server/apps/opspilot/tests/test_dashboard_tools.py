@@ -218,7 +218,11 @@ def test_instruction_gap_is_not_applied(monkeypatch):
         assert request.temperature == 0
         assert "response_format" not in request.extra_config
         assert "主数值用新建工单数" not in prompt
-        return '{"covered": false, "missing": [' '{"quote": "折线和柱状叠在一起", "expected": "服务台处理"}, ' '"高度用 8", "模型自己编的要求"], "ask_user": false}'
+        return (
+            '{"covered": false, "missing": ['
+            '{"quote": "折线和柱状叠在一起", "expected": "服务台处理"}, '
+            '"高度用 8", "模型自己编的要求"], "ask_user": false}'
+        )
 
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage", fake_judge)
@@ -990,6 +994,28 @@ def test_origin_tool_sends_the_user_utterance(monkeypatch):
     assert result["data"]["widgets"] == []
 
 
+def test_origin_tool_forwards_conversation_and_current_dashboard(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import resolve_dashboard_data_origin
+
+    captured = {}
+
+    def fake(method, **kwargs):
+        captured["kwargs"] = kwargs
+        return {"action": "ask", "message": "没有待确认的内容，没有保存。", "widgets": [], "ledger": "signed"}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake)
+    config = _config()
+    config["configurable"]["conversation_key"] = "skill:session-1"
+    config["configurable"]["editing_dashboard_id"] = 7
+    config["configurable"]["user_message"] = "确认"
+    resolve_dashboard_data_origin.func({}, "", config)
+
+    assert captured["kwargs"]["conversation_key"] == "skill:session-1"
+    assert captured["kwargs"]["editing_dashboard_id"] == 7
+    assert captured["kwargs"]["ledger"] == ""
+    assert captured["kwargs"]["utterance"] == "确认"
+
+
 def test_tool_metadata_and_translations_are_registered():
     opspilot = Path(__file__).resolve().parents[1]
     metadata = yaml.safe_load((opspilot / "management/tools/tools.yml").read_text(encoding="utf-8"))
@@ -1242,7 +1268,13 @@ def test_search_hands_option_lists_to_the_model_without_choosing_one(monkeypatch
         return {
             "candidates": [{"id": 58, "name": "监控接口最新指标", "chart_type": ["table"], "fields": [{"name": "ifDescr"}]}],
             "optionSources": [
-                {"id": 70, "name": "监控实例列表（选项）", "desc": "监控实例下拉", "chart_type": [], "fields": [{"name": "instance_id"}, {"name": "display_name"}]},
+                {
+                    "id": 70,
+                    "name": "监控实例列表（选项）",
+                    "desc": "监控实例下拉",
+                    "chart_type": [],
+                    "fields": [{"name": "instance_id"}, {"name": "display_name"}],
+                },
                 {"id": 71, "name": "K8S集群实例", "chart_type": [], "fields": [{"name": "instance_id"}, {"name": "display_name"}]},
             ],
         }

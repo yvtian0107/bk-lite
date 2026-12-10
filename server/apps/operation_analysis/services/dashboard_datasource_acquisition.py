@@ -6,11 +6,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from urllib.parse import urlsplit
 
 from django.core import signing
+from django.core.cache import cache
 from django.db import transaction
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -20,6 +22,8 @@ from apps.operation_analysis.services.dashboard_proposal_service import displaya
 
 _LEDGER_SALT = "operation_analysis.dashboard_data_origin.v1"
 _LEDGER_MAX_AGE = 12 * 60 * 60
+_ORIGIN_STATE_PREFIX = "operation_analysis:dashboard_data_origin"
+_ORIGIN_STATE_TTL = _LEDGER_MAX_AGE
 _CONNECTION_TYPES = {"mysql", "postgresql", "rest_api", "elasticsearch"}
 _SOURCE_TYPES = _CONNECTION_TYPES | {"prometheus", "nats", "excel"}
 _WIDGET_QUERY_TYPES = {"prometheus"}
@@ -105,35 +109,126 @@ def actor_for_user_info(user_info: dict):
     return user
 
 
-def resolve_dashboard_data_origin(*, utterance: str, intent: dict, ledger: str, actor, team_id: int, group_ids=None) -> dict:
+def resolve_dashboard_data_origin(
+    *,
+    utterance: str,
+    intent: dict,
+    ledger: str,
+    actor,
+    team_id: int,
+    group_ids=None,
+    conversation_key: str = "",
+    editing_dashboard_id=None,
+) -> dict:
     text = user_utterance(utterance or "").strip()
     body = intent if isinstance(intent, dict) else {}
-    state = _load_ledger(ledger, actor, team_id)
+    conversation_key = str(conversation_key or "").strip()
+    editing_dashboard_id = _positive_id(editing_dashboard_id)
+    token = str(ledger or "")
+    if conversation_key and not _ledger_binds(token, actor, team_id):
+        recalled = _recall_origin_state(conversation_key, actor, team_id)
+        if recalled:
+            token = recalled
+    state = _load_ledger(token, actor, team_id)
     if _is_cancel(text):
         state["staged"] = None
         state["staged_utterance"] = ""
-        return _emit(state, actor, team_id, action="cancelled", message="已取消，没有保存。", secrets=_secrets(body))
-    if _is_confirm(text):
+        result = _emit(state, actor, team_id, action="cancelled", message="已取消，没有保存。", secrets=_secrets(body))
+    elif _is_confirm(text):
         if state.get("staged") and state.get("staged_utterance") != text:
-            return _commit(state, actor, team_id)
-        return _emit(state, actor, team_id, action="ask", message="没有待确认的内容，没有保存。", secrets=_secrets(body))
-    if not isinstance(intent, dict):
-        return _emit(state, actor, team_id, action="ask", message="数据来源说明必须是对象，没有保存。", missing=["source_type"])
-    return _plan(text, body, state, actor, team_id, group_ids)
+            result = _commit(state, actor, team_id, editing_dashboard_id)
+        else:
+            result = _emit(state, actor, team_id, action="ask", message="没有待确认的内容，没有保存。", secrets=_secrets(body))
+    elif not isinstance(intent, dict):
+        result = _emit(state, actor, team_id, action="ask", message="数据来源说明必须是对象，没有保存。", missing=["source_type"])
+    else:
+        result = _plan(text, body, state, actor, team_id, group_ids, editing_dashboard_id)
+    return _finish_origin_state(result, conversation_key, actor, team_id)
 
 
-def saved_canvas_uses_datasource(source_id: int) -> bool:
-    """已保存的仪表盘、大屏和报表。当前编辑态和草稿快照不算。"""
+def _origin_state_key(conversation_key: str, actor, team_id: int) -> str:
+    username = getattr(actor, "username", "") or ""
+    domain = getattr(actor, "domain", "") or ""
+    material = "\0".join((conversation_key, username, domain, str(int(team_id))))
+    return f"{_ORIGIN_STATE_PREFIX}:{hashlib.sha256(material.encode()).hexdigest()}"
+
+
+def _ledger_binds(token: str, actor, team_id: int) -> bool:
+    if not token:
+        return False
+    try:
+        payload = signing.loads(str(token), salt=_LEDGER_SALT, max_age=_LEDGER_MAX_AGE)
+    except Exception as exc:
+        logger.warning("event=dashboard_origin_ledger_rejected failed_stage=ledger error_type=%s", type(exc).__name__)
+        return False
+    if not isinstance(payload, dict):
+        return False
+    return (
+        payload.get("user") == getattr(actor, "username", None)
+        and payload.get("domain") == getattr(actor, "domain", None)
+        and payload.get("team_id") == team_id
+    )
+
+
+def _remember_origin_state(conversation_key: str, actor, team_id: int, token: str) -> None:
+    if not conversation_key or not token:
+        return
+    try:
+        cache.set(_origin_state_key(conversation_key, actor, team_id), token, _ORIGIN_STATE_TTL)
+    except Exception as exc:
+        logger.error(
+            "event=dashboard_origin_state_store_failed failed_stage=cache error_type=%s",
+            type(exc).__name__,
+        )
+
+
+def _recall_origin_state(conversation_key: str, actor, team_id: int) -> str:
+    if not conversation_key:
+        return ""
+    try:
+        value = cache.get(_origin_state_key(conversation_key, actor, team_id))
+    except Exception as exc:
+        logger.error(
+            "event=dashboard_origin_state_load_failed failed_stage=cache error_type=%s",
+            type(exc).__name__,
+        )
+        return ""
+    return value if isinstance(value, str) else ""
+
+
+def _finish_origin_state(result: dict, conversation_key: str, actor, team_id: int) -> dict:
+    token = result.get("ledger") if isinstance(result, dict) else ""
+    if isinstance(token, str):
+        _remember_origin_state(conversation_key, actor, team_id, token)
+    return result
+
+
+def _positive_id(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        number = int(value.strip())
+        return number if number > 0 else None
+    return None
+
+
+def saved_canvas_uses_datasource(source_id: int, *, exclude_dashboard_id=None) -> bool:
+    """已保存的仪表盘、大屏和报表。当前正在编辑的已保存盘、未保存编辑态和草稿快照不算。"""
     from apps.operation_analysis.models.models import Dashboard, Report, Screen
 
+    exclude = _positive_id(exclude_dashboard_id)
     for model in (Dashboard, Screen, Report):
-        for view_sets in model.objects.values_list("view_sets", flat=True).iterator():
+        for row_id, view_sets in model.objects.values_list("id", "view_sets").iterator():
+            if model is Dashboard and exclude is not None and row_id == exclude:
+                continue
             if source_id in _collect_datasource_ids(view_sets):
                 return True
     return False
 
 
-def _plan(text, intent, state, actor, team_id, group_ids) -> dict:
+def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=None) -> dict:
     secrets = _secrets(intent)
     source_type = str(intent.get("source_type") or "")
     if source_type == "excel" or source_type not in _SOURCE_TYPES:
@@ -169,7 +264,19 @@ def _plan(text, intent, state, actor, team_id, group_ids) -> dict:
     sources = list(_visible_sources(group_ids or [team_id]))
     failed_id = intent.get("fetch_failed_source_id")
     if failed_id not in (None, ""):
-        return _plan_revision(text, intent, queries, sources, state, actor, team_id, namespace, secrets, failed_id)
+        return _plan_revision(
+            text,
+            intent,
+            queries,
+            sources,
+            state,
+            actor,
+            team_id,
+            namespace,
+            secrets,
+            failed_id,
+            editing_dashboard_id,
+        )
 
     grouped = []
     for query in queries:
@@ -256,7 +363,7 @@ def _plan(text, intent, state, actor, team_id, group_ids) -> dict:
     )
 
 
-def _plan_revision(text, intent, queries, sources, state, actor, team_id, namespace, secrets, failed_id) -> dict:
+def _plan_revision(text, intent, queries, sources, state, actor, team_id, namespace, secrets, failed_id, editing_dashboard_id=None) -> dict:
     try:
         failed_id = int(failed_id)
     except (TypeError, ValueError):
@@ -278,8 +385,11 @@ def _plan_revision(text, intent, queries, sources, state, actor, team_id, namesp
             secrets=secrets,
         )
     created_here = source.id in set(state.get("created_source_ids") or [])
-    if created_here and not source.is_build_in and not saved_canvas_uses_datasource(source.id):
+    exclusion = _positive_id(editing_dashboard_id)
+    if created_here and not source.is_build_in and not saved_canvas_uses_datasource(source.id, exclude_dashboard_id=exclusion):
         plan = _stage_update(source, query)
+        if exclusion is not None:
+            plan["exclude_dashboard_id"] = exclusion
         state["staged"] = plan
         state["staged_utterance"] = text
         return _emit(
@@ -312,8 +422,11 @@ def _plan_revision(text, intent, queries, sources, state, actor, team_id, namesp
     )
 
 
-def _commit(state, actor, team_id) -> dict:
+def _commit(state, actor, team_id, editing_dashboard_id=None) -> dict:
     plan = state.get("staged") or {}
+    requested = _positive_id(editing_dashboard_id)
+    if requested is not None and isinstance(plan, dict) and plan.get("mode") == "update":
+        plan["exclude_dashboard_id"] = requested
     secrets = _secrets(plan)
     try:
         with transaction.atomic():
@@ -454,7 +567,7 @@ def _write_update(plan, actor, team_id) -> dict:
         raise _SaveFailed("要修改的数据源不存在，没有保存。")
     if source.is_build_in:
         raise _SaveFailed("内置数据源不能修改，没有保存。")
-    if saved_canvas_uses_datasource(source.id):
+    if saved_canvas_uses_datasource(source.id, exclude_dashboard_id=plan.get("exclude_dashboard_id")):
         raise _SaveFailed("这条数据源已被其他已保存画布使用，没有修改。")
     payload = {
         "query_config": plan.get("query_config") or {},
@@ -1206,10 +1319,54 @@ def _field_schema(fields, source_type):
 
 
 def _prometheus_params():
+    """与手建 createPrometheusDefaultParams 的声明一致。PromQL 仍写在组件参数上。"""
     return [
-        {"name": "query", "alias_name": "查询", "type": "string", "filterType": "params", "required": False},
-        {"name": "time_range", "alias_name": "时间范围", "type": "string", "filterType": "params", "required": False},
-        {"name": "step", "alias_name": "步长", "type": "string", "filterType": "params", "required": False},
+        {
+            "name": "query",
+            "alias_name": "PromQL",
+            "type": "string",
+            "filterType": "params",
+            "value": "",
+            "required": True,
+        },
+        {
+            "name": "query_type",
+            "alias_name": "查询类型",
+            "type": "string",
+            "filterType": "params",
+            "value": "range",
+            "inputConfig": {
+                "control": "select",
+                "optionsSource": {
+                    "type": "static",
+                    "staticItems": [
+                        {"label": "range", "value": "range"},
+                        {"label": "instant", "value": "instant"},
+                    ],
+                },
+            },
+        },
+        {
+            "name": "time_range",
+            "alias_name": "时间范围",
+            "type": "timeRange",
+            "filterType": "filter",
+            "value": 60,
+        },
+        {
+            "name": "step",
+            "alias_name": "Step",
+            "type": "string",
+            "filterType": "params",
+            "value": "1m",
+        },
+        {
+            "name": "max_series",
+            "alias_name": "最大序列数",
+            "type": "number",
+            "filterType": "params",
+            "value": 20,
+        },
     ]
 
 

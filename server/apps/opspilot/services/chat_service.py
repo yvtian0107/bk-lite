@@ -682,6 +682,9 @@ class ChatService:
             extra_config["entry_type"] = kwargs["entry_type"]
         if isinstance(kwargs.get("dashboard_canvas"), dict):
             extra_config["dashboard_canvas"] = kwargs["dashboard_canvas"]
+        editing_dashboard_id = kwargs.get("editing_dashboard_id")
+        if isinstance(editing_dashboard_id, int) and editing_dashboard_id > 0:
+            extra_config["editing_dashboard_id"] = editing_dashboard_id
 
         chat_kwargs.update({"tools_servers": tools})
         chat_kwargs.update({"extra_config": extra_config})

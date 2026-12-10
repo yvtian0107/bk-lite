@@ -1704,11 +1704,14 @@ def _turn_material(user_message, attachment_ids, distribute_file_ids, external_u
 
 
 def _remember_dashboard_canvas(params: dict, page_context) -> None:
-    from apps.operation_analysis.services.dashboard_proposal_service import dashboard_canvas_targets
+    from apps.operation_analysis.services.dashboard_proposal_service import dashboard_canvas_targets, editing_dashboard_id_from_page_context
 
     canvas = dashboard_canvas_targets(page_context)
     if canvas:
         params["dashboard_canvas"] = canvas
+    dashboard_id = editing_dashboard_id_from_page_context(page_context)
+    if dashboard_id:
+        params["editing_dashboard_id"] = dashboard_id
 
 
 def stream_skill_channel_chat(

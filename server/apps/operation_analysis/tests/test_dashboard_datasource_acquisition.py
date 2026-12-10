@@ -19,14 +19,15 @@ def actor(authenticated_user):
     return authenticated_user
 
 
-def _resolve(actor, utterance, intent, ledger=""):
+def _resolve(actor, utterance, intent, ledger="", team_id=TEAM, **extra):
     return resolve_dashboard_data_origin(
         utterance=utterance,
         intent=intent,
         ledger=ledger,
         actor=actor,
-        team_id=TEAM,
-        group_ids=[TEAM],
+        team_id=team_id,
+        group_ids=[team_id],
+        **extra,
     )
 
 
@@ -52,6 +53,39 @@ def _mysql_intent(queries, **extra):
 
 def _sql(widget_key, sql, fields=None):
     return {"widget_key": widget_key, "sql": sql, "chart_type": "single", "fields": fields or ["cpu"]}
+
+
+def _assert_prometheus_params_match_manual_defaults(params):
+    """与 createPrometheusDefaultParams 的 name、type、filterType、required 和默认值一致。"""
+    by_name = {item["name"]: item for item in params}
+    assert set(by_name) == {"query", "query_type", "time_range", "step", "max_series"}
+    query = by_name["query"]
+    assert query["type"] == "string"
+    assert query["filterType"] == "params"
+    assert query["required"] is True
+    assert query["value"] == ""
+    query_type = by_name["query_type"]
+    assert query_type["type"] == "string"
+    assert query_type["filterType"] == "params"
+    assert query_type.get("required") is not True
+    assert query_type["value"] == "range"
+    options = query_type["inputConfig"]["optionsSource"]["staticItems"]
+    assert [item["value"] for item in options] == ["range", "instant"]
+    time_range = by_name["time_range"]
+    assert time_range["type"] == "timeRange"
+    assert time_range["filterType"] == "filter"
+    assert time_range.get("required") is not True
+    assert time_range["value"] == 60
+    step = by_name["step"]
+    assert step["type"] == "string"
+    assert step["filterType"] == "params"
+    assert step.get("required") is not True
+    assert step["value"] == "1m"
+    max_series = by_name["max_series"]
+    assert max_series["type"] == "number"
+    assert max_series["filterType"] == "params"
+    assert max_series.get("required") is not True
+    assert max_series["value"] == 20
 
 
 def _connection(name, connection_type, config):
@@ -282,6 +316,9 @@ def test_nothing_usable_is_saved_only_after_confirmation(actor):
     assert source.is_build_in is False
     assert source.query_config in ({}, None)
     assert "node_load1" not in json.dumps(source.query_config or {})
+    _assert_prometheus_params_match_manual_defaults(source.params)
+    widget_query = next(item for item in saved["widgets"][0]["dataSourceParams"] if item["name"] == "query")
+    assert widget_query["value"] == "node_load1"
     prepared = prepare_dashboard_proposal(_proposal(saved["widgets"]), _briefs(), utterance="确认")
     assert prepared["ok"] is True, prepared
 
@@ -387,6 +424,50 @@ def test_excel_without_a_file_is_not_created(actor):
 
 
 @pytest.mark.django_db
+def test_source_used_only_by_the_current_saved_dashboard_is_updated(actor):
+    _staged, saved = _confirm(actor, "先建一条", _mysql_intent([_sql("cpu", "SELECT cpu FROM host")]))
+    original_id = saved["widgets"][0]["dataSource"]
+    current = Dashboard.objects.create(
+        name="正在编辑",
+        groups=[TEAM],
+        created_by="testuser",
+        view_sets=[{"valueConfig": {"dataSource": original_id}}],
+    )
+    intent = _mysql_intent([_sql("mem", "SELECT mem FROM host", ["mem"])], fetch_failed_source_id=original_id)
+    revised = _resolve(actor, "这条查不到，换成内存", intent, saved["ledger"], editing_dashboard_id=current.id)
+    assert revised["action"] == "confirm"
+    assert "将修改本轮新建" in revised["message"]
+    updated = _resolve(actor, "确认", intent, revised["ledger"])
+    assert updated["action"] == "saved"
+    assert updated["widgets"][0]["dataSource"] == original_id
+    assert DataSourceAPIModel.objects.get(pk=original_id).query_config["sql"] == "SELECT mem FROM host"
+    assert DataSourceAPIModel.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_another_saved_canvas_still_forks_beside_the_current_dashboard(actor, canvas_model):
+    _staged, saved = _confirm(actor, "先建一条", _mysql_intent([_sql("cpu", "SELECT cpu FROM host")]))
+    original = DataSourceAPIModel.objects.get(pk=saved["widgets"][0]["dataSource"])
+    current = Dashboard.objects.create(name="正在编辑", groups=[TEAM], created_by="testuser", view_sets=[])
+    view = {"valueConfig": {"dataSource": original.id}}
+    canvas_model.objects.create(
+        name=f"另一张-{canvas_model.__name__}",
+        groups=[TEAM],
+        created_by="testuser",
+        view_sets=[view] if canvas_model is Dashboard else {"nodes": [view]},
+    )
+    intent = _mysql_intent([_sql("mem", "SELECT mem FROM host", ["mem"])], fetch_failed_source_id=original.id)
+    revised = _resolve(actor, "这条查不到，换成内存", intent, saved["ledger"], editing_dashboard_id=current.id)
+    assert revised["action"] == "confirm"
+    assert "将修改本轮新建" not in revised["message"]
+    forked = _resolve(actor, "确认", intent, revised["ledger"], editing_dashboard_id=current.id)
+    original.refresh_from_db()
+    assert original.query_config["sql"] == "SELECT cpu FROM host"
+    assert forked["action"] == "saved"
+    assert forked["widgets"][0]["dataSource"] != original.id
+
+
+@pytest.mark.django_db
 def test_source_used_by_saved_canvas_is_forked(actor, canvas_model):
     _staged, saved = _confirm(actor, "先建一条", _mysql_intent([_sql("cpu", "SELECT cpu FROM host")]))
     original = DataSourceAPIModel.objects.get(pk=saved["widgets"][0]["dataSource"])
@@ -465,6 +546,74 @@ def test_draft_and_topology_do_not_block_editing_a_new_source(actor):
     assert updated["widgets"][0]["dataSource"] == original_id
     assert DataSourceAPIModel.objects.get(pk=original_id).query_config["sql"] == "SELECT mem FROM host"
     assert DataSourceAPIModel.objects.count() == 1
+
+
+_LOCMEM = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "dashboard-origin-tests",
+    }
+}
+
+
+@pytest.mark.django_db
+def test_later_confirmation_uses_this_conversation_when_the_ledger_is_omitted(actor):
+    from django.core.cache import cache
+    from django.test import override_settings
+
+    intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
+    with override_settings(CACHES=_LOCMEM):
+        cache.clear()
+        staged = _resolve(actor, "准备新建", intent, conversation_key="conv-a")
+        assert staged["action"] == "confirm"
+        assert SECRET not in json.dumps(list(getattr(cache, "_cache", {}).values()), default=str)
+
+        other_conversation = _resolve(actor, "确认", intent, ledger="", conversation_key="conv-b")
+        assert other_conversation["action"] == "ask"
+        assert "没有待确认" in other_conversation["message"]
+        assert DataSourceAPIModel.objects.count() == 0
+
+        other_team = _resolve(actor, "确认", intent, ledger="", team_id=TEAM + 1, conversation_key="conv-a")
+        assert other_team["action"] != "saved"
+        assert DataSourceAPIModel.objects.count() == 0
+
+        saved = _resolve(actor, "确认", intent, ledger="", conversation_key="conv-a")
+        assert saved["action"] == "saved"
+        source_id = saved["widgets"][0]["dataSource"]
+        revised = _resolve(
+            actor,
+            "换成内存",
+            _mysql_intent([_sql("mem", "SELECT mem FROM host", ["mem"])], fetch_failed_source_id=source_id),
+            ledger="",
+            conversation_key="conv-a",
+        )
+        assert revised["action"] == "confirm"
+        assert "将修改本轮新建" in revised["message"]
+
+        disk = _mysql_intent([_sql("disk", "SELECT disk FROM host")])
+        without_key = _resolve(actor, "再准备一条", disk)
+        dropped = _resolve(actor, "确认", disk, ledger="")
+        assert dropped["action"] == "ask"
+        assert DataSourceAPIModel.objects.count() == 1
+        kept = _resolve(actor, "确认", disk, without_key["ledger"])
+        assert kept["action"] == "saved"
+
+        third = _mysql_intent([_sql("net", "SELECT net FROM host")])
+        cancelled_plan = _resolve(actor, "准备第三条", third, conversation_key="conv-c")
+        assert cancelled_plan["action"] == "confirm"
+        cancelled = _resolve(actor, "取消", third, ledger="", conversation_key="conv-c")
+        assert cancelled["action"] == "cancelled"
+        replay = _resolve(actor, "确认", third, ledger="", conversation_key="conv-c")
+        assert replay["action"] != "saved"
+        assert DataSourceAPIModel.objects.count() == 2
+
+        fourth = _mysql_intent([_sql("io", "SELECT io FROM host")])
+        staged_bad = _resolve(actor, "准备第四条", fourth, conversation_key="conv-d")
+        assert staged_bad["action"] == "confirm"
+        saved_bad = _resolve(actor, "确认", fourth, ledger="not-a-ledger", conversation_key="conv-d")
+        assert saved_bad["action"] == "saved"
+        assert DataSourceAPIModel.objects.count() == 3
+        cache.clear()
 
 
 @pytest.mark.django_db
