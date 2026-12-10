@@ -2043,6 +2043,58 @@ def _completion_choices(declared: dict, organization_choices=None) -> list[dict]
     return list(presets or [])
 
 
+def _same_saved_source(stored_source, proposal_source) -> bool:
+    if stored_source in (None, "") or proposal_source in (None, ""):
+        return False
+    return str(stored_source) == str(proposal_source)
+
+
+def _saved_value_map(entry) -> dict:
+    values = {}
+    if not isinstance(entry, dict):
+        return values
+    for item in entry.get("params") or []:
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and not _empty_param_value(item.get("value")):
+            values[item["name"]] = item.get("value")
+    return values
+
+
+def _stored_widget(stored_widgets, item):
+    if not isinstance(stored_widgets, dict):
+        return None
+    stored = stored_widgets.get(item.get("i") or item.get("id"))
+    return stored if isinstance(stored, dict) else None
+
+
+def _saved_values_for_widget(stored_widgets, item, proposal_source):
+    """同一张卡、同一个数据源，才用已存参数。方案没写数据源时不在这里补。"""
+    stored = _stored_widget(stored_widgets, item)
+    if stored is None or not _same_saved_source(stored.get("dataSource"), proposal_source):
+        return None
+    return _saved_value_map(stored)
+
+
+def _saved_values_for_source(stored_widgets, item, slot, proposal_source):
+    stored = _stored_widget(stored_widgets, item)
+    sources = stored.get("sources") if isinstance(stored, dict) else None
+    if not isinstance(sources, list) or slot >= len(sources) or not isinstance(sources[slot], dict):
+        return None
+    if not _same_saved_source(sources[slot].get("dataSource"), proposal_source):
+        return None
+    return _saved_value_map(sources[slot])
+
+
+def _apply_saved_value(current, saved_values) -> bool:
+    """用户没指定、方案也没写时，用这张卡已存的非空值。不记成用户指定或声明默认。"""
+    if not isinstance(saved_values, dict) or not _empty_param_value(current.get("value")):
+        return False
+    value = saved_values.get(current.get("name"))
+    if _empty_param_value(value):
+        return False
+    current["value"] = value
+    return True
+
+
 def _complete_declared_params(
     provided: dict,
     source: dict,
@@ -2053,6 +2105,7 @@ def _complete_declared_params(
     fills=None,
     widget_id=None,
     organization_choices=None,
+    saved_values=None,
 ) -> tuple[list, list, dict | None]:
     params = []
     pending = []
@@ -2080,8 +2133,10 @@ def _complete_declared_params(
                 failure = _apply_user_decision(current, declared, choices, utterance, fills, widget_id, index)
                 if failure:
                     return params, pending, failure
-                if _empty_param_value(current.get("value")):
+                if _empty_param_value(current.get("value")) and not _apply_saved_value(current, saved_values):
                     _fill_from_choices_or_default(current, declared, choices, utterance, fills, widget_id)
+            elif _empty_param_value(current.get("value")):
+                _apply_saved_value(current, saved_values)
         elif declared.get("required") and declared.get("filterType") == "filter":
             if _empty_param_value(current.get("value")) and declared.get("default") not in (None, ""):
                 current["value"] = declared.get("default")
@@ -2270,6 +2325,7 @@ def _prepare_composed_widget(
     utterance: str = "",
     fills=None,
     organization_choices=None,
+    stored_widgets=None,
 ) -> dict:
     sources = config.get("sources")
     if not isinstance(sources, list) or len(sources) != 2:
@@ -2372,6 +2428,7 @@ def _prepare_composed_widget(
             fills,
             item.get("i") or item.get("id"),
             organization_choices,
+            _saved_values_for_source(stored_widgets, item, slot, source.get("dataSource")),
         )
         if option_failure:
             return {"status": "fail", "payload": option_failure}
@@ -2649,6 +2706,7 @@ def _take_datasource_widget(
     utterance: str = "",
     fills=None,
     organization_choices=None,
+    stored_widgets=None,
 ) -> dict | None:
     _drop_retired_topn(config)
     source = _brief_for_datasource(by_id, config.get("dataSource"))
@@ -2675,6 +2733,7 @@ def _take_datasource_widget(
         fills,
         item.get("i") or item.get("id"),
         organization_choices,
+        _saved_values_for_widget(stored_widgets, item, config.get("dataSource")),
     )
     if option_failure:
         return option_failure
@@ -2727,6 +2786,7 @@ def _take_layout_item(item, index: int, by_id: dict, state: dict) -> dict | None
             state.get("utterance") or "",
             state.get("filled_params"),
             state.get("organization_choices"),
+            state.get("stored_widgets"),
         )
         if composed["status"] == "fail":
             return composed["payload"]
@@ -2752,6 +2812,7 @@ def _take_layout_item(item, index: int, by_id: dict, state: dict) -> dict | None
         state.get("utterance") or "",
         state.get("filled_params"),
         state.get("organization_choices"),
+        state.get("stored_widgets"),
     )
 
 
@@ -2876,6 +2937,7 @@ def _build_prepared_proposal(
     option_rows=None,
     utterance: str = "",
     organization_choices=None,
+    stored_widgets=None,
 ) -> dict:
     by_id = {brief.get("id"): brief for brief in briefs}
     state = {
@@ -2889,6 +2951,7 @@ def _build_prepared_proposal(
         "utterance": utterance or "",
         "filled_params": [],
         "organization_choices": organization_choices or [],
+        "stored_widgets": stored_widgets or {},
     }
     for index, item in enumerate(proposal.get("layout") or []):
         failed = _take_layout_item(item, index, by_id, state)
@@ -2932,6 +2995,56 @@ def _canvas_from_section(page_context, section_id: str) -> dict | None:
     return None
 
 
+def _saved_param_entries(raw) -> list[dict]:
+    """只留参数名和非空值。空 value 不带上，避免页面合并时盖掉画布原值。"""
+    entries = []
+    for item in raw or []:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item.get("name"):
+            continue
+        if "value" not in item or _empty_param_value(item.get("value")):
+            continue
+        entries.append({"name": item["name"], "value": item.get("value")})
+    return entries
+
+
+def _saved_source_entries(raw) -> list[dict]:
+    sources = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        data_source = item.get("dataSource")
+        raw_params = item.get("params") if "params" in item else item.get("dataSourceParams")
+        params = _saved_param_entries(raw_params)
+        if data_source in (None, "") and not params:
+            continue
+        entry = {"params": params}
+        if data_source not in (None, ""):
+            entry["dataSource"] = data_source
+        sources.append(entry)
+    return sources
+
+
+def _canvas_widget_entry(item: dict) -> dict:
+    """短名单和完整快照都收成同一份：编号、名称、数据源、已存参数。不带整份编辑配置。"""
+    name = item.get("name") if isinstance(item.get("name"), str) else ""
+    entry = {"i": item["i"], "name": name.strip()}
+    config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
+    data_source = item.get("dataSource")
+    if data_source in (None, ""):
+        data_source = config.get("dataSource")
+    if data_source not in (None, ""):
+        entry["dataSource"] = data_source
+    raw_params = item.get("params") if "params" in item else config.get("dataSourceParams")
+    params = _saved_param_entries(raw_params)
+    if params:
+        entry["params"] = params
+    raw_sources = item.get("sources") if "sources" in item else config.get("sources")
+    sources = _saved_source_entries(raw_sources)
+    if sources:
+        entry["sources"] = sources
+    return entry
+
+
 def _targets_from_layout(layout) -> dict:
     widgets = []
     groups = []
@@ -2942,18 +3055,20 @@ def _targets_from_layout(layout) -> dict:
         if not isinstance(ident, str) or not ident:
             continue
         name = item.get("name") if isinstance(item.get("name"), str) else ""
-        entry = {"i": ident, "name": name.strip()}
         if item.get("itemType") == "group" or item.get("type") == "group":
-            groups.append(entry)
-        else:
-            widgets.append(entry)
+            groups.append({"i": ident, "name": name.strip()})
+            continue
+        copied = dict(item)
+        copied["i"] = ident
+        copied["name"] = name
+        widgets.append(_canvas_widget_entry(copied))
     return {"widgets": widgets, "groups": groups}
 
 
 def dashboard_canvas_targets(page_context) -> dict | None:
-    """从本轮页面状态抽出组件和分组的编号、名称。
+    """从本轮页面状态抽出组件编号、名称、数据源和已存参数。
 
-    完整快照超过页面文字预算时会被换成提示句，编号对不上。短名单段落只带编号和名称，优先用它。
+    完整快照超过页面文字预算时会被换成提示句。短名单一直保留，优先用它。
     """
     compact = _canvas_from_section(page_context, "dashboard-canvas-targets")
     if isinstance(compact, dict) and isinstance(compact.get("widgets"), list):
@@ -2971,8 +3086,7 @@ def _canvas_entries(raw) -> list[dict]:
     entries = []
     for item in raw or []:
         if isinstance(item, dict) and isinstance(item.get("i"), str) and item.get("i"):
-            name = item.get("name") if isinstance(item.get("name"), str) else ""
-            entries.append({"i": item["i"], "name": name.strip()})
+            entries.append(_canvas_widget_entry(item))
     return entries
 
 
@@ -3269,16 +3383,19 @@ def prepare_dashboard_proposal(
         return {"ok": False, "reason": "filter", "pending": []}
     if "groups" in proposal and (not isinstance(proposal.get("groups"), list) or any(not isinstance(group, dict) for group in proposal["groups"])):
         return {"ok": False, "reason": "group", "pending": []}
+    stored_widgets = {}
     if isinstance(canvas, dict):
         missed = _retarget_canvas_proposal(proposal, canvas, utterance or "")
         if missed:
             return missed
+        stored_widgets = {item["i"]: item for item in _canvas_entries(canvas.get("widgets"))}
     return _build_prepared_proposal(
         proposal,
         briefs,
         option_rows,
         utterance or "",
         organization_choices=_organization_choices_for_caller(user_info),
+        stored_widgets=stored_widgets,
     )
 
 

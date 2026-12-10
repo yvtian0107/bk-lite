@@ -239,9 +239,10 @@ test('canvas targets stay a short id list when the full snapshot is too long to 
   assert.ok(targets.priority! > full.priority!);
   assert.ok(targets.content.length < 500);
   assert.deepEqual(JSON.parse(targets.content), {
-    widgets: [{ i: 'mc-instance-status', name: '监控实例启用与停用分布' }],
+    widgets: [{ i: 'mc-instance-status', name: '监控实例启用与停用分布', dataSource: 1 }],
     groups: [{ i: 'group-1', name: '图表' }],
   });
+  assert.equal(targets.content.includes('selectedFields'), false);
   assert.equal(full.content.startsWith('{'), false);
 });
 
