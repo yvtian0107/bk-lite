@@ -3211,3 +3211,276 @@ def test_optional_organization_stays_empty_when_the_utterance_does_not_name_it()
     param = _param_by_name(prepared, "organization")
     assert "value" not in param
     assert not any(item.get("name") == "organization" and item.get("reason") == "required_param" for item in prepared.get("pending") or [])
+
+
+def _alarm_brief_with_query_object():
+    brief = _alarm_distribution_brief()
+    brief["params"] = [
+        {
+            "name": "query_object",
+            "alias_name": "查询对象",
+            "type": "string",
+            "filterType": "params",
+            "required": True,
+            "default": "alert",
+            "inputConfig": {
+                "control": "select",
+                "optionsSource": {"type": "static", "staticItems": [{"label": "告警", "value": "alert"}]},
+            },
+        },
+        *brief["params"],
+    ]
+    return brief
+
+
+_ALARM_OBJECT_PARAMS = {
+    "query_object": "alert",
+    "time_field": "created_at",
+    "time_range": 43200,
+    "group_by": "status",
+}
+
+
+def _alarm_widget(**extra):
+    widget = {
+        "i": "alarm-bar",
+        "name": "告警中心分布",
+        "valueConfig": {
+            "chartType": "bar",
+            "dataSource": 178,
+            "dimensionField": "name",
+            "valueField": "count",
+        },
+    }
+    widget.update(extra)
+    return widget
+
+
+def _written_param_values(prepared):
+    params = prepared["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]
+    assert isinstance(params, list)
+    return {item["name"]: item.get("value") for item in params}
+
+
+@pytest.mark.parametrize("placement", ["value_config", "root", "snake_root", "snake_value_config"])
+def test_object_form_alarm_params_are_read_and_the_proposal_is_ok(placement):
+    widget = _alarm_widget()
+    if placement == "value_config":
+        widget["valueConfig"]["dataSourceParams"] = dict(_ALARM_OBJECT_PARAMS)
+    elif placement == "root":
+        widget["dataSourceParams"] = dict(_ALARM_OBJECT_PARAMS)
+    elif placement == "snake_root":
+        widget["data_source_params"] = dict(_ALARM_OBJECT_PARAMS)
+    else:
+        widget["valueConfig"]["data_source_params"] = dict(_ALARM_OBJECT_PARAMS)
+    prepared = prepare_dashboard_proposal(
+        {"schemaVersion": "1.0", "layout": [widget]},
+        [_alarm_brief_with_query_object()],
+        utterance="创建时间",
+    )
+    assert prepared["ok"] is True
+    assert _written_param_values(prepared) == _ALARM_OBJECT_PARAMS
+    assert not any(item.get("reason") == "required_param" for item in prepared.get("pending") or [])
+
+
+def test_array_form_alarm_params_stay_an_array():
+    array = [{"name": name, "value": value} for name, value in _ALARM_OBJECT_PARAMS.items()]
+    widget = _alarm_widget()
+    widget["valueConfig"]["dataSourceParams"] = array
+    prepared = prepare_dashboard_proposal(
+        {"schemaVersion": "1.0", "layout": [widget]},
+        [_alarm_brief_with_query_object()],
+        utterance="创建时间",
+    )
+    assert prepared["ok"] is True
+    assert _written_param_values(prepared) == _ALARM_OBJECT_PARAMS
+
+
+@pytest.mark.parametrize("key", ["dataSourceParams", "data_source_params"])
+def test_composed_source_object_params_are_read(key):
+    other = brief_from_source(
+        {
+            "id": 179,
+            "name": "告警数量",
+            "chart_type": ["line"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+        }
+    )
+    bar_source = {
+        "chartType": "bar",
+        "dataSource": 178,
+        "dimensionField": "name",
+        "valueField": "count",
+        key: {"group_by": "status", "time_field": "created_at", "time_range": 43200},
+    }
+    prepared = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                {
+                    "i": "composed",
+                    "type": "composedLineBar",
+                    "sources": [
+                        bar_source,
+                        {"chartType": "line", "dataSource": 179, "dimensionField": "name", "valueField": "count"},
+                    ],
+                }
+            ],
+        },
+        [_alarm_distribution_brief(), other],
+        utterance="加一张叠加图",
+    )
+    assert prepared["ok"] is True
+    sources = prepared["proposal"]["layout"][0]["valueConfig"]["sources"]
+    written = sources[0]["dataSourceParams"]
+    assert isinstance(written, list)
+    assert {item["name"]: item.get("value") for item in written} == {
+        "group_by": "status",
+        "time_field": "created_at",
+        "time_range": 43200,
+    }
+
+
+def test_follow_up_utterance_fills_status_and_last_30_days_when_the_proposal_omits_them():
+    brief = _alarm_distribution_brief()
+    brief["params"].append(
+        {
+            "name": "chart_note",
+            "alias_name": "柱状图备注",
+            "type": "string",
+            "filterType": "params",
+            "required": False,
+            "inputConfig": {
+                "control": "select",
+                "optionsSource": {"type": "static", "staticItems": [{"label": "柱状图", "value": "bar"}]},
+            },
+        }
+    )
+    prepared = prepare_dashboard_proposal(
+        _alarm_bar_proposal(),
+        [brief],
+        utterance="用「告警中心分布」加一张柱状图，按状态分组。\n最近30天\n创建时间",
+    )
+    assert prepared["ok"] is True
+    values = _written_param_values(prepared)
+    assert values["group_by"] == "status"
+    assert values["time_field"] == "created_at"
+    assert values["time_range"] == 43200
+    assert "value" not in next(item for item in prepared["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"] if item["name"] == "chart_note")
+    noted = {item["name"]: item["fromUtterance"] for item in prepared["filledParams"]}
+    assert noted["group_by"] is True
+    assert noted["time_range"] is True
+    assert noted["time_field"] is True
+
+
+def test_required_date_range_fills_only_the_preset_the_user_named():
+    brief = brief_from_source(
+        {
+            "id": 179,
+            "name": "告警日期分布",
+            "chart_type": ["bar"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "date_range",
+                    "alias_name": "日期范围",
+                    "type": "dateRange",
+                    "required": True,
+                    "filterType": "params",
+                }
+            ],
+        }
+    )
+    prepared = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                {
+                    "i": "dates",
+                    "valueConfig": {"chartType": "bar", "dataSource": 179, "dimensionField": "name", "valueField": "count"},
+                }
+            ],
+        },
+        [brief],
+        utterance="加一张柱状图，看今天",
+    )
+    assert prepared["ok"] is True
+    assert _param_by_name(prepared, "date_range")["value"] == {"rangeType": "today"}
+    assert prepared["filledParams"][0]["fromUtterance"] is True
+
+
+def test_object_form_date_range_value_is_kept_and_not_split_into_keys():
+    brief = brief_from_source(
+        {
+            "id": 179,
+            "name": "告警日期分布",
+            "chart_type": ["bar"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "date_range",
+                    "alias_name": "日期范围",
+                    "type": "dateRange",
+                    "required": True,
+                    "filterType": "params",
+                }
+            ],
+        }
+    )
+    prepared = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                {
+                    "i": "dates",
+                    "valueConfig": {
+                        "chartType": "bar",
+                        "dataSource": 179,
+                        "dimensionField": "name",
+                        "valueField": "count",
+                        "dataSourceParams": {"date_range": {"rangeType": "yesterday"}},
+                    },
+                }
+            ],
+        },
+        [brief],
+        utterance="今天",
+    )
+    assert prepared["ok"] is True
+    values = _written_param_values(prepared)
+    assert values == {"date_range": {"rangeType": "yesterday"}}
+    assert "rangeType" not in values
+
+
+def test_written_legal_time_preset_wins_over_a_different_utterance():
+    widget = _alarm_widget()
+    widget["valueConfig"]["dataSourceParams"] = [
+        {"name": "group_by", "value": "status"},
+        {"name": "time_field", "value": "created_at"},
+        {"name": "time_range", "value": 10080},
+    ]
+    prepared = prepare_dashboard_proposal(
+        {"schemaVersion": "1.0", "layout": [widget]},
+        [_alarm_distribution_brief()],
+        utterance="最近30天",
+    )
+    assert prepared["ok"] is True
+    assert _written_param_values(prepared)["time_range"] == 10080
+    assert not any(item.get("name") == "time_range" for item in prepared.get("filledParams") or [])
+
+
+def test_custom_zero_is_not_a_writable_time_range():
+    widget = _alarm_widget()
+    widget["valueConfig"]["dataSourceParams"] = [
+        {"name": "group_by", "value": "status"},
+        {"name": "time_field", "value": "created_at"},
+        {"name": "time_range", "value": 0},
+    ]
+    prepared = prepare_dashboard_proposal(
+        {"schemaVersion": "1.0", "layout": [widget]},
+        [_alarm_distribution_brief()],
+        utterance="创建时间",
+    )
+    assert prepared["ok"] is False
+    assert prepared["reason"] == "param_option"
+    assert prepared["pending"][0]["name"] == "time_range"

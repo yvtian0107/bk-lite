@@ -1433,6 +1433,162 @@ def test_search_publishes_page_organization_choices_not_the_current_team(monkeyp
     assert values != {ops.id}
 
 
+class _HistoryRequest:
+    def __init__(self, history, user_requests=()):
+        self.chat_history = history
+        self.user_requests = user_requests
+
+
+def _follow_up_alarm_brief():
+    from apps.operation_analysis.services.dashboard_proposal_service import brief_from_source
+
+    return brief_from_source(
+        {
+            "id": 178,
+            "name": "告警中心分布",
+            "chart_type": ["bar", "line"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "group_by",
+                    "alias_name": "分组",
+                    "required": True,
+                    "inputConfig": {
+                        "control": "select",
+                        "optionsSource": {
+                            "type": "static",
+                            "staticItems": [
+                                {"label": "级别", "value": "level"},
+                                {"label": "状态", "value": "status"},
+                                {"label": "来源名称", "value": "source_name"},
+                            ],
+                        },
+                    },
+                },
+                {
+                    "name": "time_field",
+                    "alias_name": "时间字段",
+                    "required": True,
+                    "inputConfig": {
+                        "control": "select",
+                        "optionsSource": {"type": "static", "staticItems": [{"label": "创建时间", "value": "created_at"}]},
+                    },
+                },
+                {"name": "time_range", "alias_name": "时间范围", "type": "timeRange", "required": True},
+                {
+                    "name": "chart_note",
+                    "alias_name": "柱状图备注",
+                    "required": False,
+                    "inputConfig": {
+                        "control": "select",
+                        "optionsSource": {"type": "static", "staticItems": [{"label": "柱状图", "value": "bar"}]},
+                    },
+                },
+            ],
+        }
+    )
+
+
+def _bare_alarm_proposal():
+    return {
+        "schemaVersion": "1.0",
+        "layout": [
+            {
+                "i": "alarm-bar",
+                "name": "告警中心分布",
+                "valueConfig": {"chartType": "bar", "dataSource": 178, "dimensionField": "name", "valueField": "count"},
+            }
+        ],
+    }
+
+
+def test_follow_up_answer_uses_earlier_user_sentences(monkeypatch):
+    from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal as prepare
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    brief = _follow_up_alarm_brief()
+    seen = {}
+
+    def fake_run(method, **kwargs):
+        seen["utterance"] = kwargs.get("utterance") or ""
+        return prepare(kwargs["proposal"], [brief], utterance=seen["utterance"])
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    config = _config()
+    config["configurable"]["user_message"] = "创建时间"
+    config["configurable"]["graph_request"] = _HistoryRequest(
+        [
+            {"event": "user", "message": "用「告警中心分布」加一张柱状图，按状态分组。"},
+            {"event": "assistant", "message": "请选择时间范围"},
+            {"event": "user", "message": "最近30天"},
+            {"event": "assistant", "message": "请选择时间字段"},
+        ]
+    )
+    result = prepare_dashboard_proposal.func(_bare_alarm_proposal(), "current", config)
+
+    assert "按状态分组" in seen["utterance"]
+    assert "最近30天" in seen["utterance"]
+    assert "创建时间" in seen["utterance"]
+    assert result["success"] is True
+    params = {item["name"]: item for item in result["data"]["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
+    assert params["group_by"]["value"] == "status"
+    assert params["time_field"]["value"] == "created_at"
+    assert params["time_range"]["value"] == 43200
+    assert "value" not in params["chart_note"]
+
+
+def test_follow_up_answer_also_reads_user_requests_when_history_is_empty(monkeypatch):
+    from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal as prepare
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    brief = _follow_up_alarm_brief()
+
+    def fake_run(method, **kwargs):
+        return prepare(kwargs["proposal"], [brief], utterance=kwargs.get("utterance") or "")
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    config = _config()
+    config["configurable"]["user_message"] = "创建时间"
+    config["configurable"]["user_requests"] = ("用「告警中心分布」加一张柱状图，按状态分组。", "最近30天")
+    config["configurable"]["graph_request"] = _HistoryRequest([])
+    result = prepare_dashboard_proposal.func(_bare_alarm_proposal(), "current", config)
+
+    assert result["success"] is True
+    params = {item["name"]: item["value"] for item in result["data"]["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"] if "value" in item}
+    assert params["group_by"] == "status"
+    assert params["time_range"] == 43200
+    assert params["time_field"] == "created_at"
+
+
+def test_new_dashboard_request_does_not_reuse_the_earlier_one(monkeypatch):
+    from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal as prepare
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    brief = _follow_up_alarm_brief()
+    seen = {}
+    current = "把告警中心分布改成折线图"
+
+    def fake_run(method, **kwargs):
+        seen["utterance"] = kwargs.get("utterance") or ""
+        return prepare(kwargs["proposal"], [brief], utterance=seen["utterance"])
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    config = _config()
+    config["configurable"]["user_message"] = current
+    config["configurable"]["graph_request"] = _HistoryRequest(
+        [
+            {"event": "user", "message": "用「告警中心分布」加一张柱状图，按状态分组。"},
+            {"event": "user", "message": "最近30天"},
+        ]
+    )
+    result = prepare_dashboard_proposal.func(_bare_alarm_proposal(), "current", config)
+
+    assert seen["utterance"] == current
+    assert result["success"] is False
+    asked = {item["name"] for item in result["data"]["pending"] if item.get("reason") == "required_param"}
+    assert {"group_by", "time_field", "time_range"} <= asked
+
+
 def test_empty_chart_search_does_not_hand_over_option_lists(monkeypatch):
     from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
 
