@@ -560,6 +560,33 @@ _SINGLE_STYLE_FIELDS = ("showIcon", "iconSource", "iconKey", "iconImage", "iconP
 _DEFAULT_ICON_KEY = "cc-default"
 _ICON_CATALOG: list[dict] | None = None
 _OPTION_CHOICE_LIMIT = 30
+
+# 页面时间下拉里的固定预设。value 是分钟。自定义的选项值是 0，真正存盘是起止时间，不能当成可写入的范围。
+# 来源：web/src/constants/shared.ts useTimeRangeList，且页面展示标签会丢掉 value 0。
+TIME_RANGE_ASK_CHOICES = [
+    {"label": "最近15分钟", "value": 15},
+    {"label": "最近30分钟", "value": 30},
+    {"label": "最近1小时", "value": 60},
+    {"label": "最近6小时", "value": 360},
+    {"label": "最近12小时", "value": 720},
+    {"label": "最近1天", "value": 1440},
+    {"label": "最近7天", "value": 10080},
+    {"label": "最近30天", "value": 43200},
+]
+
+# 页面日期范围预设。存盘是 {rangeType}。custom 还要 startDate 和 endDate，不列进可直接写入的选项。
+# 来源：web/src/app/ops-analysis/types/dateRange.ts 与 locales/zh.json dateRange。
+DATE_RANGE_ASK_CHOICES = [
+    {"label": "今天", "value": {"rangeType": "today"}},
+    {"label": "昨天", "value": {"rangeType": "yesterday"}},
+    {"label": "本周", "value": {"rangeType": "this_week"}},
+    {"label": "上周", "value": {"rangeType": "last_week"}},
+    {"label": "本月", "value": {"rangeType": "this_month"}},
+    {"label": "上月", "value": {"rangeType": "last_month"}},
+    {"label": "最近7天", "value": {"rangeType": "last_7_days"}},
+    {"label": "最近30天", "value": {"rangeType": "last_30_days"}},
+    {"label": "最近90天", "value": {"rangeType": "last_90_days"}},
+]
 _LOCAL_OPTION_MODULES = {
     "monitor": "apps.monitor.nats.monitor",
     "cmdb": "apps.cmdb.nats.nats",
@@ -1728,7 +1755,22 @@ def _complete_declared_params(
     for current in params:
         declared = declared_by_name.get(current.get("name")) or {}
         if declared.get("required") and _empty_param_value(current.get("value")) and declared.get("filterType") != "filter":
-            pending.append({"index": index, "reason": "required_param", "name": declared["name"]})
+            item = {
+                "index": index,
+                "reason": "required_param",
+                "name": declared["name"],
+                "alias": declared.get("alias_name") or declared["name"],
+            }
+            choices, missing_upstream = _ask_choices(declared, params, option_rows)
+            if missing_upstream:
+                item["missingUpstream"] = missing_upstream
+            elif choices:
+                shown, truncated = _shown_choices(choices)
+                if shown:
+                    item["choices"] = shown
+                if truncated:
+                    item["choicesTruncated"] = True
+            pending.append(item)
     return params, pending, None
 
 
@@ -2432,6 +2474,8 @@ def _pack_prepared_proposal(proposal: dict, briefs: list[dict], by_id: dict, sta
         payload = {"ok": False, "reason": "pending", "pending": pending, "proposal": {**proposal, "layout": packed}}
         if any(isinstance(item, dict) and item.get("reason") == "datasource_not_found" for item in pending):
             payload["sources"] = _source_index_for_missing(briefs, pending)
+        if state.get("filled_params"):
+            payload["filledParams"] = state["filled_params"]
         return payload
     actionable = [item for item in packed if item.get("removed") is not True]
     if state["skipped_scene"] and not actionable and not state["removed_stubs"] and not state["lifted_groups"]:
@@ -2912,6 +2956,51 @@ def load_declared_option_rows(source_id, source_ref, query, *, team_id, user_inf
 
 PARAM_ASK_PREFIX = "还要先定这些参数"
 PARAM_FILLED_PREFIX = "已把参数写进方案"
+
+
+def _preset_ask_choices(declared: dict) -> list[dict] | None:
+    """没有静态选项时，时间范围和日期范围用页面固定预设。有静态选项时不用这份。"""
+    if declared.get("type") == "timeRange":
+        return list(TIME_RANGE_ASK_CHOICES)
+    if declared.get("type") == "dateRange":
+        return list(DATE_RANGE_ASK_CHOICES)
+    return None
+
+
+def _shown_choices(choices: list[dict]) -> tuple[list[dict], bool]:
+    shown = []
+    truncated = False
+    for choice in choices or []:
+        if not isinstance(choice, dict) or choice.get("value") in (None, ""):
+            continue
+        if len(shown) >= _OPTION_CHOICE_LIMIT:
+            truncated = True
+            break
+        shown.append({"label": "" if choice.get("label") in (None, "") else str(choice.get("label")), "value": choice.get("value")})
+    return shown, truncated
+
+
+def _ask_choices(declared: dict, params: list, option_rows) -> tuple[list[dict] | None, str | None]:
+    """询问用的选项。动态选项读得到才带上；上游还空则只标 missingUpstream。"""
+    static = static_param_choices(declared)
+    if static:
+        return static, None
+    presets = _preset_ask_choices(declared)
+    if presets is not None:
+        return presets, None
+    source = _declared_option_source(declared)
+    if source.get("type") != "dynamic":
+        return [], None
+    by_name = {item.get("name"): item for item in params if isinstance(item, dict)}
+    query = {}
+    for _key, ref in _upstream_refs(source).items():
+        upstream = by_name.get(ref)
+        upstream_value = upstream.get("value") if isinstance(upstream, dict) else None
+        if _empty_param_value(upstream_value):
+            return None, ref
+        query[_key] = upstream_value
+    choices = _load_option_choices(source, query, option_rows) or []
+    return choices, None
 
 
 def static_param_choices(declared: dict) -> list[dict]:

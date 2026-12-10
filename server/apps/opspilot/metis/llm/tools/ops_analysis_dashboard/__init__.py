@@ -87,6 +87,10 @@ _PROPOSAL_PENDING_HINT = (
     "方案未应用。根据 pending 中的 index 定位 layout 组件并修正，禁止原样重试。"
     "datasource_not_found：使用本轮检索候选的数字 id；已有候选时不要让用户提供数据源。"
     "required_param：这个必填参数没有从原话里确定选项，也没有可用的声明默认。向用户询问该参数，不要用选项第一项，也不要猜一个值再提交。"
+    "只询问 pending 里仍缺的必填参数。该条有 choices 时，把其中的 label 和 value 列给用户选。"
+    "不要问用户数据源支持哪些选项，不要编造选项名。时间范围和日期范围用 pending.choices 里的固定预设，不要编 7d、168h。"
+    "自定义只说明需要起止时间。不要把 0 列成可写入的值。"
+    "不要把 filledParams 里已经补上的参数再问一遍。不要说用户选择了原话里没有的时间范围。"
 )
 
 
@@ -160,6 +164,17 @@ def _public_field(field) -> dict | None:
     if field.get("type"):
         item["type"] = field["type"]
     return item
+
+
+def _fixed_range_items(param: dict) -> list[dict] | None:
+    """数据源没写 staticItems 时，时间范围和日期范围仍把页面固定预设交给模型。"""
+    from apps.operation_analysis.services.dashboard_proposal_service import DATE_RANGE_ASK_CHOICES, TIME_RANGE_ASK_CHOICES
+
+    if param.get("type") == "timeRange":
+        return list(TIME_RANGE_ASK_CHOICES)
+    if param.get("type") == "dateRange":
+        return list(DATE_RANGE_ASK_CHOICES)
+    return None
 
 
 def _public_param_options(param: dict) -> dict | None:
@@ -238,7 +253,11 @@ def _public_candidate(candidate: dict, *, include_id: bool = True) -> dict:
         desc = str(param.get("desc") or "").strip()
         if desc:
             public["desc"] = desc
-        options = _public_param_options(param)
+        options = _public_param_options(param) or {}
+        if not options.get("items"):
+            presets = _fixed_range_items(param)
+            if presets:
+                options["items"] = presets
         if options:
             public["options"] = options
         params.append(public)
@@ -313,7 +332,7 @@ def _unknown_field_hint(result: dict) -> str:
 
 
 def _model_failure(result: dict) -> dict:
-    slim = {key: result[key] for key in ("ok", "reason", "pending", "sources") if key in result}
+    slim = {key: result[key] for key in ("ok", "reason", "pending", "sources", "filledParams") if key in result}
     return slim or result
 
 
@@ -619,6 +638,8 @@ def _instruction_gap_hint(result: dict) -> str:
         "options.queryParams 的值是要先写好的上游参数名。不能用其它接口返回的 id。"
         "params[].required 为 true 或 false，false 也会返回。"
         "candidates[].desc 和 params[].desc 里写明的规则必须遵守。例如「必须同时填写时间字段和时间范围，时间都空表示不按时间过滤」。"
+        "type 为 timeRange 或 dateRange 且没有自己的 staticItems 时，options.items 是页面固定预设。"
+        "timeRange 的 value 是分钟数。dateRange 的 value 是 {rangeType}。不要编 7d、168h，也不要把 0 当成可写入的值。自定义要另给起止时间，不在这些预设里。"
         "用户要求搭建或修改仪表盘时，检索后的下一步才调用 prepare_dashboard_proposal，不要只回复文字，也不要让用户手工添加。"
     )
 )
@@ -753,7 +774,12 @@ def _proposal_next_hint(result: dict):
         "除了 count，scalarCalc.field 用 selectedFields 里的数值字段。必填参数不要写空数组。"
         "没写值的必填参数，用用户原话对这个参数自己的选项名称或值。唯一对上一个就用那个；多选把对上的那些都用上。这两种 fromUtterance 为 true。"
         "单选对上多个，或一个都对不上时，有数据源声明的默认值就用声明默认，fromUtterance 为 false。回复要说明这是声明默认，不是用户指定。静态选项的第一项不是声明默认。"
-        "没有声明默认就不要写入，向用户询问该参数，不要用选项第一项。非必填没写值时不要填，省略 value，画布上的原值才会留下。有上游就先确定上游。"
+        "没有声明默认就不要写入，向用户询问该参数，不要用选项第一项。"
+        "只询问 pending 里仍缺的必填参数。该条有 choices 时，把其中的 label 和 value 列给用户选。"
+        "不要问用户数据源支持哪些选项，不要编造选项名。时间范围和日期范围用 pending.choices 里的固定预设，不要编 7d、168h。"
+        "自定义只说明需要起止时间。不要把 0 列成可写入的值。"
+        "不要把 filledParams 里已经补上的参数再问一遍。不要说用户选择了原话里没有的时间范围。"
+        "非必填没写值时不要填，省略 value，画布上的原值才会留下。有上游就先确定上游。"
         "candidates[].desc 和 params[].desc 里写明的规则必须遵守。例如「必须同时填写时间字段和时间范围，时间都空表示不按时间过滤」。"
         "single 可写 descriptionField 和 valueConfig.singleStyle。showIcon 为 true 才显示图标，iconPosition 为 left 或 right，iconSize 为 small、medium 或 large。"
         "iconKey 必须是图标库 id，例如 cc-host。用户没点名具体图标就写 cc-default。不能编一个库里没有的名字。"

@@ -3087,5 +3087,6 @@ def test_required_date_range_asks_with_page_presets_and_not_custom():
     assert prepared["ok"] is False
     asked = next(item for item in prepared["pending"] if item.get("name") == "date_range")
     assert asked["choices"] == _DATE_RANGE_PRESETS
-    assert "custom" not in {item["value"] for item in asked["choices"]}
-    assert {"rangeType": "custom"} not in {item["value"] for item in asked["choices"]}
+    values = [item["value"] for item in asked["choices"]]
+    assert "custom" not in values
+    assert {"rangeType": "custom"} not in values
