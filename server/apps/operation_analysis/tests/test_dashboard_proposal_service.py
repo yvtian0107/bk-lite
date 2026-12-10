@@ -3711,3 +3711,453 @@ def test_widget_title_containing_custom_does_not_reject_a_written_time_preset():
     )
     assert prepared["ok"] is True
     assert _written_param_values(prepared)["time_range"] == 10080
+
+
+def _canvas_from_short_list(widgets, groups=None):
+    from apps.operation_analysis.services.dashboard_proposal_service import dashboard_canvas_targets
+
+    page = {
+        "sections": [
+            {
+                "id": "dashboard-canvas-targets",
+                "content": json.dumps({"widgets": widgets, "groups": groups or []}, ensure_ascii=False),
+            }
+        ]
+    }
+    return dashboard_canvas_targets(page)
+
+
+def _saved_alarm_widget(*, ident="alarm-saved", data_source=178, params=None, sources=None):
+    widget = {
+        "i": ident,
+        "name": "告警中心分布",
+        "dataSource": data_source,
+        "params": [{"name": name, "value": value} for name, value in (params or {}).items()],
+    }
+    if sources is not None:
+        widget["sources"] = sources
+    return widget
+
+
+def _saved_alarm_params():
+    return {"time_field": "created_at", "time_range": 10080, "group_by": "level"}
+
+
+def _group_status_proposal(*, ident="alarm-saved", data_source=178, chart="bar", params=None):
+    written = [{"name": "group_by", "value": "status"}]
+    if params:
+        written = params
+    value = {
+        "chartType": chart,
+        "dimensionField": "name",
+        "valueField": "count",
+        "dataSourceParams": written,
+    }
+    if data_source is not None:
+        value["dataSource"] = data_source
+    return {
+        "schemaVersion": "1.0",
+        "layout": [{"i": ident, "name": "告警中心分布", "valueConfig": value}],
+    }
+
+
+def _assert_no_empty_param_value(prepared):
+    params = prepared["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]
+    for item in params:
+        assert item.get("value") not in (None, "", [])
+
+
+def test_short_list_keeps_saved_datasource_and_param_values():
+    from apps.operation_analysis.services.dashboard_proposal_service import dashboard_canvas_targets
+
+    saved = _saved_alarm_widget(params=_saved_alarm_params())
+    canvas = _canvas_from_short_list([saved])
+    assert canvas["widgets"][0]["dataSource"] == 178
+    assert canvas["widgets"][0]["params"] == saved["params"]
+
+    snapshot = {
+        "snapshotVersion": "1.0",
+        "layout": [
+            {
+                "i": "alarm-saved",
+                "name": "告警中心分布",
+                "valueConfig": {
+                    "chartType": "bar",
+                    "dataSource": 178,
+                    "dataSourceParams": [
+                        {"name": "time_field", "value": "created_at", "alias_name": "时间字段"},
+                        {"name": "time_range", "value": 10080},
+                        {"name": "empty_note", "value": ""},
+                    ],
+                    "selectedFields": ["name"],
+                },
+            }
+        ],
+    }
+    from_snapshot = dashboard_canvas_targets({"sections": [{"id": "dashboard-edit-state", "content": json.dumps(snapshot, ensure_ascii=False)}]})
+    widget = from_snapshot["widgets"][0]
+    assert widget["dataSource"] == 178
+    assert widget["params"] == [
+        {"name": "time_field", "value": "created_at"},
+        {"name": "time_range", "value": 10080},
+    ]
+    assert "selectedFields" not in widget
+    assert "valueConfig" not in widget
+
+
+def test_saved_required_params_are_kept_when_only_the_group_changes():
+    canvas = _canvas_from_short_list([_saved_alarm_widget(params=_saved_alarm_params())])
+    prepared = prepare_dashboard_proposal(
+        _group_status_proposal(),
+        [_alarm_distribution_brief()],
+        utterance="把「告警中心分布」的分组改成状态",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True
+    assert not any(item.get("reason") == "required_param" for item in prepared.get("pending") or [])
+    values = _written_param_values(prepared)
+    assert values["group_by"] == "status"
+    assert values["time_field"] == "created_at"
+    assert values["time_range"] == 10080
+    _assert_no_empty_param_value(prepared)
+
+
+def test_missing_saved_required_param_is_still_asked():
+    canvas = _canvas_from_short_list([_saved_alarm_widget(params={"time_field": "created_at", "group_by": "level"})])
+    prepared = prepare_dashboard_proposal(
+        _group_status_proposal(),
+        [_alarm_distribution_brief()],
+        utterance="把「告警中心分布」的分组改成状态",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is False
+    asked = [item["name"] for item in prepared["pending"] if item.get("reason") == "required_param"]
+    assert asked == ["time_range"]
+
+
+def test_new_widget_without_saved_params_still_asks():
+    canvas = _canvas_from_short_list([_saved_alarm_widget(params=_saved_alarm_params())])
+    prepared = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                {
+                    "i": "fresh",
+                    "name": "新图",
+                    "valueConfig": {
+                        "chartType": "bar",
+                        "dataSource": 178,
+                        "dimensionField": "name",
+                        "valueField": "count",
+                    },
+                }
+            ],
+        },
+        [_alarm_distribution_brief()],
+        utterance="加一张柱状图",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is False
+    asked = [item["name"] for item in prepared["pending"] if item.get("reason") == "required_param"]
+    assert asked == ["group_by", "time_field", "time_range"]
+
+
+def test_changed_datasource_does_not_reuse_saved_params():
+    other = brief_from_source(
+        {
+            "id": 179,
+            "name": "另一分布",
+            "chart_type": ["bar"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "region",
+                    "alias_name": "区域",
+                    "required": True,
+                    "filterType": "params",
+                    "inputConfig": {
+                        "control": "select",
+                        "optionsSource": {"type": "static", "staticItems": [{"label": "华南", "value": "south"}]},
+                    },
+                }
+            ],
+        }
+    )
+    canvas = _canvas_from_short_list([_saved_alarm_widget(params=_saved_alarm_params())])
+    prepared = prepare_dashboard_proposal(
+        _group_status_proposal(data_source=179, params=[]),
+        [_alarm_distribution_brief(), other],
+        utterance="把「告警中心分布」换成另一分布",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is False
+    assert [item["name"] for item in prepared["pending"] if item.get("reason") == "required_param"] == ["region"]
+    values = _written_param_values(prepared)
+    assert values.get("time_field") != "created_at"
+    assert values.get("region") in (None, "")
+
+
+def test_user_specified_value_overrides_the_saved_value():
+    canvas = _canvas_from_short_list([_saved_alarm_widget(params=_saved_alarm_params())])
+    prepared = prepare_dashboard_proposal(
+        _group_status_proposal(),
+        [_alarm_distribution_brief()],
+        utterance="把分组改成状态，时间范围用最近30天",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True
+    values = _written_param_values(prepared)
+    assert values["time_range"] == 43200
+    assert values["time_field"] == "created_at"
+    assert values["group_by"] == "status"
+
+
+def test_written_proposal_value_beats_the_saved_value():
+    canvas = _canvas_from_short_list([_saved_alarm_widget(params=_saved_alarm_params())])
+    prepared = prepare_dashboard_proposal(
+        _group_status_proposal(
+            params=[
+                {"name": "group_by", "value": "status"},
+                {"name": "time_range", "value": 15},
+            ]
+        ),
+        [_alarm_distribution_brief()],
+        utterance="把分组改成状态",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True
+    values = _written_param_values(prepared)
+    assert values["time_range"] == 15
+    assert values["time_field"] == "created_at"
+
+
+def test_saved_value_beats_the_declared_default():
+    brief = _alarm_brief_with_query_object()
+    brief["params"][0]["inputConfig"]["optionsSource"]["staticItems"] = [
+        {"label": "告警", "value": "alert"},
+        {"label": "事件", "value": "incident"},
+    ]
+    params = {**_saved_alarm_params(), "query_object": "incident"}
+    canvas = _canvas_from_short_list([_saved_alarm_widget(params=params)])
+    prepared = prepare_dashboard_proposal(
+        _group_status_proposal(),
+        [brief],
+        utterance="把分组改成状态",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True
+    assert _written_param_values(prepared)["query_object"] == "incident"
+    assert not any(item.get("name") == "query_object" and item.get("value") == "alert" for item in prepared.get("filledParams") or [])
+
+
+def test_saved_params_apply_after_the_widget_name_is_retargeted():
+    canvas = _canvas_from_short_list([_saved_alarm_widget(params=_saved_alarm_params())])
+    prepared = prepare_dashboard_proposal(
+        _group_status_proposal(ident="draft-1"),
+        [_alarm_distribution_brief()],
+        utterance="把「告警中心分布」的分组改成状态",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True
+    assert prepared["proposal"]["layout"][0]["i"] == "alarm-saved"
+    values = _written_param_values(prepared)
+    assert values["time_field"] == "created_at"
+    assert values["time_range"] == 10080
+    assert values["group_by"] == "status"
+
+
+def test_omitted_datasource_stays_missing_even_when_the_card_has_one():
+    canvas = _canvas_from_short_list([_saved_alarm_widget(params=_saved_alarm_params())])
+    prepared = prepare_dashboard_proposal(
+        _group_status_proposal(data_source=None),
+        [_alarm_distribution_brief()],
+        utterance="把分组改成状态",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is False
+    assert any(item.get("reason") == "datasource_not_found" for item in prepared["pending"])
+
+
+def test_chart_type_change_keeps_saved_params_for_the_same_datasource():
+    brief = _alarm_distribution_brief()
+    brief["chart_type"] = ["bar", "line"]
+    canvas = _canvas_from_short_list([_saved_alarm_widget(params=_saved_alarm_params())])
+    prepared = prepare_dashboard_proposal(
+        _group_status_proposal(chart="line"),
+        [brief],
+        utterance="把分组改成状态",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True
+    assert prepared["proposal"]["layout"][0]["valueConfig"]["chartType"] == "line"
+    values = _written_param_values(prepared)
+    assert values["time_field"] == "created_at"
+    assert values["time_range"] == 10080
+
+
+def test_saved_value_stays_when_its_option_source_fails_to_load():
+    brief = brief_from_source(
+        {
+            "id": 180,
+            "name": "区域分布",
+            "chart_type": ["bar"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "region",
+                    "alias_name": "区域",
+                    "required": True,
+                    "filterType": "params",
+                    "inputConfig": {
+                        "control": "select",
+                        "optionsSource": {"type": "dynamic", "sourceId": 9, "valueField": "id", "labelField": "name"},
+                    },
+                }
+            ],
+        }
+    )
+
+    def explode(*_args, **_kwargs):
+        raise RuntimeError("option source down")
+
+    canvas = _canvas_from_short_list(
+        [
+            {
+                "i": "region-card",
+                "name": "区域分布",
+                "dataSource": 180,
+                "params": [{"name": "region", "value": "south"}],
+            }
+        ]
+    )
+    prepared = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                {
+                    "i": "region-card",
+                    "name": "区域分布",
+                    "valueConfig": {"chartType": "bar", "dataSource": 180, "dimensionField": "name", "valueField": "count"},
+                }
+            ],
+        },
+        [brief],
+        option_rows=explode,
+        utterance="看一下区域分布",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True
+    assert _written_param_values(prepared)["region"] == "south"
+    assert not any(item.get("reason") == "required_param" for item in prepared.get("pending") or [])
+
+
+def test_saved_value_outside_options_is_not_replaced():
+    brief = brief_from_source(
+        {
+            "id": 181,
+            "name": "区域分布",
+            "chart_type": ["bar"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "region",
+                    "alias_name": "区域",
+                    "required": True,
+                    "filterType": "params",
+                    "inputConfig": {
+                        "control": "select",
+                        "optionsSource": {
+                            "type": "static",
+                            "staticItems": [{"label": "华南", "value": "south"}, {"label": "华北", "value": "north"}],
+                        },
+                    },
+                }
+            ],
+        }
+    )
+    canvas = _canvas_from_short_list(
+        [
+            {
+                "i": "region-card",
+                "name": "区域分布",
+                "dataSource": 181,
+                "params": [{"name": "region", "value": "zzz"}],
+            }
+        ]
+    )
+    prepared = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                {
+                    "i": "region-card",
+                    "name": "区域分布",
+                    "valueConfig": {"chartType": "bar", "dataSource": 181, "dimensionField": "name", "valueField": "count"},
+                }
+            ],
+        },
+        [brief],
+        utterance="看一下区域分布",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is False
+    assert prepared["reason"] == "param_option"
+    assert prepared["pending"][0]["name"] == "region"
+    assert prepared.get("proposal", {}).get("layout", [{}])[0].get("valueConfig", {}).get("dataSourceParams", [{}])[0].get("value") != "south"
+
+
+def test_composed_source_reuses_saved_params_for_the_same_datasource():
+    other = brief_from_source(
+        {
+            "id": 182,
+            "name": "数量",
+            "chart_type": ["bar"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+            "params": [],
+        }
+    )
+    canvas = _canvas_from_short_list(
+        [
+            _saved_alarm_widget(
+                params={},
+                sources=[
+                    {"dataSource": 178, "params": [{"name": name, "value": value} for name, value in _saved_alarm_params().items()]},
+                    {"dataSource": 182, "params": []},
+                ],
+            )
+        ]
+    )
+    prepared = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                {
+                    "i": "alarm-saved",
+                    "name": "告警中心分布",
+                    "valueConfig": {
+                        "chartType": "composedLineBar",
+                        "sources": [
+                            {
+                                "chartType": "bar",
+                                "dataSource": 178,
+                                "dimensionField": "name",
+                                "valueField": "count",
+                                "dataSourceParams": [{"name": "group_by", "value": "status"}],
+                            },
+                            {"chartType": "bar", "dataSource": 182, "dimensionField": "name", "valueField": "count"},
+                        ],
+                    },
+                }
+            ],
+        },
+        [_alarm_distribution_brief(), other],
+        utterance="把分组改成状态",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True
+    source = prepared["proposal"]["layout"][0]["valueConfig"]["sources"][0]
+    values = {item["name"]: item.get("value") for item in source["dataSourceParams"]}
+    assert values["group_by"] == "status"
+    assert values["time_field"] == "created_at"
+    assert values["time_range"] == 10080
+    assert all(value not in (None, "", []) for value in values.values())

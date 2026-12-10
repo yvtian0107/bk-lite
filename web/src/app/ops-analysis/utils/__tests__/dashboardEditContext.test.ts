@@ -145,6 +145,67 @@ test('long widget descriptions are omitted so visible values can share the page 
   }), true);
 });
 
+test('canvas targets keep each card datasource and saved param values', () => {
+  const targets = buildDashboardCanvasTargetsSection([
+    {
+      i: 'alarm-saved',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 8,
+      name: '告警中心分布',
+      valueConfig: {
+        chartType: 'bar',
+        dataSource: 178,
+        selectedFields: ['x'.repeat(9000)],
+        dataSourceParams: [
+          { name: 'time_field', alias_name: '时间字段', value: 'created_at' },
+          { name: 'time_range', value: 10080 },
+          { name: 'blank', value: '' },
+        ],
+        sources: [
+          {
+            chartType: 'bar',
+            dataSource: 178,
+            dataSourceParams: [{ name: 'group_by', value: 'status', inputConfig: { control: 'select' } }],
+          },
+          { chartType: 'line', dataSource: 179, dimensionField: 'name' },
+        ],
+      },
+    },
+    {
+      i: 'group-1',
+      itemType: 'group' as const,
+      x: 0,
+      y: 0,
+      w: 24,
+      h: 8,
+      name: '图表',
+    },
+  ]);
+  const parsed = JSON.parse(targets.content);
+
+  assert.equal(targets.content.includes('selectedFields'), false);
+  assert.equal(targets.content.includes('inputConfig'), false);
+  assert.ok(targets.content.length < 800);
+  assert.deepEqual(parsed, {
+    widgets: [{
+      i: 'alarm-saved',
+      name: '告警中心分布',
+      dataSource: 178,
+      params: [
+        { name: 'time_field', value: 'created_at' },
+        { name: 'time_range', value: 10080 },
+      ],
+      sources: [
+        { dataSource: 178, params: [{ name: 'group_by', value: 'status' }] },
+        { dataSource: 179, params: [] },
+      ],
+    }],
+    groups: [{ i: 'group-1', name: '图表' }],
+  });
+});
+
 test('canvas targets stay a short id list when the full snapshot is too long to send', () => {
   const layout = [
     {
