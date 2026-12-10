@@ -1589,6 +1589,93 @@ def test_new_dashboard_request_does_not_reuse_the_earlier_one(monkeypatch):
     assert {"group_by", "time_field", "time_range"} <= asked
 
 
+def test_later_turn_time_preset_overrides_the_written_one(monkeypatch):
+    from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal as prepare
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    brief = _follow_up_alarm_brief()
+    proposal = {
+        "schemaVersion": "1.0",
+        "layout": [
+            {
+                "i": "alarm-bar",
+                "valueConfig": {
+                    "chartType": "bar",
+                    "dataSource": 178,
+                    "dimensionField": "name",
+                    "valueField": "count",
+                    "dataSourceParams": [
+                        {"name": "group_by", "value": "status"},
+                        {"name": "time_field", "value": "created_at"},
+                        {"name": "time_range", "value": 10080},
+                    ],
+                },
+            }
+        ],
+    }
+
+    def fake_run(method, **kwargs):
+        return prepare(kwargs["proposal"], [brief], utterance=kwargs.get("utterance") or "")
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    config = _config()
+    config["configurable"]["user_message"] = "最近30天"
+    config["configurable"]["graph_request"] = _HistoryRequest([{"event": "user", "message": "最近7天"}])
+    result = prepare_dashboard_proposal.func(proposal, "current", config)
+
+    assert result["success"] is True
+    params = {item["name"]: item["value"] for item in result["data"]["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"] if "value" in item}
+    assert params["time_range"] == 43200
+
+
+def test_rejected_time_value_tells_the_model_to_explain(monkeypatch):
+    from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal as prepare
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    brief = _follow_up_alarm_brief()
+    proposal = {
+        "schemaVersion": "1.0",
+        "layout": [
+            {
+                "i": "alarm-bar",
+                "valueConfig": {
+                    "chartType": "bar",
+                    "dataSource": 178,
+                    "dimensionField": "name",
+                    "valueField": "count",
+                    "dataSourceParams": [
+                        {"name": "group_by", "value": "status"},
+                        {"name": "time_field", "value": "created_at"},
+                        {"name": "time_range", "value": 10080},
+                    ],
+                },
+            }
+        ],
+    }
+
+    def fake_run(method, **kwargs):
+        return prepare(kwargs["proposal"], [brief], utterance=kwargs.get("utterance") or "")
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    config = _config()
+    config["configurable"]["user_message"] = "时间范围用下个世纪"
+    result = prepare_dashboard_proposal.func(proposal, "current", config)
+
+    assert result["success"] is False
+    assert "pageAction" not in result
+    data = result["data"]
+    assert data["reason"] == "param_value_rejected"
+    assert "proposal" not in data
+    pending = data["pending"][0]
+    assert pending["rejected"] == "下个世纪"
+    assert {"label": "最近30天", "value": 43200} in pending["choices"]
+    hint = result["_next_step_hint"]
+    assert "不在该参数的可选值里" in hint
+    assert "下个世纪" in hint or "rejected" in hint
+    assert "不要改成别的值" in hint
+    assert "0" in hint
+
+
 def test_empty_chart_search_does_not_hand_over_option_lists(monkeypatch):
     from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
 

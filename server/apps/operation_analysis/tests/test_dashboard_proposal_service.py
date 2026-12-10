@@ -3461,11 +3461,53 @@ def test_object_form_date_range_value_is_kept_and_not_split_into_keys():
     )
     assert prepared["ok"] is True
     values = _written_param_values(prepared)
-    assert values == {"date_range": {"rangeType": "yesterday"}}
+    assert values == {"date_range": {"rangeType": "today"}}
     assert "rangeType" not in values
+    assert prepared["filledParams"][0]["fromUtterance"] is True
 
 
-def test_written_legal_time_preset_wins_over_a_different_utterance():
+def test_written_date_preset_stays_when_the_user_does_not_name_one():
+    brief = brief_from_source(
+        {
+            "id": 179,
+            "name": "告警日期分布",
+            "chart_type": ["bar"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "date_range",
+                    "alias_name": "日期范围",
+                    "type": "dateRange",
+                    "required": True,
+                    "filterType": "params",
+                }
+            ],
+        }
+    )
+    prepared = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                {
+                    "i": "dates",
+                    "valueConfig": {
+                        "chartType": "bar",
+                        "dataSource": 179,
+                        "dimensionField": "name",
+                        "valueField": "count",
+                        "dataSourceParams": {"date_range": {"rangeType": "yesterday"}},
+                    },
+                }
+            ],
+        },
+        [brief],
+        utterance="加一张柱状图",
+    )
+    assert prepared["ok"] is True
+    assert _written_param_values(prepared) == {"date_range": {"rangeType": "yesterday"}}
+
+
+def test_user_time_preset_overrides_a_written_preset():
     widget = _alarm_widget()
     widget["valueConfig"]["dataSourceParams"] = [
         {"name": "group_by", "value": "status"},
@@ -3478,8 +3520,10 @@ def test_written_legal_time_preset_wins_over_a_different_utterance():
         utterance="最近30天",
     )
     assert prepared["ok"] is True
-    assert _written_param_values(prepared)["time_range"] == 10080
-    assert not any(item.get("name") == "time_range" for item in prepared.get("filledParams") or [])
+    assert _written_param_values(prepared)["time_range"] == 43200
+    noted = next(item for item in prepared["filledParams"] if item["name"] == "time_range")
+    assert noted["fromUtterance"] is True
+    assert noted["value"] == 43200
 
 
 def test_custom_zero_is_not_a_writable_time_range():
@@ -3497,3 +3541,173 @@ def test_custom_zero_is_not_a_writable_time_range():
     assert prepared["ok"] is False
     assert prepared["reason"] == "param_option"
     assert prepared["pending"][0]["name"] == "time_range"
+
+
+def _alarm_with_optional_note():
+    brief = _alarm_distribution_brief()
+    brief["params"].append(
+        {
+            "name": "chart_note",
+            "alias_name": "柱状图备注",
+            "type": "string",
+            "filterType": "params",
+            "required": False,
+            "inputConfig": {
+                "control": "select",
+                "optionsSource": {"type": "static", "staticItems": [{"label": "柱状图", "value": "bar"}]},
+            },
+        }
+    )
+    return brief
+
+
+def _written_alarm_time(time_value):
+    widget = _alarm_widget()
+    widget["valueConfig"]["dataSourceParams"] = [
+        {"name": "group_by", "value": "status"},
+        {"name": "time_field", "value": "created_at"},
+        {"name": "time_range", "value": time_value},
+    ]
+    return {"schemaVersion": "1.0", "layout": [widget]}
+
+
+def test_written_time_preset_stays_when_the_user_does_not_name_one():
+    prepared = prepare_dashboard_proposal(
+        _written_alarm_time(10080),
+        [_alarm_with_optional_note()],
+        utterance="创建时间",
+    )
+    assert prepared["ok"] is True
+    values = _written_param_values(prepared)
+    assert values["time_range"] == 10080
+    assert "value" not in next(item for item in prepared["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"] if item["name"] == "chart_note")
+    assert not any(item.get("name") == "time_range" for item in prepared.get("filledParams") or [])
+
+
+def test_later_user_time_preset_wins_over_the_earlier_one():
+    prepared = prepare_dashboard_proposal(
+        _written_alarm_time(15),
+        [_alarm_distribution_brief()],
+        utterance="最近7天\n最近30天",
+    )
+    assert prepared["ok"] is True
+    assert _written_param_values(prepared)["time_range"] == 43200
+
+
+def test_unlisted_user_time_value_is_not_applied():
+    prepared = prepare_dashboard_proposal(
+        _written_alarm_time(10080),
+        [_alarm_distribution_brief()],
+        utterance="最近7天\n时间范围用下个世纪",
+    )
+    assert prepared["ok"] is False
+    assert prepared["reason"] == "param_value_rejected"
+    assert "proposal" not in prepared
+    pending = prepared["pending"][0]
+    assert pending["name"] == "time_range"
+    assert pending["alias"] == "时间范围"
+    assert pending["rejected"] == "下个世纪"
+    assert {"label": "最近30天", "value": 43200} in pending["choices"]
+    assert 0 not in {item["value"] for item in pending["choices"]}
+    assert pending["customChoice"] == {"label": "自定义", "requires": "start_end"}
+
+
+def test_custom_time_bounds_are_accepted():
+    bounds = [1767225600000, 1767312000000]
+    kept = prepare_dashboard_proposal(
+        _written_alarm_time(bounds),
+        [_alarm_distribution_brief()],
+        utterance="创建时间",
+    )
+    assert kept["ok"] is True
+    assert _written_param_values(kept)["time_range"] == bounds
+
+    spoken = prepare_dashboard_proposal(
+        _written_alarm_time(10080),
+        [_alarm_distribution_brief()],
+        utterance="时间范围从 2026-01-01 00:00:00 到 2026-01-02 00:00:00",
+    )
+    assert spoken["ok"] is True
+    assert _written_param_values(spoken)["time_range"] == bounds
+
+
+def test_custom_date_bounds_are_accepted():
+    brief = brief_from_source(
+        {
+            "id": 179,
+            "name": "告警日期分布",
+            "chart_type": ["bar"],
+            "field_schema": [{"key": "name"}, {"key": "count", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "date_range",
+                    "alias_name": "日期范围",
+                    "type": "dateRange",
+                    "required": True,
+                    "filterType": "params",
+                }
+            ],
+        }
+    )
+    custom = {"rangeType": "custom", "startDate": "2026-01-01", "endDate": "2026-01-31"}
+    proposal = {
+        "schemaVersion": "1.0",
+        "layout": [
+            {
+                "i": "dates",
+                "valueConfig": {
+                    "chartType": "bar",
+                    "dataSource": 179,
+                    "dimensionField": "name",
+                    "valueField": "count",
+                    "dataSourceParams": [{"name": "date_range", "value": custom}],
+                },
+            }
+        ],
+    }
+    kept = prepare_dashboard_proposal(proposal, [brief], utterance="加一张柱状图")
+    assert kept["ok"] is True
+    assert _written_param_values(kept)["date_range"] == custom
+
+    spoken = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                {
+                    "i": "dates",
+                    "valueConfig": {"chartType": "bar", "dataSource": 179, "dimensionField": "name", "valueField": "count"},
+                }
+            ],
+        },
+        [brief],
+        utterance="日期范围从 2026-01-01 到 2026-01-31",
+    )
+    assert spoken["ok"] is True
+    assert _written_param_values(spoken)["date_range"] == custom
+
+
+def test_custom_without_bounds_asks_and_does_not_write_zero():
+    prepared = prepare_dashboard_proposal(
+        _written_alarm_time(10080),
+        [_alarm_distribution_brief()],
+        utterance="时间范围自定义",
+    )
+    assert prepared["ok"] is False
+    assert prepared["reason"] == "param_value_rejected"
+    assert "proposal" not in prepared
+    pending = prepared["pending"][0]
+    assert pending["rejected"] == "自定义"
+    assert pending["needRange"] is True
+    assert {"label": "最近7天", "value": 10080} in pending["choices"]
+    assert 0 not in {item["value"] for item in pending["choices"]}
+    assert pending["customChoice"]["label"] == "自定义"
+
+
+def test_widget_title_containing_custom_does_not_reject_a_written_time_preset():
+    prepared = prepare_dashboard_proposal(
+        _written_alarm_time(10080),
+        [_alarm_distribution_brief()],
+        utterance="删掉采集插件内置与自定义构成",
+    )
+    assert prepared["ok"] is True
+    assert _written_param_values(prepared)["time_range"] == 10080
