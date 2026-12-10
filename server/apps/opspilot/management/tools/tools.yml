@@ -1225,3 +1225,14 @@ toolkits:
         type: string
         description: 当前打开的仪表盘用 current。目录节点 id（如 dashboard_426）也表示这张盘。
         required: false
+  - name: resolve_dashboard_data_origin
+    description: 决定仪表盘组件的数据从哪来。能复用已有数据源就复用。查询写在组件参数上时只改组件。连接已有但查询是新的，复用连接并新增数据源。没有连接但用户给了地址时，先展示将保存的内容，用户确认后才保存。缺地址、查询或凭据时只询问缺的内容。不新建命名空间，不修改内置数据源。
+    parameters:
+      intent:
+        type: object
+        description: source_type、address 和 queries。选定后带 selected_source_id，仍要新建带 force_new，取不到数带 fetch_failed_source_id。
+        required: true
+      ledger:
+        type: string
+        description: 上一轮返回的 ledger，原样传回。不要读给用户。
+        required: false

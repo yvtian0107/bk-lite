@@ -143,3 +143,20 @@ def prepare_dashboard_proposal(proposal, team_id, user_info=None, utterance="", 
         canvas=canvas if isinstance(canvas, dict) else None,
         user_info=identity,
     )
+
+
+@nats_client.register
+def resolve_dashboard_data_origin(intent, team_id, user_info=None, utterance="", ledger="", _internal_auth=None):
+    from apps.operation_analysis.services.dashboard_datasource_acquisition import actor_for_user_info
+    from apps.operation_analysis.services.dashboard_datasource_acquisition import resolve_dashboard_data_origin as resolve
+
+    verified_team = verify_dashboard_request(_internal_auth, team_id, "resolve_dashboard_data_origin", user_info)
+    group_ids = _dashboard_group_ids(verified_team, user_info)
+    return resolve(
+        utterance=utterance or "",
+        intent=intent if isinstance(intent, dict) else {},
+        ledger=ledger or "",
+        actor=actor_for_user_info(user_info if isinstance(user_info, dict) else {}),
+        team_id=verified_team,
+        group_ids=group_ids,
+    )

@@ -27,6 +27,7 @@ def test_dashboard_toolkit_is_loaded_only_when_selected():
     assert {item.name for item in tools} == {
         "search_data_sources",
         "prepare_dashboard_proposal",
+        "resolve_dashboard_data_origin",
     }
 
 
@@ -925,16 +926,68 @@ def test_prepare_does_not_emit_page_action_when_validation_is_pending(monkeypatc
     assert "禁止原样重试" in result["_next_step_hint"]
 
 
-@pytest.mark.parametrize("tool_name", ["search_data_sources", "prepare_dashboard_proposal"])
+@pytest.mark.parametrize("tool_name", ["search_data_sources", "prepare_dashboard_proposal", "resolve_dashboard_data_origin"])
 def test_dashboard_tools_require_caller_team(tool_name):
     from apps.opspilot.metis.llm.tools import ops_analysis_dashboard as module
 
     tool = getattr(module, tool_name)
-    args = ([{"text": "告警"}], {}) if tool_name == "search_data_sources" else ({"schemaVersion": "1.0"}, "current", {})
+    if tool_name == "search_data_sources":
+        args = ([{"text": "告警"}], {})
+    elif tool_name == "resolve_dashboard_data_origin":
+        args = ({}, "", {})
+    else:
+        args = ({"schemaVersion": "1.0"}, "current", {})
     result = tool.func(*args)
 
     assert result["success"] is False
     assert "caller_identity" in result["error"]
+
+
+def test_search_exposes_displayable_query(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
+
+    def fake(method, **kwargs):
+        assert method == "search_dashboard_data_sources"
+        return {
+            "candidates": [
+                {
+                    "id": 9,
+                    "name": "订单",
+                    "chart_type": ["line"],
+                    "fields": [{"name": "cpu", "type": "string", "title": "CPU"}],
+                    "query": "SELECT cpu FROM host",
+                }
+            ]
+        }
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake)
+    result = search_data_sources.func([{"text": "订单"}], _config())
+
+    assert result["data"]["candidates"][0]["query"] == "SELECT cpu FROM host"
+
+
+def test_origin_tool_sends_the_user_utterance(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import resolve_dashboard_data_origin
+
+    captured = {}
+
+    def fake(method, **kwargs):
+        captured["method"] = method
+        captured["kwargs"] = kwargs
+        return {"action": "ask", "message": "还缺 SQL。没有保存。", "widgets": [], "ledger": "signed"}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake)
+    config = _config()
+    config["configurable"]["user_message"] = "查一下订单"
+    config["configurable"]["messages"] = [{"role": "user", "content": "确认"}]
+    result = resolve_dashboard_data_origin.func({"source_type": "mysql"}, "", config)
+
+    assert captured["method"] == "resolve_dashboard_data_origin"
+    assert captured["kwargs"]["utterance"] == "查一下订单"
+    assert captured["kwargs"]["intent"]["source_type"] == "mysql"
+    assert "确认" not in captured["kwargs"]["utterance"]
+    assert result["success"] is False
+    assert result["data"]["widgets"] == []
 
 
 def test_tool_metadata_and_translations_are_registered():
@@ -945,6 +998,7 @@ def test_tool_metadata_and_translations_are_registered():
     assert {item["name"] for item in toolkit["tools"]} == {
         "search_data_sources",
         "prepare_dashboard_proposal",
+        "resolve_dashboard_data_origin",
     }
     assert toolkit["tools"][0]["parameters"]
     proposal = toolkit["tools"][1]
@@ -960,6 +1014,7 @@ def test_tool_metadata_and_translations_are_registered():
         assert set(translated["tools"]) == {
             "search_data_sources",
             "prepare_dashboard_proposal",
+            "resolve_dashboard_data_origin",
         }
         assert "layout" in translated["tools"]["prepare_dashboard_proposal"]["description"]
 

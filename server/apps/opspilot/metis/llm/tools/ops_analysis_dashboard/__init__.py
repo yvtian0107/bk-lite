@@ -41,6 +41,8 @@ _SEARCH_HINT = (
     "画布固定 24 列。同一行 w 之和不得超过 24，且每个组件 x+w 不超过 24。已写好的坐标能放进 24 列就原样保留，不要再乘 2。"
     "一行 N 个时 w 为 24//N，不能整除时把余数分给靠前的组件。没写坐标的新组件按一行三个、每个宽 8 排列。用户说几列就按几列排。"
     "没有特别要求时，single 和 gauge 的 h 用 3，line、bar、pie、topN、table 的 h 用 4。用户指定某个组件高度时，按该数字写 h。"
+    "candidates[].query 是这条数据源可展示的查询。多条都能用时先列出名称和 query，等用户选定。"
+    "已有源不能表达，或用户给出了新地址、新查询时，调用 resolve_dashboard_data_origin。用户没确认不要说已经新增。"
     "按这份目录调用一次 prepare_dashboard_proposal，页面会写入画布。"
     "不要反复检索，不要只写文字，不要让用户手工添加。"
 )
@@ -72,7 +74,9 @@ _PROPOSAL_APPLIED_HINT = (
     "为 false 表示单选对上多个，或一个都对不上，用了数据源声明的默认值。回复要写出 alias 和 label，并说明这是声明默认，不是用户指定的。"
     "画布草稿由用户点击保存后持久化。"
 )
-_INSTRUCTION_UNCLEAR_HINT = "方案未写入画布。用户原话有多种解法，不能从原话和这份方案里选定。用 request_user_choice 问清要哪一种，不要猜，也不要写入画布。"
+_INSTRUCTION_UNCLEAR_HINT = (
+    "方案未写入画布。用户原话有多种解法，不能从原话和这份方案里选定。用 request_user_choice 问清要哪一种，不要猜，也不要写入画布。"
+)
 _CATALOG_HINT = (
     "这是数据源目录咨询。根据 candidates 的 name、desc、chart_type、fields、params 直接回答。"
     "回答和推荐都只用名称，禁止写 id=数字。推荐要写成「优先用受控监控指标趋势」，不要写「优先用 id=54」。"
@@ -81,7 +85,10 @@ _CATALOG_HINT = (
 )
 _CATALOG_EMPTY_HINT = "目录里没有符合这个问题的数据源。直接告诉用户没有，不要调用 prepare_dashboard_proposal，也不要改画布。"
 _SEARCH_MISS_HINT = (
-    "这次没有检索到可出图的数据源。把用户点名的数据源名称放进 text 再检索一次。" "折线柱状叠加按 line 或 bar 检索，不要把选项列表里的 id 写进图表。" "不要告诉用户数据源不存在、已改名或已停用，也不要 request_user_choice。"
+    "这次没有检索到可出图的数据源。把用户点名的数据源名称放进 text 再检索一次。"
+    "用户给出了新的地址、SQL 或接口时，调用 resolve_dashboard_data_origin，不要编一个数据源 id。"
+    "折线柱状叠加按 line 或 bar 检索，不要把选项列表里的 id 写进图表。"
+    "不要告诉用户数据源不存在、已改名或已停用，也不要 request_user_choice。"
 )
 _PROPOSAL_PENDING_HINT = (
     "方案未应用。根据 pending 中的 index 定位 layout 组件并修正，禁止原样重试。"
@@ -92,7 +99,7 @@ _PROPOSAL_PENDING_HINT = (
     "自定义只说明需要起止时间。不要把 0 列成可写入的值。"
     "同一轮里用户前后指定了不同的值时，用较晚的那句。用户指定的合法值优先于方案里已经写下的值。"
     "询问时间范围或日期范围时，可以把「自定义」和预设一起告诉用户。自定义必须给出起止时间。"
-    "时间范围写成长度为 2 的毫秒时间戳数组。日期范围写成 {rangeType:\"custom\", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。不要把 0 写成参数值。"
+    '时间范围写成长度为 2 的毫秒时间戳数组。日期范围写成 {rangeType:"custom", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。不要把 0 写成参数值。'
     "不要把 filledParams 里已经补上的参数再问一遍。不要说用户选择了原话里没有的时间范围。"
 )
 
@@ -240,6 +247,9 @@ def _public_candidate(candidate: dict, *, include_id: bool = True) -> dict:
     desc = str(candidate.get("desc") or "").strip()
     if desc:
         item["desc"] = desc
+    query = str(candidate.get("query") or "").strip()
+    if query:
+        item["query"] = query
     params = []
     for param in candidate.get("params") or []:
         if not isinstance(param, dict) or not param.get("name"):
@@ -322,7 +332,13 @@ def _public_search_result(result: dict, *, catalog: bool = False) -> dict:
     if catalog:
         hint = _CATALOG_HINT
     else:
-        hint = f"调用 prepare_dashboard_proposal 时 dataSource 必须填这些数字 id，不能填名称：{ids}。" + _SEARCH_HINT + "画布写入后，回复用户只用数据源名称。" if ids else _SEARCH_HINT
+        hint = (
+            f"调用 prepare_dashboard_proposal 时 dataSource 必须填这些数字 id，不能填名称：{ids}。"
+            + _SEARCH_HINT
+            + "画布写入后，回复用户只用数据源名称。"
+            if ids
+            else _SEARCH_HINT
+        )
         if option_sources:
             hint += _OPTION_SOURCE_HINT
     payload["_next_step_hint"] = hint
@@ -708,7 +724,7 @@ def _instruction_gap_hint(result: dict) -> str:
         "type 为 timeRange 或 dateRange 且没有自己的 staticItems 时，options.items 是页面固定预设。"
         "timeRange 的 value 是分钟数。dateRange 的 value 是 {rangeType}。不要编 7d、168h，也不要把 0 当成可写入的值。"
         "询问时可以把「自定义」告诉用户，但必须给出起止时间，不要把 0 写成参数值。"
-        "时间范围的自定义存盘是长度为 2 的毫秒时间戳数组。日期范围的自定义存盘是 {rangeType:\"custom\", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。"
+        '时间范围的自定义存盘是长度为 2 的毫秒时间戳数组。日期范围的自定义存盘是 {rangeType:"custom", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。'
         "用户要求搭建或修改仪表盘时，检索后的下一步才调用 prepare_dashboard_proposal，不要只回复文字，也不要让用户手工添加。"
     )
 )
@@ -767,15 +783,26 @@ def _applied_with_skips_hint(skipped) -> str:
     }
     parts = []
     if reasons - noted:
-        parts.append("部分组件因缺必填没有放进将要应用的方案，原因在 skipped，页面也会提示。" "其余已经返回页面应用动作。不要把被跳过的组件原样再提交。")
+        parts.append(
+            "部分组件因缺必填没有放进将要应用的方案，原因在 skipped，页面也会提示。" "其余已经返回页面应用动作。不要把被跳过的组件原样再提交。"
+        )
     if "dashboard-no-auto-scroll" in reasons:
-        parts.append("仪表盘没有自动滚动。autoScroll 和 scrollSeconds 已去掉，组件其余配置已写入。" "用户若点名要自动滚动，告诉他要到大屏画布里使用，不要再写这两项。")
+        parts.append(
+            "仪表盘没有自动滚动。autoScroll 和 scrollSeconds 已去掉，组件其余配置已写入。"
+            "用户若点名要自动滚动，告诉他要到大屏画布里使用，不要再写这两项。"
+        )
     if "options-source-invalid" in reasons:
-        parts.append("选项源不在检索结果里，或 valueField、labelField 不是该源字段。" "这次的 optionsSource 已去掉，control 等其它 inputConfig 仍写入。不要再提交这个无效来源。")
+        parts.append(
+            "选项源不在检索结果里，或 valueField、labelField 不是该源字段。"
+            "这次的 optionsSource 已去掉，control 等其它 inputConfig 仍写入。不要再提交这个无效来源。"
+        )
     if "static-options-invalid" in reasons:
         parts.append("自定义选项为空、缺 label 或 value，或选项值重复。" "这次的 optionsSource 已去掉，其它 inputConfig 仍写入。不要再交这份选项。")
     if reasons & {"component-switch-unsupported", "component-switch-extra", "component-switch-control"}:
-        parts.append("组件内切换没有写上。这种图不能用、控件不是下拉或单选，或筛选参数不能开。" "其它配置已写入。不写 componentSwitch 会保留画布上的开关，关掉要写 false。")
+        parts.append(
+            "组件内切换没有写上。这种图不能用、控件不是下拉或单选，或筛选参数不能开。"
+            "其它配置已写入。不写 componentSwitch 会保留画布上的开关，关掉要写 false。"
+        )
     return "".join(parts)
 
 
@@ -822,7 +849,9 @@ def _proposal_next_hint(result: dict):
         "data_variable": "dataVariables 不合法。dataSourceId 必须是检索到的数字 id，valueField 必须是该源字段。不改变量时不要写 otherConfig。",
         "group": "groups 必须是对象数组。不改分组时不要写 groups。",
         "canvas_target": (
-            "方案里的编号对不上当前画布，未写入。" "删改组件用 widgets 里的 i，删改分组用 groups 里的 i，放入分组的 groupId 也用分组的 i。" "不要新编编号，也不要 request_user_choice。没点名的组件和分组不要写。"
+            "方案里的编号对不上当前画布，未写入。"
+            "删改组件用 widgets 里的 i，删改分组用 groups 里的 i，放入分组的 groupId 也用分组的 i。"
+            "不要新编编号，也不要 request_user_choice。没点名的组件和分组不要写。"
         ),
     }
     if reason in static:
@@ -840,7 +869,7 @@ def _proposal_next_hint(result: dict):
     description=(
         "校验并应用运营分析仪表盘方案。通过后页面直接写入当前画布，不要再次调用。"
         'proposal.schemaVersion 固定为 "1.0"。layout 是扁平组件数组，禁止 row、children。'
-        "dataSource 只能填 search_data_sources 返回的数字 id，字段只能填该数据源 fields 里的 name。"
+        "dataSource 只能填 search_data_sources 返回的数字 id，或 resolve_dashboard_data_origin 在用户确认并保存后返回的数字 id。字段只能填该数据源 fields 里的 name。"
         "dataSourceParams 的值必须来自该参数自己的选项。静态用选项里的 value，动态用选项源 labelField 对上的 valueField。"
         "选项依赖上游时，先把被引用的参数写成它自己的选项值。对不上就按返回的 choices 重写，不要用其它接口的 id，也不要让用户去下拉框里选。"
         "chartType 必须属于该数据源的 chart_type。composedLineBar 例外：它不要求数据源声明这个类型，sources 恰好两路，每路只能是 line 或 bar，并带上该路 dataSource 和完整字段映射，不能嵌套合成图。"
@@ -857,7 +886,7 @@ def _proposal_next_hint(result: dict):
         "自定义只说明需要起止时间。不要把 0 列成可写入的值。"
         "同一轮里用户前后指定了不同的值时，用较晚的那句。用户指定的合法值优先于方案里已经写下的值。"
         "询问时间范围或日期范围时，可以把「自定义」和预设一起告诉用户。自定义必须给出起止时间。"
-        "时间范围写成长度为 2 的毫秒时间戳数组。日期范围写成 {rangeType:\"custom\", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。不要把 0 写成参数值。"
+        '时间范围写成长度为 2 的毫秒时间戳数组。日期范围写成 {rangeType:"custom", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。不要把 0 写成参数值。'
         "不要把 filledParams 里已经补上的参数再问一遍。不要说用户选择了原话里没有的时间范围。"
         "非必填没写值时不要填，省略 value，画布上的原值才会留下。有上游就先确定上游。"
         "candidates[].desc 和 params[].desc 里写明的规则必须遵守。例如「必须同时填写时间字段和时间范围，时间都空表示不按时间过滤」。"
@@ -981,8 +1010,68 @@ def prepare_dashboard_proposal(
     return {"success": False, "error": notice, "_next_step_hint": notice, "data": data}
 
 
+_ORIGIN_HINTS = {
+    "reuse": "使用返回的 dataSource 调用 prepare_dashboard_proposal。不要说成新建了数据源。",
+    "revise_widget": "只改组件参数，用返回的 dataSource 和 dataSourceParams 调用 prepare_dashboard_proposal。不要新增数据源。",
+    "saved": "已保存。用返回的 dataSource 调用 prepare_dashboard_proposal。页面取消只恢复画布，不会撤销这些数据源。",
+    "choose": "把 choices 里的名称和 query 列给用户选。选定前不要调用 prepare_dashboard_proposal，也不要保存。",
+    "disclose": "先说明 choices 里可以复用的名称和 query。用户仍要求新建时，再带 force_new 调用本工具。现在不要保存。",
+    "ask": "只问 missing 里缺的内容，不要猜测，不要保存。",
+    "confirm": (
+        "把 preview 里将要保存的名称、地址和查询告诉用户。密码已经打码，不要回显明文。"
+        "可以调用 request_user_choice，question_type 用 confirm。用户没确认不要说已经保存，也不要调用 prepare_dashboard_proposal。"
+    ),
+    "cancelled": "用户取消了。不要配上依赖这条数据源的组件，也不要说已经保存。",
+    "save_failed": "保存失败。把 message 告诉用户。不要配上依赖这条数据源的组件。",
+}
+
+
+@tool(
+    description=(
+        "决定仪表盘组件的数据从哪来。能用已有数据源就复用；查询写在组件参数上时只改组件。"
+        "连接已有但查询是新的，复用连接并新增数据源。连接也没有但用户给了地址，先给出将保存的内容，确认后才保存。"
+        "多个组件共用同一条新查询只新增一次。同一地址的 mysql、postgresql、rest_api、elasticsearch 只一条连接。"
+        "同一 Prometheus 地址复用已有 Prometheus 数据源，查询、时间范围和步长写在组件参数上。"
+        "多条已有源都能表达时列出名称和查询，等用户选定。用户明确要单独新建时，先说明可复用项。"
+        "缺地址、查询、SQL、接口、文件或凭据时只问缺的内容。Excel 没有文件不要新增。不要新建命名空间，NATS 只能挂已有命名空间。"
+        "不要修改内置数据源。地址被该类型现有保存校验拒绝时不要保存。凭据不要回显明文，也不要把 ledger 读给用户。"
+        "intent 带 source_type、address、queries。queries 里写 widget_key 和 sql、body、path、query、time_range、step、rest_api、fields。"
+        "用户选定后带 selected_source_id。仍要新建带 force_new。取不到数带 fetch_failed_source_id。"
+        "ledger 原样传回上一轮返回的 ledger。action 为 saved、reuse 或 revise_widget 后才用返回的 dataSource 调用 prepare_dashboard_proposal。"
+        "cancelled 或 save_failed 时不要配上依赖这条数据源的组件。"
+    )
+)
+def resolve_dashboard_data_origin(intent: dict, ledger: str, config: RunnableConfig) -> dict:
+    caller = _caller(config)
+    if isinstance(caller, ValueError):
+        return _fail(str(caller))
+    from apps.opspilot.metis.llm.tools.search_terms import user_message_from_config
+
+    utterance = user_message_from_config(config)
+    try:
+        result = _run_dashboard_rpc(
+            "resolve_dashboard_data_origin",
+            intent=intent if isinstance(intent, dict) else {},
+            ledger=ledger or "",
+            utterance=utterance,
+            team_id=caller["team"],
+            user_info=caller,
+        )
+    except Exception as exc:
+        _log_rpc_failure("resolve_dashboard_data_origin", exc)
+        return _fail("数据来源没有决定，没有保存。")
+    if not isinstance(result, dict):
+        return _fail("数据来源没有决定，没有保存。")
+    hint = _ORIGIN_HINTS.get(str(result.get("action") or ""))
+    if result.get("action") in {"saved", "reuse", "revise_widget"}:
+        return {"_next_step_hint": hint, **_ok(result)} if hint else _ok(result)
+    notice = hint or "没有保存。"
+    return {"success": False, "error": notice, "_next_step_hint": notice, "data": result}
+
+
 __all__ = [
     "CONSTRUCTOR_PARAMS",
     "search_data_sources",
     "prepare_dashboard_proposal",
+    "resolve_dashboard_data_origin",
 ]

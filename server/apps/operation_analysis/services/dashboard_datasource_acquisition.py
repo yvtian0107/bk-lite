@@ -1,0 +1,1538 @@
+"""仪表盘对话决定数据从哪来。
+
+对外结果只有复用、选定、追问、待确认、已保存、取消和保存失败。
+确认必须是后一句用户原话。保存走手建的连接和数据源接口。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from urllib.parse import urlsplit
+
+from django.core import signing
+from django.db import transaction
+from rest_framework.test import APIRequestFactory, force_authenticate
+
+from apps.core.logger import operation_analysis_logger as logger
+from apps.operation_analysis.constants.import_export import SENSITIVE_PLACEHOLDER, is_sensitive_field_name
+from apps.operation_analysis.services.dashboard_proposal_service import displayable_query, user_utterance
+
+_LEDGER_SALT = "operation_analysis.dashboard_data_origin.v1"
+_LEDGER_MAX_AGE = 12 * 60 * 60
+_CONNECTION_TYPES = {"mysql", "postgresql", "rest_api", "elasticsearch"}
+_SOURCE_TYPES = _CONNECTION_TYPES | {"prometheus", "nats", "excel"}
+_WIDGET_QUERY_TYPES = {"prometheus"}
+_MISSING_LABELS = {
+    "source_type": "数据源类型",
+    "file": "Excel 文件",
+    "address": "地址",
+    "host": "地址",
+    "port": "端口",
+    "database": "数据库",
+    "username": "用户名",
+    "password": "密码",
+    "sql": "SQL",
+    "query": "查询",
+    "path": "接口",
+    "index": "索引",
+    "rest_api": "接口",
+    "namespace": "已有命名空间",
+}
+_MISSING_ORDER = (
+    "source_type",
+    "file",
+    "address",
+    "host",
+    "port",
+    "database",
+    "username",
+    "password",
+    "sql",
+    "query",
+    "path",
+    "index",
+    "rest_api",
+    "namespace",
+)
+_CONFIRM_RE = re.compile(r"^(确认(保存)?|好的?|可以|同意|保存|是|yes|ok|就按这个|按这个保存)[。.!！]?$", re.I)
+_CANCEL_RE = re.compile(r"^(取消|不用了|算了|不要(保存)?|先不要|否|不)[。.!！]?$")
+_FORCE_RE = re.compile(r"单独建|另建一条|不要复用|重新建|新建一条|单独一条|仍要新建|仍然新建|还是要新建")
+_DB_ADDRESS_RE = re.compile(r"^(?P<host>[^/:]+):(?P<port>\d+)/(?P<database>[^/]+)$")
+_SELECT_RE = re.compile(r"select\s+(?P<cols>.+?)\s+from\s", re.I | re.S)
+_FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PROMETHEUS_FIELDS = (
+    ("name", "string", "时间"),
+    ("value", "number", "值"),
+    ("series", "string", "序列"),
+)
+_PROMETHEUS_CHARTS = ("line", "bar", "single", "gauge", "table")
+_CANVAS_ID_KEYS = {"dataSource", "dataSourceId"}
+
+
+class _SaveFailed(Exception):
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def actor_for_user_info(user_info: dict):
+    """按手建同一套权限装载调用人。装载失败就没有任何数据源权限。"""
+    from apps.base.models import User
+
+    username = str((user_info or {}).get("user") or "")
+    domain = str((user_info or {}).get("domain") or "")
+    team = (user_info or {}).get("team")
+    user = User.objects.filter(username=username, domain=domain).first()
+    if user is None:
+        user = User(username=username, domain=domain)
+        user.is_superuser = False
+        user.permission = {}
+        return user
+    if getattr(user, "is_superuser", False):
+        return user
+    try:
+        from apps.core.backends import APISecretAuthBackend
+
+        APISecretAuthBackend()._populate_user_permissions(user, int(team))
+    except Exception as exc:
+        logger.warning(
+            "event=dashboard_origin_permission_load_failed failed_stage=permission error_type=%s",
+            type(exc).__name__,
+        )
+        user.is_superuser = False
+        user.permission = {}
+    return user
+
+
+def resolve_dashboard_data_origin(*, utterance: str, intent: dict, ledger: str, actor, team_id: int, group_ids=None) -> dict:
+    text = user_utterance(utterance or "").strip()
+    body = intent if isinstance(intent, dict) else {}
+    state = _load_ledger(ledger, actor, team_id)
+    if _is_cancel(text):
+        state["staged"] = None
+        state["staged_utterance"] = ""
+        return _emit(state, actor, team_id, action="cancelled", message="已取消，没有保存。", secrets=_secrets(body))
+    if _is_confirm(text):
+        if state.get("staged") and state.get("staged_utterance") != text:
+            return _commit(state, actor, team_id)
+        return _emit(state, actor, team_id, action="ask", message="没有待确认的内容，没有保存。", secrets=_secrets(body))
+    if not isinstance(intent, dict):
+        return _emit(state, actor, team_id, action="ask", message="数据来源说明必须是对象，没有保存。", missing=["source_type"])
+    return _plan(text, body, state, actor, team_id, group_ids)
+
+
+def saved_canvas_uses_datasource(source_id: int) -> bool:
+    """已保存的仪表盘、大屏和报表。当前编辑态和草稿快照不算。"""
+    from apps.operation_analysis.models.models import Dashboard, Report, Screen
+
+    for model in (Dashboard, Screen, Report):
+        for view_sets in model.objects.values_list("view_sets", flat=True).iterator():
+            if source_id in _collect_datasource_ids(view_sets):
+                return True
+    return False
+
+
+def _plan(text, intent, state, actor, team_id, group_ids) -> dict:
+    secrets = _secrets(intent)
+    source_type = str(intent.get("source_type") or "")
+    if source_type == "excel" or source_type not in _SOURCE_TYPES:
+        missing = ["file"] if source_type == "excel" else ["source_type"]
+        message = "对话里的文件到不了 Excel 数据源，请在数据源设置中上传。没有新增。" if source_type == "excel" else _ask_message(missing)
+        state["staged"] = None
+        return _emit(state, actor, team_id, action="ask", message=message, missing=missing, secrets=secrets)
+
+    queries = _queries(intent)
+    missing = _identity_missing(intent, queries)
+    namespace = None
+    if source_type == "nats" and "namespace" not in missing:
+        namespace, namespace_missing = _namespace(intent)
+        if namespace_missing:
+            missing = _ordered(missing + ["namespace"])
+    if missing:
+        state["staged"] = None
+        choices = _namespace_choices() if "namespace" in missing else []
+        message = _ask_message(missing)
+        if "namespace" in missing and intent.get("namespace") not in (None, ""):
+            message = "没有这个已有命名空间，不能新建命名空间。请从已有命名空间里选。没有保存。"
+        return _emit(
+            state,
+            actor,
+            team_id,
+            action="ask",
+            message=message,
+            missing=missing,
+            choices=choices,
+            secrets=secrets,
+        )
+
+    sources = list(_visible_sources(group_ids or [team_id]))
+    failed_id = intent.get("fetch_failed_source_id")
+    if failed_id not in (None, ""):
+        return _plan_revision(text, intent, queries, sources, state, actor, team_id, namespace, secrets, failed_id)
+
+    grouped = []
+    for query in queries:
+        grouped.append(_express(source_type, intent, query, sources, namespace))
+    if any(len(matches) > 1 for matches in grouped):
+        selected = _selected_id(intent)
+        if selected is not None:
+            grouped = [[source for source in matches if source.id == selected] or matches for matches in grouped]
+    if any(len(matches) > 1 for matches in grouped):
+        listed = []
+        seen = set()
+        for matches in grouped:
+            if len(matches) < 2:
+                continue
+            for source in matches:
+                if source.id in seen:
+                    continue
+                seen.add(source.id)
+                listed.append(_choice(source))
+        state["staged"] = None
+        return _emit(
+            state,
+            actor,
+            team_id,
+            action="choose",
+            message="有多条数据源都能表达。选定后再配，没有保存。",
+            choices=listed,
+            secrets=secrets,
+        )
+
+    reusable = []
+    pending = []
+    for query, matches in zip(queries, grouped):
+        if len(matches) == 1:
+            reusable.append((query, matches[0]))
+        else:
+            pending.append(query)
+    force = bool(intent.get("force_new")) or bool(_FORCE_RE.search(text))
+    reusable_ids = sorted({source.id for _, source in reusable})
+    if force and reusable_ids and not set(reusable_ids) <= set(state.get("disclosed_ids") or []):
+        state["staged"] = None
+        state["disclosed_ids"] = reusable_ids
+        return _emit(
+            state,
+            actor,
+            team_id,
+            action="disclose",
+            message="这些数据源可以复用。仍要单独新建，请再说明一次。没有保存。",
+            choices=[_choice(source) for source in _unique_sources(reusable)],
+            secrets=secrets,
+        )
+    if force and reusable:
+        pending = [query for query, _ in reusable] + pending
+        reusable = []
+    if pending:
+        missing = _create_missing(source_type, intent, queries, team_id)
+        if missing:
+            state["staged"] = None
+            return _emit(state, actor, team_id, action="ask", message=_ask_message(missing), missing=missing, secrets=secrets)
+    if not pending:
+        widgets = [_reuse_widget(query, source) for query, source in reusable]
+        return _emit(
+            state,
+            actor,
+            team_id,
+            action="reuse",
+            message="使用已有数据源，没有新增。",
+            widgets=widgets,
+            sources=[_public_source(source) for source in _unique_sources(reusable)],
+            secrets=secrets,
+        )
+
+    plan = _stage_create(source_type, intent, pending, reusable, namespace, team_id)
+    state["staged"] = plan
+    state["staged_utterance"] = text
+    return _emit(
+        state,
+        actor,
+        team_id,
+        action="confirm",
+        message="请确认是否保存以下内容。未确认不会保存。",
+        preview=_preview(plan),
+        secrets=secrets + _secrets(plan),
+    )
+
+
+def _plan_revision(text, intent, queries, sources, state, actor, team_id, namespace, secrets, failed_id) -> dict:
+    try:
+        failed_id = int(failed_id)
+    except (TypeError, ValueError):
+        failed_id = None
+    source = next((item for item in sources if item.id == failed_id), None)
+    if source is None:
+        state["staged"] = None
+        return _emit(state, actor, team_id, action="ask", message="没有找到要修改的数据源，没有保存。", secrets=secrets)
+    query = queries[0]
+    if source.source_type in _WIDGET_QUERY_TYPES:
+        return _emit(
+            state,
+            actor,
+            team_id,
+            action="revise_widget",
+            message="查询写在组件参数上，只改这个组件，没有新增数据源。",
+            widgets=[_reuse_widget(query, source)],
+            sources=[_public_source(source)],
+            secrets=secrets,
+        )
+    created_here = source.id in set(state.get("created_source_ids") or [])
+    if created_here and not source.is_build_in and not saved_canvas_uses_datasource(source.id):
+        plan = _stage_update(source, query)
+        state["staged"] = plan
+        state["staged_utterance"] = text
+        return _emit(
+            state,
+            actor,
+            team_id,
+            action="confirm",
+            message="将修改本轮新建、且没有其他已保存画布使用的这条数据源。未确认不会保存。",
+            preview=_preview(plan),
+            secrets=secrets + _secrets(plan),
+        )
+    plan = _stage_create(
+        source.source_type,
+        _intent_from_source(source, intent, query),
+        [query],
+        [],
+        namespace or _first_namespace(source),
+        team_id,
+    )
+    state["staged"] = plan
+    state["staged_utterance"] = text
+    return _emit(
+        state,
+        actor,
+        team_id,
+        action="confirm",
+        message="这条数据源不能原地修改。确认后在同一连接上另建一条，只配到这次的组件。",
+        preview=_preview(plan),
+        secrets=secrets + _secrets(plan),
+    )
+
+
+def _commit(state, actor, team_id) -> dict:
+    plan = state.get("staged") or {}
+    secrets = _secrets(plan)
+    try:
+        with transaction.atomic():
+            saved = _write(plan, actor, team_id)
+    except _SaveFailed as exc:
+        leaks = any(secret and secret in exc.message for secret in secrets)
+        logger.error(
+            "event=dashboard_origin_save_failed failed_stage=save error_type=%s",
+            type(exc).__name__,
+            exc_info=not leaks,
+        )
+        state["staged"] = None
+        state["staged_utterance"] = ""
+        return _emit(state, actor, team_id, action="save_failed", message=_scrub(exc.message, secrets), widgets=[], secrets=secrets)
+    created_ids = list(state.get("created_source_ids") or [])
+    for source in saved["sources"]:
+        if source.get("created") and source["id"] not in created_ids:
+            created_ids.append(source["id"])
+    state["created_source_ids"] = created_ids
+    state["staged"] = None
+    state["staged_utterance"] = ""
+    return _emit(
+        state,
+        actor,
+        team_id,
+        action="saved",
+        message="已保存。页面取消只恢复画布，不会撤销这些数据源。",
+        widgets=saved["widgets"],
+        connections=saved["connections"],
+        sources=saved["sources"],
+        secrets=secrets,
+    )
+
+
+def _write(plan, actor, team_id) -> dict:
+    if plan.get("mode") == "update":
+        return _write_update(plan, actor, team_id)
+    spec = plan.get("connection")
+    connection, connection_row = _write_connection(spec, actor, team_id)
+    widgets = []
+    sources = []
+    for item in plan.get("sources") or []:
+        row, created = _write_source(item, connection, actor, team_id)
+        sources.append(
+            {
+                "id": row.id,
+                "name": row.name,
+                "query": displayable_query(_source_dict(row)),
+                "connection_id": row.connection_id,
+                "created": created,
+            }
+        )
+        for widget in item.get("widgets") or []:
+            widgets.append(
+                {
+                    "widget_key": widget["widget_key"],
+                    "dataSource": row.id,
+                    "chartType": widget["chart_type"],
+                    "dataSourceParams": widget.get("params") or [],
+                    "fields": list(widget.get("fields") or []),
+                }
+            )
+    widgets.extend(plan.get("reused") or [])
+    connections = []
+    if connection_row is not None:
+        connections.append(
+            {
+                "id": connection_row.id,
+                "name": connection_row.name,
+                "connection_type": connection_row.connection_type,
+                "created": bool(spec and spec.get("created_now")),
+                "address": _address_text(connection_row.connection_type, _decrypt(connection_row.config or {})),
+            }
+        )
+    return {"widgets": widgets, "sources": sources, "connections": connections}
+
+
+def _write_connection(spec, actor, team_id):
+    if not spec:
+        return None, None
+    from apps.operation_analysis.models.datasource_models import DataConnection
+
+    if spec.get("id"):
+        row = DataConnection.objects.filter(pk=spec["id"]).first()
+        if row is None:
+            raise _SaveFailed("要复用的连接不存在，没有保存数据源。")
+        spec["created_now"] = False
+        return row, row
+    existing = DataConnection.objects.filter(name=spec["name"], connection_type=spec["connection_type"]).first()
+    if existing is not None and _connection_key(existing.connection_type, _decrypt(existing.config or {})) == tuple(spec["address_key"]):
+        spec["created_now"] = False
+        return existing, existing
+    payload = {
+        "name": spec["name"],
+        "connection_type": spec["connection_type"],
+        "description": "",
+        "is_active": True,
+        "groups": [team_id],
+        "config": spec["config"],
+    }
+    row = _save_view("connection", payload, actor, team_id)
+    spec["created_now"] = True
+    return row, row
+
+
+def _write_source(item, connection, actor, team_id):
+    from apps.operation_analysis.models.datasource_models import DataSourceAPIModel
+
+    rest_api = item.get("rest_api") or ""
+    existing = DataSourceAPIModel.objects.filter(name=item["name"], rest_api=rest_api, is_build_in=False).first()
+    if existing is not None and _model_query_key(existing) == tuple(item["query_key"]):
+        return existing, False
+    payload = {
+        "name": item["name"],
+        "rest_api": rest_api,
+        "desc": "",
+        "source_type": item["source_type"],
+        "groups": [team_id],
+        "connection": None if connection is None else connection.id,
+        "connection_config": item.get("connection_config") or {},
+        "connection_overrides": item.get("connection_overrides") or {},
+        "query_config": item.get("query_config") or {},
+        "params": item.get("params") or [],
+        "chart_type": item.get("chart_type") or ["line"],
+        "field_schema": item.get("field_schema") or [],
+        "namespaces": item.get("namespace_ids") or [],
+        "tag": [],
+    }
+    row = _save_view("source", payload, actor, team_id)
+    return row, True
+
+
+def _write_update(plan, actor, team_id) -> dict:
+    from apps.operation_analysis.models.datasource_models import DataSourceAPIModel
+
+    source = DataSourceAPIModel.objects.filter(pk=plan["source_id"]).first()
+    if source is None:
+        raise _SaveFailed("要修改的数据源不存在，没有保存。")
+    if source.is_build_in:
+        raise _SaveFailed("内置数据源不能修改，没有保存。")
+    if saved_canvas_uses_datasource(source.id):
+        raise _SaveFailed("这条数据源已被其他已保存画布使用，没有修改。")
+    payload = {
+        "query_config": plan.get("query_config") or {},
+        "connection_overrides": plan.get("connection_overrides") or {},
+        "field_schema": plan.get("field_schema") or [],
+        "chart_type": plan.get("chart_type") or source.chart_type or ["line"],
+    }
+    row = _save_view("source", payload, actor, team_id, pk=source.id)
+    widgets = []
+    for widget in plan.get("widgets") or []:
+        widgets.append(
+            {
+                "widget_key": widget["widget_key"],
+                "dataSource": row.id,
+                "chartType": widget["chart_type"],
+                "dataSourceParams": widget.get("params") or [],
+                "fields": list(widget.get("fields") or []),
+            }
+        )
+    return {
+        "widgets": widgets,
+        "sources": [
+            {
+                "id": row.id,
+                "name": row.name,
+                "query": displayable_query(_source_dict(row)),
+                "connection_id": row.connection_id,
+                "created": False,
+            }
+        ],
+        "connections": [],
+    }
+
+
+def _save_view(kind, payload, actor, team_id, pk=None):
+    if kind == "connection":
+        from apps.operation_analysis.views.data_connection_view import DataConnectionViewSet as viewset
+
+        path = "/operation_analysis/api/data_connection/"
+    else:
+        from apps.operation_analysis.views.datasource_view import DataSourceAPIModelViewSet as viewset
+
+        path = "/operation_analysis/api/data_source/"
+    method = "patch" if pk else "post"
+    action = "partial_update" if pk else "create"
+    request = getattr(APIRequestFactory(), method)(
+        path if pk is None else f"{path}{pk}/",
+        data=payload,
+        format="json",
+        HTTP_COOKIE=f"current_team={team_id}; include_children=0",
+    )
+    force_authenticate(request, user=actor)
+    try:
+        response = viewset.as_view({method: action})(request, **({} if pk is None else {"pk": str(pk)}))
+    except Exception as exc:
+        raise _SaveFailed(str(exc)) from exc
+    status_code = getattr(response, "status_code", 500)
+    if status_code >= 400:
+        raise _SaveFailed(_response_text(response))
+    data = getattr(response, "data", None)
+    if pk is not None:
+        from apps.operation_analysis.models.datasource_models import DataSourceAPIModel
+
+        return DataSourceAPIModel.objects.get(pk=pk)
+    if not isinstance(data, dict) or not data.get("id"):
+        raise _SaveFailed("保存没有返回编号，没有配上组件。")
+    if kind == "connection":
+        from apps.operation_analysis.models.datasource_models import DataConnection
+
+        return DataConnection.objects.get(pk=data["id"])
+    from apps.operation_analysis.models.datasource_models import DataSourceAPIModel
+
+    return DataSourceAPIModel.objects.get(pk=data["id"])
+
+
+def _stage_create(source_type, intent, pending, reusable, namespace, team_id) -> dict:
+    connection = _stage_connection(source_type, intent, pending, team_id)
+    staged_sources = []
+    reserved_names = set()
+    for query in pending:
+        item = _stage_source(source_type, intent, query, connection, namespace, reserved_names)
+        item["query_key"] = list(
+            _query_key(source_type, query, item.get("connection_overrides") or {}, item.get("query_config") or {}, item.get("rest_api") or "")
+        )
+        same = next((bucket for bucket in staged_sources if bucket["query_key"] == item["query_key"]), None)
+        if same is None:
+            staged_sources.append(item)
+        else:
+            same["widgets"].extend(item["widgets"])
+    return {
+        "mode": "create",
+        "connection": connection,
+        "sources": staged_sources,
+        "reused": [_reuse_widget(query, source) for query, source in reusable],
+    }
+
+
+def _stage_connection(source_type, intent, pending, team_id):
+    if source_type not in _CONNECTION_TYPES:
+        return None
+    key = _intent_address_key(source_type, intent)
+    existing = _find_connection(source_type, key, team_id)
+    config = _connection_config(source_type, intent, pending)
+    if existing is not None:
+        return {
+            "id": existing.id,
+            "name": existing.name,
+            "connection_type": existing.connection_type,
+            "config": _redact(_decrypt(existing.config or {})),
+            "address_key": list(key),
+        }
+    label = _address_text(source_type, config)
+    return {
+        "id": None,
+        "name": _fresh_connection_name(f"{source_type} {label}"),
+        "connection_type": source_type,
+        "config": config,
+        "address_key": list(key),
+    }
+
+
+def _stage_source(source_type, intent, query, connection, namespace, reserved_names=None) -> dict:
+    overrides = {}
+    query_config = {}
+    connection_config = {}
+    params = []
+    rest_api = ""
+    namespace_ids = []
+    if source_type in {"mysql", "postgresql"}:
+        sql = str(query.get("sql") or "").strip()
+        query_config = {"sql": sql}
+        database = str(query.get("database") or _db_address(intent).get("database") or "")
+        base = str((connection or {}).get("config", {}).get("database") or "")
+        if database and database != base:
+            overrides = {"database": database}
+        fields = _explicit_fields(query) or _sql_fields(sql)
+    elif source_type == "elasticsearch":
+        query_config = {"body": query.get("body")}
+        index = str(query.get("index") or _es_index(intent) or "")
+        base = str((connection or {}).get("config", {}).get("index") or "")
+        if index and index != base:
+            overrides = {"index": index}
+        fields = _explicit_fields(query)
+    elif source_type == "rest_api":
+        path = str(query.get("path") or "").strip()
+        overrides = {"path": path}
+        if query.get("method"):
+            overrides["method"] = str(query.get("method")).upper()
+        query_config = {}
+        if query.get("response_path"):
+            query_config["response_path"] = query.get("response_path")
+        if isinstance(query.get("body"), dict):
+            query_config["body"] = query.get("body")
+        fields = _explicit_fields(query)
+    elif source_type == "prometheus":
+        connection_config = {"url": _url_address(intent).rstrip("/"), "auth_type": _auth_type(intent)}
+        if _auth_type(intent) == "basic":
+            connection_config["username"] = intent.get("username")
+            connection_config["password"] = intent.get("password")
+        params = _prometheus_params()
+        fields = [name for name, _type, _title in _PROMETHEUS_FIELDS]
+        for extra in _explicit_fields(query):
+            if extra not in fields:
+                fields.append(extra)
+    else:
+        rest_api = str(query.get("rest_api") or "").strip()
+        namespace_ids = [] if namespace is None else [namespace.id]
+        fields = _explicit_fields(query)
+    charts = _charts(source_type, query, fields)
+    widget = {
+        "widget_key": query["widget_key"],
+        "chart_type": str(query.get("chart_type") or ("line" if source_type == "prometheus" else "single")),
+        "params": _prometheus_widget_params(query) if source_type == "prometheus" else [],
+        "fields": fields,
+    }
+    label = _source_label(source_type, intent, query, connection)
+    return {
+        "name": _fresh_source_name(label, rest_api, reserved_names),
+        "source_type": source_type,
+        "rest_api": rest_api,
+        "query_config": query_config,
+        "connection_config": connection_config,
+        "connection_overrides": overrides,
+        "params": params,
+        "chart_type": charts,
+        "field_schema": _field_schema(fields, source_type),
+        "namespace_ids": namespace_ids,
+        "widgets": [widget],
+    }
+
+
+def _stage_update(source, query) -> dict:
+    source_type = source.source_type
+    overrides = dict(source.connection_overrides or {})
+    query_config = dict(source.query_config or {})
+    if source_type in {"mysql", "postgresql"}:
+        query_config = {"sql": str(query.get("sql") or "").strip()}
+        fields = _explicit_fields(query) or _sql_fields(query_config["sql"])
+    elif source_type == "elasticsearch":
+        query_config = {"body": query.get("body")}
+        fields = _explicit_fields(query) or _schema_names(source)
+    elif source_type == "rest_api":
+        if query.get("path"):
+            overrides["path"] = str(query.get("path")).strip()
+        if query.get("method"):
+            overrides["method"] = str(query.get("method")).upper()
+        query_config = dict(query_config)
+        if query.get("response_path"):
+            query_config["response_path"] = query.get("response_path")
+        if isinstance(query.get("body"), dict):
+            query_config["body"] = query.get("body")
+        fields = _explicit_fields(query) or _schema_names(source)
+    else:
+        fields = _explicit_fields(query) or _schema_names(source)
+    charts = _charts(source_type, query, fields)
+    return {
+        "mode": "update",
+        "source_id": source.id,
+        "query_config": query_config,
+        "connection_overrides": overrides,
+        "field_schema": _field_schema(fields, source_type),
+        "chart_type": charts,
+        "widgets": [
+            {
+                "widget_key": query["widget_key"],
+                "chart_type": str(query.get("chart_type") or "single"),
+                "params": [],
+                "fields": fields,
+            }
+        ],
+        "source_name": source.name,
+        "source_type": source_type,
+    }
+
+
+def _express(source_type, intent, query, sources, namespace):
+    key = _intent_address_key(source_type, intent)
+    wanted = _query_key(
+        source_type,
+        query,
+        _query_overrides(source_type, intent, query),
+        _query_config_of(source_type, query),
+        str(query.get("rest_api") or ""),
+    )
+    found = []
+    for source in sources:
+        if source.source_type != source_type:
+            continue
+        if source_type == "nats":
+            if str(source.rest_api or "") != str(query.get("rest_api") or ""):
+                continue
+            if namespace is not None and namespace.id not in {item.id for item in source.namespaces.all()}:
+                continue
+            found.append(source)
+            continue
+        if _source_address_key(source) != key:
+            continue
+        if source_type in _WIDGET_QUERY_TYPES:
+            found.append(source)
+            continue
+        if _model_query_key(source) == wanted:
+            found.append(source)
+    selected = _selected_id(intent)
+    if selected is not None:
+        picked = [item for item in found if item.id == selected]
+        if picked:
+            return picked
+    return found
+
+
+def _identity_missing(intent, queries) -> list[str]:
+    source_type = str(intent.get("source_type") or "")
+    missing = []
+    if source_type in {"mysql", "postgresql"}:
+        address = _db_address(intent)
+        if not address.get("host"):
+            missing.append("host")
+        if address.get("port") in (None, ""):
+            missing.append("port")
+        if not any(str(item.get("sql") or "").strip() for item in queries):
+            missing.append("sql")
+    elif source_type == "prometheus":
+        if not _url_address(intent):
+            missing.append("address")
+        if not any(str(item.get("query") or "").strip() for item in queries):
+            missing.append("query")
+    elif source_type == "rest_api":
+        if not _url_address(intent):
+            missing.append("address")
+        if not any(str(item.get("path") or "").strip() for item in queries):
+            missing.append("path")
+    elif source_type == "elasticsearch":
+        if not _url_address(intent):
+            missing.append("address")
+        if not _es_index(intent) and not any(str(item.get("index") or "").strip() for item in queries):
+            missing.append("index")
+        if not any(isinstance(item.get("body"), dict) and item.get("body") for item in queries):
+            missing.append("query")
+    elif source_type == "nats":
+        if not any(str(item.get("rest_api") or "").strip() for item in queries):
+            missing.append("rest_api")
+        if intent.get("namespace") in (None, ""):
+            missing.append("namespace")
+    return _ordered(missing)
+
+
+def _create_missing(source_type, intent, queries, team_id) -> list[str]:
+    missing = []
+    if source_type in {"mysql", "postgresql"}:
+        existing = _find_connection(source_type, _intent_address_key(source_type, intent), team_id)
+        address = _db_address(intent)
+        if existing is None:
+            if not address.get("database") and not any(str(item.get("database") or "").strip() for item in queries):
+                missing.append("database")
+            if not str(intent.get("username") or "").strip():
+                missing.append("username")
+            if not str(intent.get("password") or "").strip():
+                missing.append("password")
+    elif source_type in {"prometheus", "rest_api", "elasticsearch"}:
+        missing.extend(_partial_basic_auth(intent))
+        if source_type == "elasticsearch" and str(intent.get("auth_type") or "") == "api_key" and not str(intent.get("api_key") or "").strip():
+            missing.append("password")
+    return _ordered(missing)
+
+
+def _partial_basic_auth(intent) -> list[str]:
+    username = str(intent.get("username") or "").strip()
+    password = str(intent.get("password") or "").strip()
+    auth_type = str(intent.get("auth_type") or "")
+    if auth_type == "basic" or username or password:
+        missing = []
+        if not username:
+            missing.append("username")
+        if not password:
+            missing.append("password")
+        return missing
+    return []
+
+
+def _preview(plan) -> dict:
+    if plan.get("mode") == "update":
+        return {
+            "connections": [],
+            "sources": [
+                {
+                    "name": plan.get("source_name"),
+                    "source_type": plan.get("source_type"),
+                    "query": displayable_query(
+                        {
+                            "source_type": plan.get("source_type"),
+                            "query_config": plan.get("query_config") or {},
+                            "connection_overrides": plan.get("connection_overrides") or {},
+                            "params": [],
+                            "rest_api": "",
+                        }
+                    ),
+                    "action": "update",
+                }
+            ],
+        }
+    connection = plan.get("connection")
+    connections = []
+    if connection:
+        redacted = _redact(connection.get("config") or {})
+        connections.append(
+            {
+                "name": connection.get("name"),
+                "connection_type": connection.get("connection_type"),
+                "address": _address_text(connection.get("connection_type"), redacted),
+                "username": redacted.get("username") or "",
+                "password": SENSITIVE_PLACEHOLDER if (connection.get("config") or {}).get("password") else "",
+                "reused": bool(connection.get("id")),
+            }
+        )
+    sources = []
+    for item in plan.get("sources") or []:
+        shown = []
+        for widget in item.get("widgets") or [{}]:
+            text = displayable_query(
+                {
+                    "source_type": item.get("source_type"),
+                    "query_config": item.get("query_config") or {},
+                    "params": widget.get("params") or item.get("params") or [],
+                    "connection_overrides": item.get("connection_overrides") or {},
+                    "rest_api": item.get("rest_api") or "",
+                }
+            )
+            if text and text not in shown:
+                shown.append(text)
+        sources.append(
+            {
+                "name": item.get("name"),
+                "source_type": item.get("source_type"),
+                "query": " | ".join(shown),
+                "action": "create",
+            }
+        )
+    return {"connections": connections, "sources": sources}
+
+
+def _reuse_widget(query, source) -> dict:
+    fields = _schema_names(source)
+    if source.source_type == "prometheus":
+        fields = fields or [name for name, _type, _title in _PROMETHEUS_FIELDS]
+    return {
+        "widget_key": query["widget_key"],
+        "dataSource": source.id,
+        "chartType": str(query.get("chart_type") or ("line" if source.source_type == "prometheus" else "single")),
+        "dataSourceParams": _prometheus_widget_params(query) if source.source_type == "prometheus" else [],
+        "fields": fields,
+    }
+
+
+def _choice(source) -> dict:
+    return {"id": source.id, "name": source.name, "query": displayable_query(_source_dict(source))}
+
+
+def _public_source(source) -> dict:
+    return {
+        "id": source.id,
+        "name": source.name,
+        "query": displayable_query(_source_dict(source)),
+        "connection_id": source.connection_id,
+        "created": False,
+    }
+
+
+def _emit(
+    state, actor, team_id, *, action, message, secrets, missing=None, choices=None, preview=None, widgets=None, connections=None, sources=None
+) -> dict:
+    public = {
+        "action": action,
+        "message": message,
+        "missing": list(missing or []),
+        "choices": list(choices or []),
+        "preview": preview,
+        "widgets": list(widgets or []),
+        "connections": list(connections or []),
+        "sources": list(sources or []),
+    }
+    public = _scrub_value(public, secrets)
+    token = _dump_ledger(actor, team_id, state)
+    if any(secret and secret in token for secret in secrets):
+        public["action"] = "save_failed"
+        public["message"] = "无法安全展示将保存的内容，没有保存。"
+        public["widgets"] = []
+        public["preview"] = None
+        token = _dump_ledger(actor, team_id, _empty_state())
+    public["ledger"] = token
+    return public
+
+
+def _empty_state():
+    return {"staged": None, "staged_utterance": "", "disclosed_ids": [], "created_source_ids": []}
+
+
+def _load_ledger(token, actor, team_id) -> dict:
+    state = _empty_state()
+    if not token:
+        return state
+    try:
+        payload = signing.loads(str(token), salt=_LEDGER_SALT, max_age=_LEDGER_MAX_AGE)
+        if payload.get("user") != getattr(actor, "username", None) or payload.get("domain") != getattr(actor, "domain", None):
+            return state
+        if payload.get("team_id") != team_id:
+            return state
+        body = _open(payload.get("body") or {})
+    except Exception as exc:
+        logger.warning("event=dashboard_origin_ledger_rejected failed_stage=ledger error_type=%s", type(exc).__name__)
+        return state
+    if not isinstance(body, dict):
+        return state
+    state["staged"] = body.get("staged")
+    state["staged_utterance"] = str(body.get("staged_utterance") or "")
+    state["disclosed_ids"] = [int(item) for item in body.get("disclosed_ids") or [] if str(item).isdigit() or isinstance(item, int)]
+    state["created_source_ids"] = [int(item) for item in body.get("created_source_ids") or [] if isinstance(item, int) or str(item).isdigit()]
+    return state
+
+
+def _dump_ledger(actor, team_id, state) -> str:
+    payload = {
+        "user": getattr(actor, "username", ""),
+        "domain": getattr(actor, "domain", ""),
+        "team_id": team_id,
+        "body": _seal(state),
+    }
+    return signing.dumps(payload, salt=_LEDGER_SALT)
+
+
+def _seal(value):
+    from apps.operation_analysis.services.data_connection.config_crypto import encrypt_secret
+
+    if isinstance(value, list):
+        return [_seal(item) for item in value]
+    if isinstance(value, dict):
+        sealed = {}
+        for key, item in value.items():
+            if is_sensitive_field_name(key) and isinstance(item, str) and item not in ("", SENSITIVE_PLACEHOLDER):
+                sealed[key] = encrypt_secret(item)
+            else:
+                sealed[key] = _seal(item)
+        return sealed
+    return value
+
+
+def _open(value):
+    from apps.operation_analysis.services.data_connection.config_crypto import decrypt_secret
+
+    if isinstance(value, list):
+        return [_open(item) for item in value]
+    if isinstance(value, dict):
+        opened = {}
+        for key, item in value.items():
+            if is_sensitive_field_name(key) and isinstance(item, str):
+                opened[key] = decrypt_secret(item)
+            else:
+                opened[key] = _open(item)
+        return opened
+    return value
+
+
+def _visible_sources(group_ids):
+    from apps.core.utils.viewset_utils import build_json_membership_query
+    from apps.operation_analysis.common.datasource_visibility import expand_datasource_org_query
+    from apps.operation_analysis.models.datasource_models import DataSourceAPIModel
+
+    ids = []
+    for item in group_ids or []:
+        if isinstance(item, int) and item > 0 and item not in ids:
+            ids.append(item)
+    if not ids:
+        return DataSourceAPIModel.objects.none()
+    membership = build_json_membership_query(DataSourceAPIModel.objects.all(), "groups", ids)
+    visible = expand_datasource_org_query(membership, include_all_builtins=False)
+    return DataSourceAPIModel.objects.filter(visible).select_related("connection").prefetch_related("namespaces").order_by("id")
+
+
+def _find_connection(source_type, key, team_id):
+    from apps.core.utils.viewset_utils import build_json_membership_query
+    from apps.operation_analysis.models.datasource_models import DataConnection
+
+    typed = DataConnection.objects.filter(connection_type=source_type)
+    rows = typed.filter(build_json_membership_query(typed, "groups", [team_id])).order_by("id")
+    for row in rows:
+        if _connection_key(row.connection_type, _decrypt(row.config or {})) == key:
+            return row
+    return None
+
+
+def _connection_config(source_type, intent, pending) -> dict:
+    if source_type in {"mysql", "postgresql"}:
+        address = _db_address(intent)
+        return {
+            "host": address["host"],
+            "port": int(address["port"]),
+            "database": address["database"] or str(pending[0].get("database") or ""),
+            "username": intent.get("username"),
+            "password": intent.get("password"),
+        }
+    if source_type == "rest_api":
+        return {"base_url": _url_address(intent).rstrip("/")}
+    index = _es_index(intent) or str(pending[0].get("index") or "")
+    config = {"url": _url_address(intent).rstrip("/"), "auth_type": _auth_type(intent), "index": index}
+    if config["auth_type"] == "basic":
+        config["username"] = intent.get("username")
+        config["password"] = intent.get("password")
+    if config["auth_type"] == "api_key":
+        config["api_key"] = intent.get("api_key")
+    return config
+
+
+def _intent_address_key(source_type, intent):
+    if source_type == "prometheus":
+        return ("prometheus", _norm_url(_url_address(intent)))
+    if source_type == "nats":
+        return ("nats",)
+    if source_type in {"mysql", "postgresql"}:
+        address = _db_address(intent)
+        return (source_type, str(address.get("host") or "").lower(), int(address["port"]))
+    return (source_type, _norm_url(_url_address(intent)))
+
+
+def _source_address_key(source):
+    if source.source_type == "prometheus":
+        return ("prometheus", _norm_url(str((source.connection_config or {}).get("url") or "")))
+    if source.source_type == "nats":
+        return ("nats",)
+    if getattr(source, "connection_id", None) and getattr(source, "connection", None) is not None:
+        config = _decrypt(source.connection.config or {})
+        return _connection_key(source.connection.connection_type, config)
+    return _connection_key(source.source_type, source.connection_config or {})
+
+
+def _connection_key(connection_type, config):
+    config = config if isinstance(config, dict) else {}
+    if connection_type in {"mysql", "postgresql"}:
+        host = str(config.get("host") or "").strip().lower()
+        port = config.get("port")
+        if not host or port in (None, ""):
+            return None
+        return (connection_type, host, int(port))
+    if connection_type == "rest_api":
+        return ("rest_api", _norm_url(str(config.get("base_url") or config.get("url") or "")))
+    if connection_type == "elasticsearch":
+        return ("elasticsearch", _norm_url(str(config.get("url") or "")))
+    if connection_type == "prometheus":
+        return ("prometheus", _norm_url(str(config.get("url") or "")))
+    return None
+
+
+def _query_key(source_type, query, overrides, query_config, rest_api):
+    if source_type in _WIDGET_QUERY_TYPES:
+        return ("prometheus",)
+    if source_type in {"mysql", "postgresql"}:
+        database = str(overrides.get("database") or "")
+        return (source_type, database, _norm_sql(str(query_config.get("sql") or query.get("sql") or "")))
+    if source_type == "elasticsearch":
+        body = query_config.get("body") if isinstance(query_config.get("body"), dict) else query.get("body")
+        index = str(overrides.get("index") or query.get("index") or "")
+        return ("elasticsearch", index, _canonical(body or {}))
+    if source_type == "rest_api":
+        path = str(overrides.get("path") or query.get("path") or "")
+        method = str(overrides.get("method") or query.get("method") or "GET").upper()
+        response_path = str(query_config.get("response_path") or query.get("response_path") or "")
+        body = query_config.get("body") if isinstance(query_config.get("body"), dict) else query.get("body") or {}
+        return ("rest_api", path, method, response_path, _canonical(body if isinstance(body, dict) else {}))
+    return ("nats", str(rest_api or query.get("rest_api") or ""))
+
+
+def _model_query_key(source):
+    return _query_key(source.source_type, {}, source.connection_overrides or {}, source.query_config or {}, source.rest_api or "")
+
+
+def _query_overrides(source_type, intent, query):
+    if source_type == "rest_api":
+        overrides = {"path": str(query.get("path") or "").strip()}
+        if query.get("method"):
+            overrides["method"] = str(query.get("method")).upper()
+        return overrides
+    if source_type == "elasticsearch":
+        index = str(query.get("index") or _es_index(intent) or "")
+        return {"index": index} if index else {}
+    if source_type in {"mysql", "postgresql"}:
+        database = str(query.get("database") or "")
+        address_database = str(_db_address(intent).get("database") or "")
+        if database and database != address_database:
+            return {"database": database}
+        return {}
+    return {}
+
+
+def _query_config_of(source_type, query):
+    if source_type in {"mysql", "postgresql"}:
+        return {"sql": str(query.get("sql") or "").strip()}
+    if source_type == "elasticsearch":
+        return {"body": query.get("body")}
+    if source_type == "rest_api":
+        config = {}
+        if query.get("response_path"):
+            config["response_path"] = query.get("response_path")
+        if isinstance(query.get("body"), dict):
+            config["body"] = query.get("body")
+        return config
+    return {}
+
+
+def _intent_from_source(source, intent, query):
+    copied = dict(intent)
+    copied["source_type"] = source.source_type
+    if source.connection_id and source.connection is not None:
+        config = _decrypt(source.connection.config or {})
+        if source.source_type in {"mysql", "postgresql"}:
+            copied["address"] = {"host": config.get("host"), "port": config.get("port"), "database": config.get("database")}
+            copied["username"] = config.get("username")
+            copied["password"] = config.get("password")
+        elif source.source_type == "rest_api":
+            copied["address"] = {"base_url": config.get("base_url") or config.get("url")}
+        elif source.source_type == "elasticsearch":
+            copied["address"] = {"url": config.get("url"), "index": config.get("index")}
+            copied["auth_type"] = config.get("auth_type") or "none"
+            copied["username"] = config.get("username")
+            copied["password"] = config.get("password")
+            copied["api_key"] = config.get("api_key")
+    return copied
+
+
+def _namespace(intent):
+    from apps.operation_analysis.models.datasource_models import NameSpace
+
+    raw = intent.get("namespace")
+    if isinstance(raw, int) or (isinstance(raw, str) and raw.strip().isdigit()):
+        found = NameSpace.objects.filter(pk=int(raw)).first()
+    else:
+        text = str(raw or "").strip()
+        found = NameSpace.objects.filter(name=text).first() or NameSpace.objects.filter(namespace=text).first()
+    if found is None:
+        return None, True
+    return found, False
+
+
+def _namespace_choices():
+    from apps.operation_analysis.models.datasource_models import NameSpace
+
+    return [{"id": item.id, "name": item.name, "query": item.namespace} for item in NameSpace.objects.order_by("id")]
+
+
+def _first_namespace(source):
+    return source.namespaces.order_by("id").first()
+
+
+def _queries(intent) -> list[dict]:
+    raw = intent.get("queries")
+    if not isinstance(raw, list):
+        return []
+    items = []
+    for index, item in enumerate(raw[:20]):
+        if not isinstance(item, dict):
+            continue
+        copied = dict(item)
+        copied["widget_key"] = str(copied.get("widget_key") or f"widget-{index + 1}")
+        items.append(copied)
+    return items
+
+
+def _charts(source_type, query, fields) -> list[str]:
+    chart = str(query.get("chart_type") or ("line" if source_type == "prometheus" else "single"))
+    charts = [chart]
+    if source_type == "prometheus":
+        for item in _PROMETHEUS_CHARTS:
+            if item not in charts:
+                charts.append(item)
+    elif not fields and not ({*charts} & {"line", "bar"}):
+        charts.append("line")
+    return charts
+
+
+def _field_schema(fields, source_type):
+    rows = []
+    for name in fields:
+        if source_type == "prometheus" and name == "value":
+            rows.append({"key": name, "type": "number", "title": "值"})
+        elif source_type == "prometheus" and name == "name":
+            rows.append({"key": name, "type": "string", "title": "时间"})
+        elif source_type == "prometheus" and name == "series":
+            rows.append({"key": name, "type": "string", "title": "序列"})
+        else:
+            rows.append({"key": name, "type": "string", "title": name})
+    return rows
+
+
+def _prometheus_params():
+    return [
+        {"name": "query", "alias_name": "查询", "type": "string", "filterType": "params", "required": False},
+        {"name": "time_range", "alias_name": "时间范围", "type": "string", "filterType": "params", "required": False},
+        {"name": "step", "alias_name": "步长", "type": "string", "filterType": "params", "required": False},
+    ]
+
+
+def _prometheus_widget_params(query) -> list[dict]:
+    rows = []
+    for name in ("query", "time_range", "step"):
+        if query.get(name) not in (None, ""):
+            rows.append({"name": name, "type": "string", "filterType": "params", "value": query.get(name)})
+    return rows
+
+
+def _explicit_fields(query) -> list[str]:
+    raw = query.get("fields")
+    if not isinstance(raw, list):
+        return []
+    names = []
+    for item in raw:
+        if isinstance(item, str) and _FIELD_RE.fullmatch(item) and item not in names:
+            names.append(item)
+    return names
+
+
+def _sql_fields(sql: str) -> list[str]:
+    match = _SELECT_RE.search(sql or "")
+    if not match:
+        return []
+    chunk = match.group("cols").strip()
+    if chunk == "*":
+        return []
+    names = []
+    for part in chunk.split(","):
+        token = re.split(r"\s+as\s+", part.strip(), flags=re.I)[-1]
+        token = token.split()[-1].split(".")[-1].strip('`"[]')
+        if _FIELD_RE.fullmatch(token) and token not in names:
+            names.append(token)
+    return names
+
+
+def _schema_names(source) -> list[str]:
+    names = []
+    for item in source.field_schema or []:
+        if isinstance(item, dict):
+            name = str(item.get("key") or item.get("name") or "").strip()
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
+def _db_address(intent) -> dict:
+    raw = intent.get("address")
+    host = ""
+    port = None
+    database = ""
+    if isinstance(raw, dict):
+        host = str(raw.get("host") or "").strip()
+        port = raw.get("port")
+        database = str(raw.get("database") or "").strip()
+    elif isinstance(raw, str):
+        match = _DB_ADDRESS_RE.fullmatch(raw.strip())
+        if match:
+            host = match.group("host")
+            port = int(match.group("port"))
+            database = match.group("database")
+        else:
+            host = raw.strip()
+    if port not in (None, ""):
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            port = None
+    return {"host": host, "port": port, "database": database}
+
+
+def _url_address(intent) -> str:
+    raw = intent.get("address")
+    if isinstance(raw, dict):
+        return str(raw.get("url") or raw.get("base_url") or "").strip()
+    return str(raw or "").strip()
+
+
+def _es_index(intent) -> str:
+    raw = intent.get("address")
+    if isinstance(raw, dict) and raw.get("index"):
+        return str(raw.get("index")).strip()
+    return str(intent.get("index") or "").strip()
+
+
+def _auth_type(intent) -> str:
+    named = str(intent.get("auth_type") or "").lower()
+    if named:
+        return named
+    if intent.get("api_key"):
+        return "api_key"
+    if intent.get("username") or intent.get("password"):
+        return "basic"
+    return "none"
+
+
+def _norm_url(value: str) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    parts = urlsplit(raw)
+    host = (parts.hostname or "").lower()
+    if not host:
+        return raw.rstrip("/").lower()
+    port = f":{parts.port}" if parts.port else ""
+    path = parts.path.rstrip("/")
+    return f"{parts.scheme.lower()}://{host}{port}{path}"
+
+
+def _norm_sql(sql: str) -> str:
+    return re.sub(r"\s+", " ", str(sql or "").strip()).casefold()
+
+
+def _canonical(value) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _address_text(connection_type, config) -> str:
+    config = config if isinstance(config, dict) else {}
+    if connection_type in {"mysql", "postgresql"}:
+        return f"{config.get('host')}:{config.get('port')}/{config.get('database')}"
+    if connection_type == "rest_api":
+        return str(config.get("base_url") or config.get("url") or "")
+    return str(config.get("url") or "")
+
+
+def _source_label(source_type, intent, query, connection) -> str:
+    if connection:
+        label = _address_text(connection.get("connection_type"), connection.get("config") or {})
+    elif source_type == "prometheus":
+        label = _url_address(intent)
+    else:
+        label = str(query.get("rest_api") or source_type)
+    if source_type == "elasticsearch" and isinstance(query.get("body"), dict):
+        query_text = _canonical(query.get("body"))
+    else:
+        query_text = str(query.get("sql") or query.get("path") or query.get("rest_api") or query.get("query") or "")
+    return f"{source_type} {label} {query_text}".strip()
+
+
+def _fresh_source_name(base, rest_api, reserved=None) -> str:
+    from apps.operation_analysis.models.datasource_models import DataSourceAPIModel
+
+    cleaned = re.sub(r"\s+", " ", base).strip()[:80] or "数据源"
+    name = cleaned
+    suffix = 2
+    taken = reserved if isinstance(reserved, set) else set()
+    while name in taken or DataSourceAPIModel.objects.filter(name=name, rest_api=rest_api or "").exists():
+        name = f"{cleaned[:70]}-{suffix}"
+        suffix += 1
+    taken.add(name)
+    return name
+
+
+def _fresh_connection_name(base) -> str:
+    from apps.operation_analysis.models.datasource_models import DataConnection
+
+    cleaned = re.sub(r"\s+", " ", base).strip()[:80] or "连接"
+    name = cleaned
+    suffix = 2
+    while DataConnection.objects.filter(name=name).exists():
+        name = f"{cleaned[:70]}-{suffix}"
+        suffix += 1
+    return name
+
+
+def _decrypt(config):
+    from apps.operation_analysis.services.data_connection.config_crypto import decrypt_connection_config
+
+    if not isinstance(config, dict):
+        return {}
+    try:
+        return decrypt_connection_config(config)
+    except Exception as exc:
+        logger.warning("event=dashboard_origin_decrypt_failed failed_stage=decrypt error_type=%s", type(exc).__name__)
+        return {}
+
+
+def _redact(config):
+    from apps.operation_analysis.serializers.datasource_serializers import redact_sensitive_config
+
+    return redact_sensitive_config(config if isinstance(config, dict) else {})
+
+
+def _source_dict(source) -> dict:
+    return {
+        "source_type": source.source_type,
+        "query_config": source.query_config or {},
+        "params": source.params or [],
+        "connection_overrides": source.connection_overrides or {},
+        "rest_api": source.rest_api or "",
+    }
+
+
+def _selected_id(intent):
+    raw = intent.get("selected_source_id")
+    if raw in (None, ""):
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _unique_sources(pairs):
+    seen = set()
+    sources = []
+    for _, source in pairs:
+        if source.id in seen:
+            continue
+        seen.add(source.id)
+        sources.append(source)
+    return sources
+
+
+def _ordered(missing) -> list[str]:
+    rank = {name: index for index, name in enumerate(_MISSING_ORDER)}
+    unique = []
+    for item in missing:
+        if item not in unique:
+            unique.append(item)
+    return sorted(unique, key=lambda item: rank.get(item, 100))
+
+
+def _ask_message(missing) -> str:
+    labels = [_MISSING_LABELS.get(item, item) for item in missing]
+    return f"还缺{'、'.join(labels)}。不会猜测，也没有保存。"
+
+
+def _is_confirm(text: str) -> bool:
+    return bool(_CONFIRM_RE.fullmatch(text.strip()))
+
+
+def _is_cancel(text: str) -> bool:
+    return bool(_CANCEL_RE.fullmatch(text.strip()))
+
+
+def _secrets(*values) -> list[str]:
+    found = []
+
+    def walk(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if is_sensitive_field_name(key) and isinstance(item, str) and item not in ("", SENSITIVE_PLACEHOLDER):
+                    if item not in found:
+                        found.append(item)
+                else:
+                    walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    for value in values:
+        walk(value)
+    return found
+
+
+def _scrub(text, secrets) -> str:
+    cleaned = str(text or "")
+    for secret in secrets:
+        if secret:
+            cleaned = cleaned.replace(secret, SENSITIVE_PLACEHOLDER)
+    return cleaned
+
+
+def _scrub_value(value, secrets):
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, SENSITIVE_PLACEHOLDER)
+    return json.loads(text)
+
+
+def _response_text(response) -> str:
+    data = getattr(response, "data", None)
+    if data in (None, ""):
+        content = getattr(response, "content", b"") or b""
+        if isinstance(content, bytes):
+            content = content.decode("utf-8", errors="replace")
+        text = content.strip() or f"HTTP {getattr(response, 'status_code', '')}"
+    else:
+        try:
+            text = json.dumps(data, ensure_ascii=False, default=str)
+        except TypeError:
+            text = str(data)
+    codes = []
+
+    def walk(value):
+        code = getattr(value, "code", None)
+        if isinstance(code, str) and code not in codes:
+            codes.append(code)
+        if isinstance(value, dict):
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(data)
+    if codes:
+        text = f"{text} {' '.join(codes)}"
+    return text
+
+
+def _collect_datasource_ids(node, found=None) -> set[int]:
+    if found is None:
+        found = set()
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in _CANVAS_ID_KEYS:
+                try:
+                    parsed = int(value)
+                except (TypeError, ValueError):
+                    parsed = 0
+                if parsed > 0:
+                    found.add(parsed)
+            else:
+                _collect_datasource_ids(value, found)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_datasource_ids(item, found)
+    return found
