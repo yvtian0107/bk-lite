@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import type { DashboardLayoutItem, UnifiedFilterDefinition } from '@/app/ops-analysis/types/dashBoard';
 import { applyDashboardProposal, proposalTargetsDashboard } from '../applyDashboardProposal';
+import { buildDashboardGridStackLayout } from '../dashboardGridStack';
 
 const allocateId = (preferred: string | undefined, used: Set<string>) => {
   if (preferred && !used.has(preferred)) return preferred;
@@ -2306,6 +2307,39 @@ test('keeps groups until the proposal renames, creates, assigns or removes one',
   assert.equal(dissolved.layout.find((item) => item.i === 'card-1' && 'groupId' in item)?.groupId, null);
 });
 
+test('removes a group when its id is marked removed in layout and keeps the chart', () => {
+  const result = applyDashboardProposal({
+    layout: layout(),
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [
+        { i: 'group-1', removed: true },
+        {
+          i: 'card-1',
+          groupId: null,
+          x: 0,
+          y: 0,
+          w: 12,
+          h: 4,
+          valueConfig: {
+            chartType: 'single',
+            dataSource: 23,
+            selectedFields: ['value'],
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.layout.some((item) => item.i === 'group-1'), false);
+  const card = result.layout.find((item) => item.i === 'card-1');
+  assert.equal(card && 'groupId' in card ? card.groupId : 'missing', null);
+});
+
 test('leaves an explicit 12-column width in place and defaults a missing width to 8', () => {
   const result = applyDashboardProposal({
     layout: [],
@@ -3310,6 +3344,551 @@ test('drops a component switch written on a filter and keeps its options', () =>
     ? filter.inputConfig.componentSwitch
     : undefined, undefined);
   assert.ok(result.skips?.some((skip) => skip.reason === 'component-switch-unsupported' && skip.name === '机房'));
+});
+
+test('keeps an existing chart in place when an overlay update omits geometry', () => {
+  const result = applyDashboardProposal({
+    layout: [{
+      i: 'chart_overlay_1',
+      x: 0,
+      y: 2,
+      w: 24,
+      h: 10,
+      groupId: 'group-1',
+      name: '工单处理与开发修复叠加趋势',
+      valueConfig: {
+        chartType: 'line',
+        dataSource: 224,
+        dimensionField: '月份名称',
+        valueFields: ['新建工单数'],
+        overlayFields: ['开发修复'],
+      },
+    }, {
+      i: 'group-1',
+      itemType: 'group',
+      x: 0,
+      y: 0,
+      w: 24,
+      h: 2,
+      name: '图表',
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'chart_overlay_1',
+        name: '工单处理与开发修复叠加趋势',
+        valueConfig: {
+          chartType: 'line',
+          dataSource: 224,
+          dimensionField: '月份名称',
+          valueFields: ['新建工单数'],
+          overlayFields: ['开发修复', '产品缺陷'],
+          stackBars: true,
+        },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const chart = result.layout.find((item) => item.i === 'chart_overlay_1');
+  assert.equal(chart?.x, 0);
+  assert.equal(chart?.y, 2);
+  assert.equal(chart?.w, 24);
+  assert.equal(chart?.h, 10);
+  assert.equal(chart && 'groupId' in chart ? chart.groupId : 'missing', 'group-1');
+  assert.equal(chart && 'valueConfig' in chart ? chart.valueConfig?.stackBars : undefined, true);
+});
+
+test('places a new chart below existing ones when the proposal omits coordinates', () => {
+  const result = applyDashboardProposal({
+    layout: [{
+      i: 'chart_overlay_1',
+      x: 0,
+      y: 0,
+      w: 24,
+      h: 10,
+      valueConfig: { chartType: 'line', dataSource: 224, dimensionField: '月份名称', valueField: '新建工单数' },
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'chart_new',
+        valueConfig: { chartType: 'bar', dataSource: 224, dimensionField: '月份名称', valueField: '开发修复' },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const kept = result.layout.find((item) => item.i === 'chart_overlay_1');
+  const created = result.layout.find((item) => item.i === 'chart_new');
+  assert.equal(kept?.w, 24);
+  assert.equal(kept?.h, 10);
+  assert.equal(created?.x, 0);
+  assert.equal(created?.y, 10);
+  assert.equal(created?.w, 8);
+});
+
+test('writes an explicit width and height back onto the existing chart', () => {
+  const result = applyDashboardProposal({
+    layout: [{
+      i: 'chart_overlay_1',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 4,
+      groupId: 'group-1',
+      valueConfig: { chartType: 'line', dataSource: 224, dimensionField: '月份名称', valueField: '新建工单数' },
+    }, {
+      i: 'group-1',
+      itemType: 'group',
+      x: 0,
+      y: 0,
+      w: 24,
+      h: 2,
+      name: '图表',
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{
+        i: 'chart_overlay_1',
+        x: 0,
+        y: 0,
+        w: 24,
+        h: 10,
+        groupId: 'group-1',
+        valueConfig: { chartType: 'line', dataSource: 224, dimensionField: '月份名称', valueField: '新建工单数' },
+      }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const chart = result.layout.find((item) => item.i === 'chart_overlay_1');
+  assert.equal(chart?.w, 24);
+  assert.equal(chart?.h, 10);
+  assert.equal(chart && 'groupId' in chart ? chart.groupId : 'missing', 'group-1');
+});
+
+const rectanglesOverlap = (
+  left: { x: number; y: number; w: number; h: number },
+  right: { x: number; y: number; w: number; h: number },
+) => left.x < right.x + right.w
+  && right.x < left.x + left.w
+  && left.y < right.y + right.h
+  && right.y < left.y + left.h;
+
+test('new groups keep each member row and do not cover one another', () => {
+  const result = applyDashboardProposal({
+    layout: [
+      { i: 'kpi-a', x: 0, y: 0, w: 4, h: 4, name: '监控对象总数', valueConfig: { chartType: 'single', dataSource: 11 } },
+      { i: 'kpi-b', x: 4, y: 0, w: 4, h: 4, name: '监控实例总数', valueConfig: { chartType: 'single', dataSource: 11 } },
+      { i: 'kpi-c', x: 8, y: 0, w: 4, h: 4, name: '采集插件总数', valueConfig: { chartType: 'single', dataSource: 11 } },
+      { i: 'dist', x: 12, y: 12, w: 12, h: 10, name: '监控告警分布', valueConfig: { chartType: 'pie', dataSource: 181 } },
+      { i: 'rank', x: 0, y: 22, w: 12, h: 10, name: '监控实例告警排行', valueConfig: { chartType: 'bar', dataSource: 110 } },
+      { i: 'top', x: 12, y: 22, w: 12, h: 10, name: '监控异常严重度 TOP5', valueConfig: { chartType: 'table', dataSource: 151 } },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      groups: [{ i: 'g-kpi', name: '核心指标' }, { i: 'g-alert', name: '告警分析' }],
+      layout: [
+        { i: 'kpi-a', groupId: 'g-kpi' },
+        { i: 'kpi-b', groupId: 'g-kpi' },
+        { i: 'kpi-c', groupId: 'g-kpi' },
+        { i: 'dist', groupId: 'g-alert' },
+        { i: 'rank', groupId: 'g-alert' },
+        { i: 'top', groupId: 'g-alert' },
+      ],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const at = (id: string) => result.layout.find((item) => item.i === id);
+  const kpi = at('g-kpi');
+  const alert = at('g-alert');
+  const cards = ['kpi-a', 'kpi-b', 'kpi-c'].map(at);
+  const charts = ['dist', 'rank', 'top'].map(at);
+  assert.equal(kpi?.y, 0);
+  assert.equal(cards[0]?.y, 2);
+  assert.equal(cards[1]?.y, 2);
+  assert.equal(cards[2]?.y, 2);
+  assert.equal(cards[0]?.x, 0);
+  assert.equal(cards[1]?.x, 4);
+  assert.equal(cards[2]?.x, 8);
+  assert.equal(alert?.y, 6);
+  assert.equal(at('rank')?.x, 0);
+  assert.equal(at('dist')?.x, 12);
+  assert.equal(at('top')?.x, 12);
+  assert.equal(at('dist')?.y, 8);
+  assert.equal(at('rank')?.y, 18);
+  assert.equal(at('top')?.y, 18);
+  const placed = [...cards, ...charts].filter((item): item is NonNullable<typeof item> => Boolean(item));
+  placed.forEach((item, index) => {
+    placed.slice(index + 1).forEach((other) => {
+      assert.equal(rectanglesOverlap(item, other), false, `${item.i} overlaps ${other.i}`);
+    });
+  });
+  assert.equal(rectanglesOverlap(
+    { x: kpi?.x ?? 0, y: kpi?.y ?? 0, w: kpi?.w ?? 0, h: (at('kpi-a')?.y ?? 0) + (at('kpi-a')?.h ?? 0) - (kpi?.y ?? 0) },
+    { x: alert?.x ?? 0, y: alert?.y ?? 0, w: alert?.w ?? 0, h: (at('rank')?.y ?? 0) + (at('rank')?.h ?? 0) - (alert?.y ?? 0) },
+  ), false);
+});
+
+test('echoed widget coordinates still clear the new group header', () => {
+  const canvas: DashboardLayoutItem[] = [
+    { i: 'kpi-a', x: 0, y: 0, w: 8, h: 4, name: '监控对象总数', valueConfig: { chartType: 'single', dataSource: 11 } },
+    { i: 'kpi-b', x: 8, y: 0, w: 8, h: 4, name: '监控实例总数', valueConfig: { chartType: 'single', dataSource: 11 } },
+    { i: 'kpi-c', x: 16, y: 0, w: 8, h: 4, name: '监控插件总数', valueConfig: { chartType: 'single', dataSource: 11 } },
+    { i: 'rank', x: 0, y: 4, w: 12, h: 10, name: '监控实例告警排行', valueConfig: { chartType: 'bar', dataSource: 110 } },
+    { i: 'dist', x: 12, y: 4, w: 12, h: 10, name: '监控告警分布', valueConfig: { chartType: 'pie', dataSource: 181 } },
+    { i: 'top', x: 0, y: 14, w: 24, h: 8, name: '监控异常严重度 TOP5', valueConfig: { chartType: 'table', dataSource: 151 } },
+  ];
+  const result = applyDashboardProposal({
+    layout: canvas,
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      groups: [
+        { i: 'g-kpi', name: '单值指标', x: 0, y: 0, w: 24, h: 2 },
+        { i: 'g-rest', name: '图表与明细', x: 0, y: 4, w: 24, h: 2 },
+      ],
+      layout: canvas.map((item) => ({
+        ...item,
+        groupId: item.i.startsWith('kpi') ? 'g-kpi' : 'g-rest',
+      })),
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const at = (id: string) => result.layout.find((item) => item.i === id);
+  assert.equal(at('kpi-a')?.y, 2);
+  assert.equal(at('kpi-b')?.y, 2);
+  assert.equal(at('kpi-c')?.y, 2);
+  assert.equal(at('kpi-a')?.x, 0);
+  assert.equal(at('kpi-b')?.x, 8);
+  assert.equal(at('kpi-c')?.x, 16);
+  assert.equal(at('g-rest')?.y, 6);
+  assert.equal(at('rank')?.y, 8);
+  assert.equal(at('dist')?.y, 8);
+  assert.equal(at('dist')?.x, 12);
+  assert.equal(at('top')?.y, 18);
+  const nodes = buildDashboardGridStackLayout(result.layout).groupNodes;
+  nodes.forEach((node, index) => {
+    nodes.slice(index + 1).forEach((other) => {
+      assert.equal(
+        rectanglesOverlap(node, other),
+        false,
+        `${node.item.name} overlaps ${other.item.name}`,
+      );
+    });
+  });
+});
+
+test('widgets saved on the group header row do not paint over the next group', () => {
+  const result = applyDashboardProposal({
+    layout: [
+      { i: 'g-kpi', itemType: 'group', x: 0, y: 0, w: 24, h: 2, name: '单值指标' },
+      { i: 'kpi-a', x: 0, y: 0, w: 8, h: 4, groupId: 'g-kpi', valueConfig: { chartType: 'single', dataSource: 11 } },
+      { i: 'kpi-b', x: 8, y: 0, w: 8, h: 4, groupId: 'g-kpi', valueConfig: { chartType: 'single', dataSource: 11 } },
+      { i: 'g-rest', itemType: 'group', x: 0, y: 4, w: 24, h: 2, name: '其他组件' },
+      { i: 'rank', x: 0, y: 4, w: 12, h: 10, groupId: 'g-rest', valueConfig: { chartType: 'bar', dataSource: 110 } },
+      { i: 'dist', x: 12, y: 4, w: 12, h: 10, groupId: 'g-rest', valueConfig: { chartType: 'pie', dataSource: 181 } },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      groups: [{ i: 'g-kpi', name: '单值指标' }, { i: 'g-rest', name: '其他组件' }],
+      layout: [
+        { i: 'kpi-a', groupId: 'g-kpi' },
+        { i: 'kpi-b', groupId: 'g-kpi' },
+        { i: 'rank', groupId: 'g-rest' },
+        { i: 'dist', groupId: 'g-rest' },
+      ],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const nodes = buildDashboardGridStackLayout(result.layout).groupNodes;
+  const kpi = nodes.find((node) => node.id === 'g-kpi');
+  const rest = nodes.find((node) => node.id === 'g-rest');
+  assert.ok(kpi && rest);
+  assert.equal(rest.y >= kpi.y + kpi.h, true, `rest y ${rest.y} overlaps kpi ending ${kpi.y + kpi.h}`);
+  assert.equal(result.layout.find((item) => item.i === 'kpi-a')?.y, 2);
+  assert.equal(result.layout.find((item) => item.i === 'kpi-b')?.x, 8);
+  assert.equal(result.layout.find((item) => item.i === 'dist')?.x, 12);
+});
+
+test('widgets already under the header stay on those rows when grouped again', () => {
+  const result = applyDashboardProposal({
+    layout: [
+      { i: 'g-kpi', itemType: 'group', x: 0, y: 0, w: 24, h: 2, name: '单值指标' },
+      { i: 'kpi-a', x: 0, y: 2, w: 8, h: 4, groupId: 'g-kpi', valueConfig: { chartType: 'single', dataSource: 11 } },
+      { i: 'g-rest', itemType: 'group', x: 0, y: 6, w: 24, h: 2, name: '其他图表' },
+      { i: 'rank', x: 0, y: 8, w: 12, h: 10, groupId: 'g-rest', valueConfig: { chartType: 'bar', dataSource: 110 } },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      groups: [{ i: 'g-kpi', name: '单值指标' }, { i: 'g-rest', name: '其他图表' }],
+      layout: [
+        { i: 'kpi-a', groupId: 'g-kpi' },
+        { i: 'rank', groupId: 'g-rest' },
+      ],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.layout.find((item) => item.i === 'g-kpi')?.y, 0);
+  assert.equal(result.layout.find((item) => item.i === 'kpi-a')?.y, 2);
+  assert.equal(result.layout.find((item) => item.i === 'g-rest')?.y, 6);
+  assert.equal(result.layout.find((item) => item.i === 'rank')?.y, 8);
+  assert.equal(result.layout.find((item) => item.i === 'rank')?.x, 0);
+});
+
+test('two new empty groups stack below each other when the proposal puts both at y 0', () => {
+  const result = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      groups: [
+        { i: 'g1', name: '分组1', x: 0, y: 0, w: 24, h: 1 },
+        { i: 'g2', name: '分组2', x: 0, y: 0, w: 24, h: 1 },
+      ],
+      layout: [],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const first = result.layout.find((item) => item.i === 'g1');
+  const second = result.layout.find((item) => item.i === 'g2');
+  assert.equal(first?.y, 0);
+  assert.equal(first?.h, 2);
+  assert.equal(second?.y, 2);
+  assert.equal(second?.h, 2);
+  const nodes = [...buildDashboardGridStackLayout(result.layout).groupNodes]
+    .sort((left, right) => left.y - right.y);
+  const [top, bottom] = nodes;
+  assert.ok(top.y + top.h <= bottom.y);
+});
+
+test('a new empty group does not reuse the y of a group already on the canvas', () => {
+  const result = applyDashboardProposal({
+    layout: [
+      { i: 'g1', itemType: 'group', x: 0, y: 0, w: 24, h: 1, name: '分组1' },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      groups: [
+        { i: 'g1', name: '分组1', x: 0, y: 0, w: 24, h: 1 },
+        { i: 'g2', name: '分组2', x: 0, y: 0, w: 24, h: 1 },
+      ],
+      layout: [],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const first = result.layout.find((item) => item.i === 'g1');
+  const second = result.layout.find((item) => item.i === 'g2');
+  assert.equal(first?.h, 2);
+  assert.equal(second?.y, (first?.y ?? 0) + (first?.h ?? 0));
+});
+
+test('two new empty groups without coordinates append in order', () => {
+  const result = applyDashboardProposal({
+    layout: [],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      groups: [
+        { i: 'g1', name: '分组1' },
+        { i: 'g2', name: '分组2' },
+      ],
+      layout: [],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.layout.find((item) => item.i === 'g1')?.y, 0);
+  assert.equal(result.layout.find((item) => item.i === 'g2')?.y, 2);
+});
+
+test('a widget that writes a new row keeps that row when it joins a group', () => {
+  const result = applyDashboardProposal({
+    layout: [
+      { i: 'rank', x: 0, y: 0, w: 12, h: 10, valueConfig: { chartType: 'bar', dataSource: 1 } },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      groups: [{ i: 'g-alert', name: '告警分析', x: 0, y: 0, w: 24, h: 2 }],
+      layout: [{ i: 'rank', x: 0, y: 8, w: 12, h: 10, groupId: 'g-alert' }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const rank = result.layout.find((item) => item.i === 'rank');
+  assert.equal(rank?.y, 8);
+  assert.equal(rank?.x, 0);
+});
+
+test('side by side groups keep their columns when coordinates are echoed', () => {
+  const result = applyDashboardProposal({
+    layout: [
+      { i: 'left-card', x: 0, y: 0, w: 12, h: 4, valueConfig: { chartType: 'single', dataSource: 1 } },
+      { i: 'right-card', x: 12, y: 0, w: 12, h: 4, valueConfig: { chartType: 'single', dataSource: 2 } },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      groups: [
+        { i: 'g-left', name: '左侧', x: 0, y: 0, w: 12, h: 2 },
+        { i: 'g-right', name: '右侧', x: 12, y: 0, w: 12, h: 2 },
+      ],
+      layout: [
+        { i: 'left-card', x: 0, y: 0, w: 12, h: 4, groupId: 'g-left' },
+        { i: 'right-card', x: 12, y: 0, w: 12, h: 4, groupId: 'g-right' },
+      ],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const left = result.layout.find((item) => item.i === 'g-left');
+  const right = result.layout.find((item) => item.i === 'g-right');
+  assert.equal(left?.y, 0);
+  assert.equal(right?.y, 0);
+  assert.equal(result.layout.find((item) => item.i === 'left-card')?.x, 0);
+  assert.equal(result.layout.find((item) => item.i === 'right-card')?.x, 12);
+  const nodes = buildDashboardGridStackLayout(result.layout).groupNodes;
+  assert.equal(rectanglesOverlap(nodes[0], nodes[1]), false);
+});
+
+test('deleting a group leaves its widgets where they are', () => {
+  const result = applyDashboardProposal({
+    layout: [
+      { i: 'group-1', itemType: 'group', x: 0, y: 0, w: 24, h: 2, name: '告警分析' },
+      { i: 'rank', x: 0, y: 2, w: 12, h: 10, groupId: 'group-1', valueConfig: { chartType: 'bar', dataSource: 1 } },
+      { i: 'top', x: 12, y: 2, w: 12, h: 10, groupId: 'group-1', valueConfig: { chartType: 'table', dataSource: 2 } },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      groups: [{ i: 'group-1', removed: true }],
+      layout: [],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.layout.some((item) => item.i === 'group-1'), false);
+  const rank = result.layout.find((item) => item.i === 'rank');
+  const top = result.layout.find((item) => item.i === 'top');
+  assert.equal(rank?.x, 0);
+  assert.equal(rank?.y, 2);
+  assert.equal(top?.x, 12);
+  assert.equal(top?.y, 2);
+  assert.equal(rank && 'groupId' in rank ? rank.groupId : 'missing', null);
+  assert.equal(top && 'groupId' in top ? top.groupId : 'missing', null);
+});
+
+test('moving or resizing a group keeps its widgets on the same rows inside it', () => {
+  const moved = applyDashboardProposal({
+    layout: [
+      { i: 'group-1', itemType: 'group', x: 0, y: 0, w: 24, h: 2, name: '告警分析' },
+      { i: 'rank', x: 0, y: 2, w: 12, h: 10, groupId: 'group-1', valueConfig: { chartType: 'bar', dataSource: 1 } },
+      { i: 'top', x: 12, y: 12, w: 12, h: 8, groupId: 'group-1', valueConfig: { chartType: 'table', dataSource: 2 } },
+      { i: 'outside', x: 0, y: 30, w: 8, h: 4, valueConfig: { chartType: 'line', dataSource: 3 } },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      groups: [{ i: 'group-1', y: 6 }],
+      layout: [],
+    },
+  });
+  assert.equal(moved.ok, true);
+  if (!moved.ok) return;
+  assert.equal(moved.layout.find((item) => item.i === 'group-1')?.y, 6);
+  assert.equal(moved.layout.find((item) => item.i === 'rank')?.y, 8);
+  assert.equal(moved.layout.find((item) => item.i === 'top')?.y, 18);
+  assert.equal(moved.layout.find((item) => item.i === 'rank')?.x, 0);
+  assert.equal(moved.layout.find((item) => item.i === 'top')?.x, 12);
+  assert.equal(moved.layout.find((item) => item.i === 'outside')?.y, 30);
+
+  const renamed = applyDashboardProposal({
+    layout: [
+      { i: 'group-1', itemType: 'group', x: 0, y: 4, w: 24, h: 2, name: '旧名' },
+      { i: 'rank', x: 0, y: 6, w: 12, h: 10, groupId: 'group-1', valueConfig: { chartType: 'bar', dataSource: 1 } },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      groups: [{ i: 'group-1', name: '新名' }],
+      layout: [],
+    },
+  });
+  assert.equal(renamed.ok, true);
+  if (!renamed.ok) return;
+  assert.equal(renamed.layout.find((item) => item.i === 'group-1' && 'name' in item && item.name === '新名')?.y, 4);
+  assert.equal(renamed.layout.find((item) => item.i === 'rank')?.y, 6);
+});
+
+test('a widget joining an existing group sits below the widgets already in it', () => {
+  const result = applyDashboardProposal({
+    layout: [
+      { i: 'group-1', itemType: 'group', x: 0, y: 0, w: 24, h: 2, name: '告警分析' },
+      { i: 'rank', x: 0, y: 2, w: 12, h: 10, groupId: 'group-1', valueConfig: { chartType: 'bar', dataSource: 1 } },
+      { i: 'top', x: 12, y: 20, w: 12, h: 8, valueConfig: { chartType: 'table', dataSource: 2 } },
+    ],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{ i: 'top', groupId: 'group-1' }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const rank = result.layout.find((item) => item.i === 'rank');
+  const top = result.layout.find((item) => item.i === 'top');
+  assert.equal(rank?.y, 2);
+  assert.equal(top?.y, 12);
+  assert.equal(top?.x, 0);
+  assert.equal(top && 'groupId' in top ? top.groupId : 'missing', 'group-1');
+  assert.equal(rank && top ? rectanglesOverlap(rank, top) : true, false);
 });
 
 test('directory node id matches the open dashboard numeric id', () => {

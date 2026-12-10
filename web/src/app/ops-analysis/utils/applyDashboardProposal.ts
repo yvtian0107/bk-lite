@@ -578,6 +578,284 @@ const requiredGap = (config: ValueConfig): ProposalSkipReason | null => {
 
 const readNumber = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 
+const proposalItemId = (item: { i?: string; id?: string }) => item.i || item.id || '';
+
+/**
+ * 分组标题以下的内容区。组件的 y 必须落在这里，画布才会按各自的行距排开。
+ * 落在分组上方时，显示时会被收成同一行，横向上叠在一起。
+ */
+const groupContentTop = (group: { y: number; h: number }) => group.y + group.h;
+
+const placeByRelativeOffsets = (
+  widgets: DashboardWidgetLayoutItem[],
+  originX: number,
+  originY: number,
+) => {
+  const minX = Math.min(...widgets.map((widget) => widget.x));
+  const minY = Math.min(...widgets.map((widget) => widget.y));
+  widgets.forEach((widget) => {
+    widget.x = originX + (widget.x - minX);
+    widget.y = originY + (widget.y - minY);
+  });
+};
+
+/**
+ * 进组的组件保留彼此的行列，并排到分组标题下面。
+ * 方案把组件当前坐标原样写回时，纵坐标仍按没指定处理，只保留列。
+ * 这样新分组的标题高度会插进布局，后一组不会压进前一组。
+ * 新建且没写纵坐标的分组，按方案顺序接在其余内容后面，组与组不重叠。
+ * 已有分组改了位置或标题高度时，组内没单独写坐标的组件跟着平移。
+ * 删组只去掉分组，组件留在原坐标。
+ */
+const settleGroupMembership = (
+  layout: DashboardLayoutItem[],
+  previous: DashboardLayoutItem[],
+  proposal: DashboardProposal,
+): DashboardLayoutItem[] => {
+  const items = layout.map((item) => ({ ...item }));
+  const previousById = new Map(previous.map((item) => [item.i, item]));
+  const proposalWidgets = new Map<string, DashboardProposalWidget>();
+  (proposal.layout || []).forEach((item) => {
+    const id = proposalItemId(item);
+    if (id) proposalWidgets.set(id, item);
+  });
+  const proposalGroups = new Map<string, DashboardProposalGroup>();
+  (proposal.groups || []).forEach((item) => {
+    const id = proposalItemId(item);
+    if (id) proposalGroups.set(id, item);
+  });
+  const wrotePosition = (id: string) => {
+    const item = proposalWidgets.get(id);
+    return readNumber(item?.x) != null || readNumber(item?.y) != null;
+  };
+  // 纵坐标与进组前相同，或方案没写纵坐标：模型只是抄了画布，不是新的落点。
+  const wroteRow = (id: string) => {
+    const stored = previousById.get(id);
+    const y = readNumber(proposalWidgets.get(id)?.y);
+    if (!stored || !isDashboardWidgetItem(stored)) return y != null;
+    return y != null && y !== stored.y;
+  };
+  const seatJoined = (
+    joined: DashboardWidgetLayoutItem[],
+    originX: number,
+    originY: number,
+  ) => {
+    const echoed = joined.filter((widget) => wrotePosition(widget.i));
+    const fresh = joined.filter((widget) => !wrotePosition(widget.i));
+    if (fresh.length) placeByRelativeOffsets(fresh, originX, originY);
+    if (!echoed.length) return;
+    const minY = Math.min(...echoed.map((widget) => widget.y));
+    const shift = originY - minY;
+    if (shift !== 0) echoed.forEach((widget) => { widget.y += shift; });
+  };
+  const groups = items.filter(isDashboardGroupItem);
+  const widgetsIn = (groupId: string) => items.filter((item): item is DashboardWidgetLayoutItem => (
+    isDashboardWidgetItem(item) && item.groupId === groupId
+  ));
+
+  groups.forEach((group) => {
+    const old = previousById.get(group.i);
+    if (!old || !isDashboardGroupItem(old)) return;
+    const written = proposalGroups.get(group.i);
+    const geometryWritten = readNumber(written?.x) != null
+      || readNumber(written?.y) != null
+      || readNumber(written?.h) != null;
+    if (!geometryWritten) return;
+    const dx = group.x - old.x;
+    const dy = groupContentTop(group) - groupContentTop(old);
+    if (dx === 0 && dy === 0) return;
+    widgetsIn(group.i).forEach((widget) => {
+      const stored = previousById.get(widget.i);
+      const stayed = stored && isDashboardWidgetItem(stored) && (stored.groupId ?? null) === group.i;
+      if (!stayed || wrotePosition(widget.i)) return;
+      widget.x += dx;
+      widget.y += dy;
+    });
+  });
+
+  const incoming = new Map<string, DashboardWidgetLayoutItem[]>();
+  items.forEach((item) => {
+    if (!isDashboardWidgetItem(item) || !item.groupId) return;
+    if (!groups.some((group) => group.i === item.groupId)) return;
+    const stored = previousById.get(item.i);
+    const previousGroupId = stored && isDashboardWidgetItem(stored) ? (stored.groupId ?? null) : null;
+    if (previousGroupId === item.groupId || wroteRow(item.i)) return;
+    const joined = incoming.get(item.groupId) ?? [];
+    joined.push(item);
+    incoming.set(item.groupId, joined);
+  });
+
+  const autoGroups = groups.filter((group) => {
+    const stored = previousById.get(group.i);
+    return !stored && readNumber(proposalGroups.get(group.i)?.y) == null;
+  });
+  const autoIds = new Set(autoGroups.map((group) => group.i));
+
+  groups.forEach((group) => {
+    if (autoIds.has(group.i)) return;
+    const joined = incoming.get(group.i);
+    if (!joined?.length) return;
+    const joinedIds = new Set(joined.map((widget) => widget.i));
+    const occupied = widgetsIn(group.i)
+      .filter((widget) => !joinedIds.has(widget.i))
+      .reduce((bottom, widget) => Math.max(bottom, widget.y + widget.h), groupContentTop(group));
+    seatJoined(joined, group.x, occupied);
+  });
+
+  const autoIncoming = new Set(autoGroups.flatMap((group) => (incoming.get(group.i) ?? []).map((widget) => widget.i)));
+  let cursor = 0;
+  items.forEach((item) => {
+    if (autoIncoming.has(item.i)) return;
+    if (isDashboardGroupItem(item) && autoIds.has(item.i)) return;
+    cursor = Math.max(cursor, item.y + item.h);
+  });
+
+  autoGroups.forEach((group) => {
+    group.y = cursor;
+    const joined = incoming.get(group.i) ?? [];
+    if (joined.length) seatJoined(joined, group.x, groupContentTop(group));
+    const memberBottom = joined.reduce(
+      (bottom, widget) => Math.max(bottom, widget.y + widget.h),
+      groupContentTop(group),
+    );
+    cursor = Math.max(cursor, memberBottom);
+  });
+
+  const assignedGroupIds = new Set<string>();
+  proposalWidgets.forEach((item) => {
+    if (typeof item.groupId === 'string' && item.groupId) assignedGroupIds.add(item.groupId);
+  });
+  separateGroupsTouchedByProposal(items, previousById, incoming, assignedGroupIds);
+  return items;
+};
+
+/**
+ * 新分组或这次写了入组的分组，先把组件放到标题下沿，再按画布实际高度把后面的块往下推。
+ * 左右并排、以及这次没改到的分组保持原样。
+ */
+const separateGroupsTouchedByProposal = (
+  items: DashboardLayoutItem[],
+  previousById: Map<string, DashboardLayoutItem>,
+  incoming: Map<string, DashboardWidgetLayoutItem[]>,
+  assignedGroupIds: Set<string>,
+) => {
+  const groups = items.filter(isDashboardGroupItem);
+  const touched = new Set<string>();
+  groups.forEach((group) => {
+    const old = previousById.get(group.i);
+    if (!old || !isDashboardGroupItem(old)) {
+      touched.add(group.i);
+      return;
+    }
+    if ((incoming.get(group.i) ?? []).length > 0 || assignedGroupIds.has(group.i)) touched.add(group.i);
+    if (group.x !== old.x || group.y !== old.y || group.w !== old.w || group.h !== old.h) {
+      touched.add(group.i);
+    }
+  });
+  if (!touched.size) return;
+
+  // 画布会把落在标题行里的组件画到标题下面，分组因此变高。
+  // 底边若仍按原来的 y 计算，下一组表头就压进这一组。先把组件放到标题下沿。
+  groups.forEach((group) => {
+    if (!touched.has(group.i)) return;
+    const members = items.filter((item): item is DashboardWidgetLayoutItem => (
+      isDashboardWidgetItem(item) && item.groupId === group.i
+    ));
+    if (!members.length) return;
+    const minY = Math.min(...members.map((widget) => widget.y));
+    const shift = group.y + group.h - minY;
+    if (shift <= 0) return;
+    members.forEach((widget) => { widget.y += shift; });
+  });
+
+  interface Block {
+    id: string;
+    x: number;
+    y: number;
+    originY: number;
+    w: number;
+    h: number;
+    ids: string[];
+    shifted: boolean;
+  }
+
+  const blocks: Block[] = groups.map((group) => {
+    const members = items.filter((item): item is DashboardWidgetLayoutItem => (
+      isDashboardWidgetItem(item) && item.groupId === group.i
+    ));
+    const bottom = members.reduce(
+      (maxBottom, widget) => Math.max(maxBottom, widget.y + widget.h),
+      group.y + group.h,
+    );
+    return {
+      id: group.i,
+      x: group.x,
+      y: group.y,
+      originY: group.y,
+      w: group.w,
+      h: Math.max(bottom - group.y, group.h),
+      ids: [group.i, ...members.map((widget) => widget.i)],
+      shifted: false,
+    };
+  });
+  items.forEach((item) => {
+    if (!isDashboardWidgetItem(item) || item.groupId) return;
+    blocks.push({
+      id: item.i,
+      x: item.x,
+      y: item.y,
+      originY: item.y,
+      w: item.w,
+      h: item.h,
+      ids: [item.i],
+      shifted: false,
+    });
+  });
+
+  const sharesColumns = (left: Block, right: Block) => (
+    left.x < right.x + right.w && right.x < left.x + left.w
+  );
+  const clearance = (block: Block) => block.y + block.h;
+  const crowds = (mover: Block, anchor: Block) => (
+    sharesColumns(mover, anchor)
+    && mover.y < clearance(anchor)
+    && anchor.y < mover.y + mover.h
+  );
+  const isLower = (mover: Block, anchor: Block) => {
+    if (mover.y !== anchor.y) return mover.y > anchor.y;
+    if (mover.x !== anchor.x) return mover.x > anchor.x;
+    return mover.id.localeCompare(anchor.id) > 0;
+  };
+
+  let guard = 0;
+  let changed = true;
+  while (changed && guard < blocks.length * blocks.length + 1) {
+    changed = false;
+    guard += 1;
+    blocks.forEach((mover) => {
+      blocks.forEach((anchor) => {
+        if (mover === anchor || !crowds(mover, anchor) || !isLower(mover, anchor)) return;
+        if (!touched.has(anchor.id) && !touched.has(mover.id) && !anchor.shifted) return;
+        const delta = clearance(anchor) - mover.y;
+        if (delta <= 0) return;
+        mover.y += delta;
+        mover.shifted = true;
+        changed = true;
+      });
+    });
+  }
+
+  const byId = new Map(items.map((item) => [item.i, item]));
+  blocks.forEach((block) => {
+    const delta = block.y - block.originY;
+    if (delta === 0) return;
+    block.ids.forEach((id) => {
+      const item = byId.get(id);
+      if (item) item.y += delta;
+    });
+  });
+};
+
 const applyPosition = (
   item: DashboardWidgetLayoutItem,
   proposal: DashboardProposalWidget,
@@ -1186,23 +1464,30 @@ export const preserveClearedFilterValues = (
   return next;
 };
 
-const packProposalWidgets = (widgets: DashboardProposalWidget[]): DashboardProposalWidget[] => {
+const placeUnplacedProposalWidgets = (
+  widgets: DashboardProposalWidget[],
+  current: DashboardLayoutItem[],
+): DashboardProposalWidget[] => {
+  const existingIds = new Set(current.map((item) => item.i));
   const columns = DASHBOARD_GRID_COLS;
   const cellW = DASHBOARD_PROPOSAL_CELL_WIDTH;
-  const allMissing = widgets.every((item) => readNumber(item.x) == null && readNumber(item.y) == null);
-  if (!allMissing) return widgets;
+  let cursorY = current.reduce((maxY, item) => Math.max(maxY, item.y + item.h), 0);
   let x = 0;
-  let y = 0;
   let rowH = 0;
   return widgets.map((item) => {
+    const id = item.i || item.id;
+    if ((id && existingIds.has(id)) || readNumber(item.x) != null || readNumber(item.y) != null) {
+      return item;
+    }
     const height = readNumber(item.h) ?? scaleDashboardGridHeight(3);
-    if (x + cellW > columns) {
+    const width = readNumber(item.w) ?? cellW;
+    if (x + width > columns) {
       x = 0;
-      y += rowH;
+      cursorY += rowH;
       rowH = 0;
     }
-    const next = { ...item, x, y, w: cellW, h: height };
-    x += cellW;
+    const next = { ...item, x, y: cursorY, w: width, h: height };
+    x += width;
     rowH = Math.max(rowH, height);
     return next;
   });
@@ -1222,19 +1507,27 @@ export const applyDashboardProposal = (
   }
 
   const proposalGroups = Array.isArray(input.proposal.groups) ? input.proposal.groups : undefined;
+  const removedLayoutIds = new Set(input.proposal.layout.flatMap((item) => {
+    const id = item.i || item.id;
+    return item.removed && id ? [id] : [];
+  }));
+  const currentGroupIds = new Set(input.layout.flatMap((item) => (
+    isDashboardGroupItem(item) ? [item.i] : []
+  )));
   const removedGroupIds = new Set((proposalGroups || []).flatMap((group) => {
     const id = group.i || group.id;
     return group.removed && id ? [id] : [];
   }));
-  const proposalWidgets = packProposalWidgets(
+  removedLayoutIds.forEach((id) => {
+    if (currentGroupIds.has(id)) removedGroupIds.add(id);
+  });
+  const proposalWidgets = placeUnplacedProposalWidgets(
     input.proposal.layout
       .filter((item) => !isProposalSceneWidget(item) && item.removed !== true)
       .map((item) => ({ ...item, i: item.i || item.id })),
+    input.layout,
   );
-  const removedWidgetIds = new Set(input.proposal.layout.flatMap((item) => {
-    const id = item.i || item.id;
-    return item.removed && id ? [id] : [];
-  }));
+  const removedWidgetIds = new Set([...removedLayoutIds].filter((id) => !removedGroupIds.has(id)));
   const proposalById = new Map(proposalWidgets.flatMap((item) => (item.i ? [[item.i, item] as const] : [])));
   const appliedIds = new Set<string>();
   const skips: ProposalSkip[] = [];
@@ -1281,6 +1574,7 @@ export const applyDashboardProposal = (
         nextLayout.push(item);
         return;
       }
+      const headerRows = scaleDashboardGridHeight(1);
       nextLayout.push({
         ...item,
         name: typeof update.name === 'string' && update.name.trim() ? update.name : item.name,
@@ -1288,7 +1582,7 @@ export const applyDashboardProposal = (
         x: readNumber(update.x) ?? item.x,
         y: readNumber(update.y) ?? item.y,
         w: readNumber(update.w) ?? item.w,
-        h: readNumber(update.h) ?? item.h,
+        h: Math.max(readNumber(update.h) ?? item.h, item.h, headerRows),
       });
       return;
     }
@@ -1389,14 +1683,25 @@ export const applyDashboardProposal = (
     const id = input.allocateId(preferred, usedIds);
     usedIds.add(id);
     knownGroupIds.add(id);
-    const height = readNumber(group.h) ?? scaleDashboardGridHeight(1);
-    const y = readNumber(group.y) ?? groupAnchor;
+    const headerRows = scaleDashboardGridHeight(1);
+    const height = Math.max(readNumber(group.h) ?? headerRows, headerRows);
+    const x = readNumber(group.x) ?? 0;
+    const width = readNumber(group.w) ?? DASHBOARD_GRID_COLS;
+    const writtenY = readNumber(group.y);
+    const overlapsGroup = writtenY != null && nextLayout.some((item) => (
+      isDashboardGroupItem(item)
+      && writtenY < item.y + item.h
+      && item.y < writtenY + height
+      && x < item.x + item.w
+      && item.x < x + width
+    ));
+    const y = writtenY == null || overlapsGroup ? groupAnchor : writtenY;
     nextLayout.push({
       i: id,
       itemType: 'group',
-      x: readNumber(group.x) ?? 0,
+      x,
       y,
-      w: readNumber(group.w) ?? DASHBOARD_GRID_COLS,
+      w: width,
       h: height,
       name,
       description: group.description,
@@ -1497,7 +1802,7 @@ export const applyDashboardProposal = (
     : undefined;
   return {
     ok: true,
-    layout: layoutWithQueryParams,
+    layout: settleGroupMembership(layoutWithQueryParams, input.layout, input.proposal),
     filters,
     filterValues: filtersSpecified || writtenValues
       ? runtimeFilterValues(input.filters, filters, input.filterValues, writtenValues)

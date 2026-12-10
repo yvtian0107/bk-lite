@@ -167,7 +167,10 @@ import {
   proposalSkipMessageParts,
   type ProposalSkip,
 } from '@/app/ops-analysis/utils/proposalSkipNotice';
-import { buildDashboardEditStateSection, dashboardEditStateAllowsApply } from '@/app/ops-analysis/utils/dashboardEditContext';
+import {
+  buildDashboardCanvasTargetsSection,
+  buildDashboardEditStateSection,
+} from '@/app/ops-analysis/utils/dashboardEditContext';
 import {
   claimToolCall,
   DASHBOARD_APPLY_TOOL,
@@ -1199,18 +1202,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
         if (current.shareMode) return;
         const action = readDashboardApplyAction(result.content);
         if (!action || !proposalTargetsDashboard(action.dashboardId, current.selectedDashboardId)) return;
-        if (!dashboardEditStateAllowsApply({
-          dashboardId: current.selectedDashboardId,
-          name: current.dashboardName,
-          layout: current.layout,
-          filters: current.definitions,
-          filterValues: current.filterValues,
-          otherConfig: current.otherConfig,
-          refreshInterval: current.savedRefreshInterval,
-        })) {
-          message.warning(t('dashboard.editStateTooLarge'));
-          return;
-        }
         void (async () => {
           const refusals = await listComposedProposalRefusals(action.proposal.layout || [], async (source) => {
             const rawId = source.dataSource;
@@ -1330,16 +1321,19 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       if (shareMode) return { sections: [] };
       return {
         app: 'ops-analysis',
-        sections: [buildDashboardEditStateSection({
-          dashboardId: selectedDashboard?.data_id,
-          name: selectedDashboard?.name,
-          layout,
-          filters: definitions,
-          filterValues,
-          otherConfig,
-          refreshInterval: savedRefreshInterval,
-          mode: isEditMode ? 'edit' : 'view',
-        })],
+        sections: [
+          buildDashboardCanvasTargetsSection(layout),
+          buildDashboardEditStateSection({
+            dashboardId: selectedDashboard?.data_id,
+            name: selectedDashboard?.name,
+            layout,
+            filters: definitions,
+            filterValues,
+            otherConfig,
+            refreshInterval: savedRefreshInterval,
+            mode: isEditMode ? 'edit' : 'view',
+          }),
+        ],
       };
     }, [
       isEditMode,

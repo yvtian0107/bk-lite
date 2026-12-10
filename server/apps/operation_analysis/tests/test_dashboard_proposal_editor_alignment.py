@@ -30,6 +30,28 @@ def _single(source_id=1):
     }
 
 
+def test_explicit_height_above_twenty_is_kept():
+    prepared = prepare_dashboard_proposal(
+        _proposal(
+            [
+                {
+                    "i": "trend",
+                    "x": 0,
+                    "y": 0,
+                    "w": 24,
+                    "h": 40,
+                    "valueConfig": {"chartType": "line", "dataSource": 1, "dimensionField": "day", "valueField": "requests"},
+                }
+            ]
+        ),
+        [_trend(1)],
+    )
+    assert prepared["ok"] is True
+    item = prepared["proposal"]["layout"][0]
+    assert item["h"] == 40
+    assert item["w"] == 24
+
+
 def test_composed_line_bar_accepts_two_sources_and_rejects_editor_violations():
     briefs = [_trend(1, "请求"), _trend(2, "错误")]
     prepared = prepare_dashboard_proposal(
@@ -181,7 +203,10 @@ def test_removed_stub_is_not_packed_and_new_cards_use_24_columns():
     assert removed["ok"] is True
     stub = removed["proposal"]["layout"][-1]
     assert stub == {"i": "old-card", "removed": True}
-    assert [(item["x"], item["w"]) for item in removed["proposal"]["layout"][:-1]] == [(0, 8)]
+    fresh = removed["proposal"]["layout"][0]
+    assert "x" not in fresh
+    assert "w" not in fresh
+    assert "h" not in fresh
 
     packed = prepare_dashboard_proposal(
         _proposal(
@@ -193,7 +218,7 @@ def test_removed_stub_is_not_packed_and_new_cards_use_24_columns():
         ),
         briefs,
     )
-    assert [(item["x"], item["w"]) for item in packed["proposal"]["layout"]] == [(0, 8), (8, 8), (16, 8)]
+    assert all("x" not in item and "w" not in item for item in packed["proposal"]["layout"])
 
     kept = prepare_dashboard_proposal(
         _proposal(
