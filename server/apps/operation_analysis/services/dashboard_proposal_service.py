@@ -117,6 +117,39 @@ def _params(source: dict) -> list[dict]:
     return summarized
 
 
+def displayable_query(source: dict) -> str:
+    """给模型和用户看的查询正文。凭据先按手建回显打码，超长查询再截断。"""
+    from apps.operation_analysis.serializers.datasource_serializers import redact_sensitive_config
+
+    source_type = str(source.get("source_type") or "")
+    query_config = redact_sensitive_config(source.get("query_config") if isinstance(source.get("query_config"), dict) else {})
+    params = source.get("params") if isinstance(source.get("params"), list) else []
+    overrides = source.get("connection_overrides") if isinstance(source.get("connection_overrides"), dict) else {}
+    text = ""
+    if source_type == "prometheus":
+        for param in params:
+            if isinstance(param, dict) and param.get("name") == "query" and param.get("value") not in (None, ""):
+                text = str(param.get("value"))
+                break
+        if not text:
+            text = str(query_config.get("query") or "")
+    elif source_type in {"mysql", "postgresql"}:
+        text = str(query_config.get("sql") or "")
+    elif source_type == "elasticsearch":
+        body = query_config.get("body")
+        text = json.dumps(body, ensure_ascii=False, sort_keys=True) if isinstance(body, (dict, list)) else ""
+    elif source_type == "rest_api":
+        text = str(overrides.get("path") or "")
+    elif source_type == "nats":
+        text = str(source.get("rest_api") or "")
+    elif source_type == "excel":
+        text = str(query_config.get("sheet_name") or "")
+    text = " ".join(text.split())
+    if len(text) > 500:
+        text = text[:500]
+    return text
+
+
 def brief_from_source(source: dict) -> dict | None:
     """声明不足的数据源不进入推荐。选项数据源可以没有图表类型。"""
     fields = _fields(source)
@@ -127,7 +160,7 @@ def brief_from_source(source: dict) -> dict | None:
         return None
     if chart_types and not fields and not set(chart_types) & {"line", "bar"}:
         return None
-    return {
+    brief = {
         "id": source.get("id"),
         "name": source.get("name") or "",
         "desc": source.get("desc") or "",
@@ -150,6 +183,10 @@ def brief_from_source(source: dict) -> dict | None:
         "option_ready": option_ready,
         **({"rest_api": str(source.get("rest_api")).strip()} if str(source.get("rest_api") or "").strip() else {}),
     }
+    query = displayable_query(source)
+    if query:
+        brief["query"] = query
+    return brief
 
 
 def _tokens(text: str) -> set[str]:
@@ -3593,7 +3630,18 @@ def list_visible_briefs(team_id: int, group_ids: list[int] | None = None) -> lis
     visible = expand_datasource_org_query(membership, include_all_builtins=False)
     queryset = (
         DataSourceAPIModel.objects.filter(visible)
-        .only("id", "name", "desc", "chart_type", "params", "field_schema", "rest_api")
+        .only(
+            "id",
+            "name",
+            "desc",
+            "chart_type",
+            "params",
+            "field_schema",
+            "rest_api",
+            "source_type",
+            "query_config",
+            "connection_overrides",
+        )
         .prefetch_related("tag")
         .order_by("id")[:VISIBLE_BRIEF_LIMIT]
     )
@@ -3608,6 +3656,9 @@ def list_visible_briefs(team_id: int, group_ids: list[int] | None = None) -> lis
                 "params": source.params or [],
                 "field_schema": source.field_schema or [],
                 "rest_api": source.rest_api or "",
+                "source_type": getattr(source, "source_type", "") or "",
+                "query_config": getattr(source, "query_config", None) or {},
+                "connection_overrides": getattr(source, "connection_overrides", None) or {},
             }
         )
         if brief:

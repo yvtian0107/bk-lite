@@ -664,7 +664,18 @@ def test_list_visible_briefs_keeps_only_current_org(monkeypatch):
             return self
 
         def only(self, *fields):
-            assert fields == ("id", "name", "desc", "chart_type", "params", "field_schema", "rest_api")
+            assert fields == (
+                "id",
+                "name",
+                "desc",
+                "chart_type",
+                "params",
+                "field_schema",
+                "rest_api",
+                "source_type",
+                "query_config",
+                "connection_overrides",
+            )
             return self
 
         def prefetch_related(self, *_args):
