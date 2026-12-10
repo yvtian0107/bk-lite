@@ -2610,3 +2610,274 @@ def test_named_canvas_items_are_retargeted_and_unnamed_items_stay():
     )
     assert added["ok"] is True
     assert added["proposal"]["layout"][0]["i"] == "new-card"
+
+
+def _status_items():
+    return [{"label": "启用", "value": "active"}, {"label": "停用", "value": "inactive"}]
+
+
+def _status_brief(*, required, default=None, filter_type="params", items=_status_items(), desc=""):
+    param = {
+        "name": "status",
+        "alias_name": "状态",
+        "required": required,
+        "filterType": filter_type,
+        "inputConfig": {
+            "control": "select",
+            "optionsSource": {"type": "static", "staticItems": items},
+        },
+    }
+    if default is not None:
+        param["default"] = default
+    if desc:
+        param["desc"] = desc
+    return brief_from_source(
+        {
+            "id": 11,
+            "name": "状态统计",
+            "desc": desc,
+            "chart_type": ["single"],
+            "field_schema": [{"key": "total", "title": "数量", "value_type": "number"}],
+            "params": [param],
+        }
+    )
+
+
+def _status_card(params=None):
+    config = {"chartType": "single", "dataSource": 11, "selectedFields": ["total"]}
+    if params is not None:
+        config["dataSourceParams"] = params
+    return {"schemaVersion": "1.0", "layout": [{"i": "status-card", "valueConfig": config}]}
+
+
+def _param_by_name(result, name):
+    params = result["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]
+    return next(item for item in params if item["name"] == name)
+
+
+def test_optional_static_param_stays_empty_when_the_utterance_does_not_name_it():
+    brief = _status_brief(required=False)
+    omitted = prepare_dashboard_proposal(_status_card(), [brief], utterance="搭一张数量卡")
+    assert omitted["ok"] is True
+    assert "value" not in _param_by_name(omitted, "status")
+    assert "filledParams" not in omitted
+
+    blank = prepare_dashboard_proposal(_status_card([{"name": "status", "value": ""}]), [brief], utterance="搭一张数量卡")
+    assert blank["ok"] is True
+    assert "value" not in _param_by_name(blank, "status")
+    assert "filledParams" not in blank
+
+    written = prepare_dashboard_proposal(_status_card([{"name": "status", "value": "inactive"}]), [brief], utterance="搭一张数量卡")
+    assert written["ok"] is True
+    assert _param_by_name(written, "status")["value"] == "inactive"
+
+
+def test_optional_declared_default_is_not_written_when_the_utterance_does_not_name_it():
+    brief = _status_brief(required=False, default="inactive")
+    prepared = prepare_dashboard_proposal(_status_card(), [brief], utterance="搭一张数量卡")
+    assert prepared["ok"] is True
+    assert "value" not in _param_by_name(prepared, "status")
+    assert "filledParams" not in prepared
+
+
+def test_required_param_uses_the_only_option_named_in_the_utterance():
+    brief = _status_brief(required=True, default="active")
+    prepared = prepare_dashboard_proposal(_status_card(), [brief], utterance="看停用的")
+    assert prepared["ok"] is True
+    assert _param_by_name(prepared, "status")["value"] == "inactive"
+    assert prepared["filledParams"] == [
+        {"widget": "status-card", "name": "status", "alias": "状态", "label": ["停用"], "value": "inactive", "fromUtterance": True}
+    ]
+
+
+def test_required_param_without_a_match_or_declared_default_asks_instead_of_the_first_option():
+    brief = _status_brief(required=True)
+    missed = prepare_dashboard_proposal(_status_card(), [brief], utterance="看一下数量")
+    assert missed["ok"] is False
+    assert missed["reason"] == "pending"
+    assert {"reason": "required_param", "name": "status"} <= missed["pending"][0].items()
+    assert _param_by_name(missed, "status").get("value") in (None, "", [])
+    assert "filledParams" not in missed
+
+    ambiguous = prepare_dashboard_proposal(_status_card(), [brief], utterance="启用和停用都要")
+    assert ambiguous["ok"] is False
+    assert ambiguous["reason"] == "pending"
+    assert any(item.get("reason") == "required_param" and item.get("name") == "status" for item in ambiguous["pending"])
+    assert _param_by_name(ambiguous, "status").get("value") in (None, "", [])
+
+
+def test_required_param_uses_the_declared_default_when_the_utterance_does_not_match():
+    brief = _status_brief(required=True, default="inactive")
+    prepared = prepare_dashboard_proposal(_status_card(), [brief], utterance="看一下数量")
+    assert prepared["ok"] is True
+    assert _param_by_name(prepared, "status")["value"] == "inactive"
+    assert prepared["filledParams"] == [
+        {"widget": "status-card", "name": "status", "alias": "状态", "label": ["停用"], "value": "inactive", "fromUtterance": False}
+    ]
+
+    ambiguous = prepare_dashboard_proposal(_status_card(), [brief], utterance="启用和停用都要")
+    assert ambiguous["ok"] is True
+    assert _param_by_name(ambiguous, "status")["value"] == "inactive"
+    assert ambiguous["filledParams"][0]["fromUtterance"] is False
+
+
+def test_required_filter_param_still_accepts_an_empty_value():
+    brief = _status_brief(required=True, filter_type="filter")
+    prepared = prepare_dashboard_proposal(_status_card(), [brief], utterance="看一下数量")
+    assert prepared["ok"] is True
+    assert _param_by_name(prepared, "status")["value"] == "active"
+    assert "filledParams" not in prepared
+
+
+def test_description_rules_are_not_enforced_by_the_proposal_service():
+    brief = brief_from_source(
+        {
+            "id": 19,
+            "name": "告警趋势",
+            "desc": "必须同时填写时间字段和时间范围，时间都空表示不按时间过滤",
+            "chart_type": ["line"],
+            "field_schema": [{"key": "count", "title": "数量", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "time_field",
+                    "alias_name": "时间字段",
+                    "required": False,
+                    "filterType": "params",
+                    "desc": "必须同时填写时间字段和时间范围，时间都空表示不按时间过滤",
+                },
+                {"name": "time_range", "alias_name": "时间范围", "type": "timeRange", "required": False, "filterType": "params"},
+            ],
+        }
+    )
+    prepared = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                {
+                    "i": "trend",
+                    "valueConfig": {"chartType": "line", "dataSource": 19, "dimensionField": "count", "valueField": "count"},
+                }
+            ],
+        },
+        [brief],
+        utterance="看告警趋势",
+    )
+    assert prepared["ok"] is True
+    params = {item["name"]: item for item in prepared["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
+    assert "value" not in params["time_field"]
+    assert "value" not in params["time_range"]
+    assert "filledParams" not in prepared
+
+
+def _region_brief(*, downstream_default=None):
+    downstream = {
+        "name": "model_asst_ids",
+        "alias_name": "模型关联",
+        "required": True,
+        "filterType": "params",
+        "inputConfig": {
+            "control": "select",
+            "multiple": True,
+            "optionsSource": {
+                "type": "dynamic",
+                "sourceRef": {"type": "rest_api", "value": "cmdb/get_model_association_options"},
+                "valueField": "model_asst_id",
+                "labelField": "label",
+                "queryParams": {"cloud_region_ids": {"ref": "cloud_region_ids"}},
+            },
+        },
+    }
+    if downstream_default is not None:
+        downstream["default"] = downstream_default
+    return brief_from_source(
+        {
+            "id": 126,
+            "name": "云区域资源分布",
+            "chart_type": ["multiValue"],
+            "field_schema": [{"key": "model_name"}, {"key": "value", "value_type": "number"}],
+            "params": [
+                {
+                    "name": "cloud_region_ids",
+                    "alias_name": "云区域",
+                    "required": True,
+                    "filterType": "params",
+                    "inputConfig": {
+                        "control": "select",
+                        "multiple": True,
+                        "optionsSource": {
+                            "type": "dynamic",
+                            "sourceRef": {"type": "rest_api", "value": "cmdb/get_cloud_region_options"},
+                            "valueField": "id",
+                            "labelField": "name",
+                        },
+                    },
+                },
+                downstream,
+            ],
+        }
+    )
+
+
+def _region_rows(calls):
+    def option_rows(source_id, source_ref, query):
+        value = source_ref.get("value") if isinstance(source_ref, dict) else source_ref
+        calls.append((value, dict(query)))
+        if str(value).endswith("region_options"):
+            return [{"id": 7, "name": "默认云区域"}, {"id": 8, "name": "华南"}]
+        return [
+            {"model_asst_id": "host_run", "label": "主机运行"},
+            {"model_asst_id": "biz_include", "label": "业务包含"},
+        ]
+
+    return option_rows
+
+
+def _region_proposal():
+    return {
+        "schemaVersion": "1.0",
+        "layout": [
+            {
+                "i": "biz",
+                "valueConfig": {
+                    "chartType": "multiValue",
+                    "dataSource": 126,
+                    "multiValueLabelField": "model_name",
+                    "multiValueValueField": "value",
+                },
+            }
+        ],
+    }
+
+
+def test_required_dynamic_params_follow_upstream_and_do_not_use_the_first_option():
+    calls = []
+    missed = prepare_dashboard_proposal(
+        _region_proposal(),
+        [_region_brief()],
+        option_rows=_region_rows(calls),
+        utterance="搭一个资源总览",
+    )
+    assert missed["ok"] is False
+    assert missed["reason"] == "pending"
+    assert {item.get("name") for item in missed["pending"] if item.get("reason") == "required_param"} == {
+        "cloud_region_ids",
+        "model_asst_ids",
+    }
+    written = {item["name"]: item.get("value") for item in missed["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
+    assert written["cloud_region_ids"] in (None, "", [])
+    assert written["model_asst_ids"] in (None, "", [])
+    assert all(query.get("cloud_region_ids") != [7] for _ref, query in calls)
+
+    calls.clear()
+    prepared = prepare_dashboard_proposal(
+        _region_proposal(),
+        [_region_brief(downstream_default="biz_include")],
+        option_rows=_region_rows(calls),
+        utterance="看华南的资源",
+    )
+    assert prepared["ok"] is True
+    values = {item["name"]: item["value"] for item in prepared["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"]}
+    assert values == {"cloud_region_ids": [8], "model_asst_ids": ["biz_include"]}
+    assert calls[-1][1]["cloud_region_ids"] == [8]
+    noted = {item["name"]: item["fromUtterance"] for item in prepared["filledParams"]}
+    assert noted == {"cloud_region_ids": True, "model_asst_ids": False}

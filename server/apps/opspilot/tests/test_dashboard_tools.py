@@ -1195,6 +1195,53 @@ def test_search_hands_option_lists_to_the_model_without_choosing_one(monkeypatch
     assert [item["id"] for item in result["data"]["optionSources"]] == [70, 71]
     assert "由你根据参数别名" in result["_next_step_hint"]
     assert "服务端不会替你选列表" in result["_next_step_hint"]
+
+
+def test_search_publishes_required_on_every_param(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
+
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {
+            "candidates": [
+                {
+                    "id": 11,
+                    "name": "状态统计",
+                    "chart_type": ["single"],
+                    "fields": [{"name": "total"}],
+                    "params": [
+                        {"name": "status", "alias_name": "状态", "required": True, "filterType": "params", "type": "string"},
+                        {"name": "organization", "alias_name": "组织", "required": False, "filterType": "filter", "type": "string"},
+                    ],
+                }
+            ]
+        },
+    )
+    result = search_data_sources.func([{"text": "状态"}], _config())
+    params = {item["name"]: item for item in result["data"]["candidates"][0]["params"]}
+    assert params["status"]["required"] is True
+    assert params["organization"]["required"] is False
+
+
+def test_dashboard_tool_descriptions_obey_desc_rules_and_do_not_pick_the_first_option():
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import (
+        _PROPOSAL_APPLIED_HINT,
+        _PROPOSAL_PENDING_HINT,
+        prepare_dashboard_proposal,
+        search_data_sources,
+    )
+
+    assert search_data_sources.name == "search_data_sources"
+    assert prepare_dashboard_proposal.name == "prepare_dashboard_proposal"
+    rule = "必须同时填写时间字段和时间范围，时间都空表示不按时间过滤"
+    for text in (search_data_sources.description, prepare_dashboard_proposal.description):
+        assert "必须遵守" in text
+        assert rule in text
+    assert "对不上才用第一项" not in prepare_dashboard_proposal.description
+    assert "用了该参数选项的第一项" not in _PROPOSAL_APPLIED_HINT
+    assert "声明默认" in _PROPOSAL_APPLIED_HINT
+    assert "向用户询问" in _PROPOSAL_PENDING_HINT
+    assert "不要用选项第一项" in _PROPOSAL_PENDING_HINT
     assert "optionsSource.queryParams" in result["_next_step_hint"]
     assert "{ref:" in result["_next_step_hint"]
 
