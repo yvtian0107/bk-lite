@@ -607,6 +607,7 @@ def test_static_options_and_component_switch_skips_do_not_say_the_widget_was_lef
     assert "没有放进将要应用的方案" not in hint
 
 
+@pytest.mark.django_db
 def test_search_catalog_fits_in_the_model_window_and_keeps_real_ids(monkeypatch):
     from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
 

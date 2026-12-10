@@ -266,6 +266,42 @@ def _public_candidate(candidate: dict, *, include_id: bool = True) -> dict:
     return item
 
 
+def _attach_organization_choices(payload: dict, caller: dict) -> None:
+    """组织控件的选项是当前用户在页面上能选的组织，不用数据源上的静态项。"""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict) or not isinstance(caller, dict):
+        return
+    loaded = None
+    for bucket in ("candidates", "optionSources"):
+        for candidate in data.get(bucket) or []:
+            if not isinstance(candidate, dict):
+                continue
+            for param in candidate.get("params") or []:
+                options = param.get("options") if isinstance(param, dict) else None
+                if not isinstance(options, dict) or options.get("control") != "organization":
+                    continue
+                if loaded is None:
+                    from apps.operation_analysis.services.dashboard_proposal_service import operable_organization_choices
+
+                    try:
+                        loaded = operable_organization_choices(str(caller.get("user") or ""), str(caller.get("domain") or ""))
+                    except Exception as exc:
+                        logger.warning("event=dashboard_organization_choices_failed error_type=%s", type(exc).__name__)
+                        loaded = []
+                if not loaded:
+                    continue
+                shown = []
+                truncated = False
+                for choice in loaded:
+                    if len(shown) >= 30:
+                        truncated = True
+                        break
+                    shown.append({"label": choice.get("label"), "value": choice.get("value")})
+                options["items"] = shown
+                if truncated:
+                    options["itemsTruncated"] = True
+
+
 def _public_search_result(result: dict, *, catalog: bool = False) -> dict:
     raw = [item for item in (result.get("candidates") or []) if isinstance(item, dict) and item.get("id") is not None]
     public = [_public_candidate(item, include_id=not catalog) for item in raw]
@@ -674,7 +710,9 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
         return _fail("运营分析返回了无效的检索结果")
     if result.get("candidates"):
         # 执行上下文只保留结果开头。目录必须完整落在这个窗口里，否则模型会改去猜 id。
-        return _public_search_result(result, catalog=catalog)
+        payload = _public_search_result(result, catalog=catalog)
+        _attach_organization_choices(payload, caller)
+        return payload
     if catalog:
         payload = _ok({"candidates": [], "catalog": True})
         payload["_next_step_hint"] = _CATALOG_EMPTY_HINT

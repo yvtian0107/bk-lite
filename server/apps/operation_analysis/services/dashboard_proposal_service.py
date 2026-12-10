@@ -1711,6 +1711,7 @@ def _complete_declared_params(
     utterance: str = "",
     fills=None,
     widget_id=None,
+    organization_choices=None,
 ) -> tuple[list, list, dict | None]:
     params = []
     pending = []
@@ -1733,7 +1734,9 @@ def _complete_declared_params(
                 current["value"] = declared.get("default")
         elif declared.get("required") and declared.get("filterType") != "filter":
             source_type = _declared_option_source(declared).get("type")
-            if _empty_param_value(current.get("value")) and source_type != "dynamic":
+            if _empty_param_value(current.get("value")) and _param_control(declared) == "organization":
+                _fill_from_choices_or_default(current, declared, organization_choices or [], utterance, fills, widget_id)
+            elif _empty_param_value(current.get("value")) and source_type != "dynamic":
                 _fill_from_choices_or_default(current, declared, static_param_choices(declared), utterance, fills, widget_id)
         elif declared.get("required") and declared.get("filterType") == "filter":
             if _empty_param_value(current.get("value")) and declared.get("default") not in (None, ""):
@@ -1761,7 +1764,7 @@ def _complete_declared_params(
                 "name": declared["name"],
                 "alias": declared.get("alias_name") or declared["name"],
             }
-            choices, missing_upstream = _ask_choices(declared, params, option_rows)
+            choices, missing_upstream = _ask_choices(declared, params, option_rows, organization_choices)
             if missing_upstream:
                 item["missingUpstream"] = missing_upstream
             elif choices:
@@ -1912,7 +1915,16 @@ def _copy_source_mapping(source: dict) -> dict:
     return copied
 
 
-def _prepare_composed_widget(item: dict, config: dict, by_id: dict, index: int, option_rows=None, utterance: str = "", fills=None) -> dict:
+def _prepare_composed_widget(
+    item: dict,
+    config: dict,
+    by_id: dict,
+    index: int,
+    option_rows=None,
+    utterance: str = "",
+    fills=None,
+    organization_choices=None,
+) -> dict:
     sources = config.get("sources")
     if not isinstance(sources, list) or len(sources) != 2:
         return {
@@ -2013,6 +2025,7 @@ def _prepare_composed_widget(item: dict, config: dict, by_id: dict, index: int, 
             utterance,
             fills,
             item.get("i") or item.get("id"),
+            organization_choices,
         )
         if option_failure:
             return {"status": "fail", "payload": option_failure}
@@ -2289,6 +2302,7 @@ def _take_datasource_widget(
     option_rows=None,
     utterance: str = "",
     fills=None,
+    organization_choices=None,
 ) -> dict | None:
     _drop_retired_topn(config)
     source = _brief_for_datasource(by_id, config.get("dataSource"))
@@ -2314,6 +2328,7 @@ def _take_datasource_widget(
         utterance,
         fills,
         item.get("i") or item.get("id"),
+        organization_choices,
     )
     if option_failure:
         return option_failure
@@ -2365,6 +2380,7 @@ def _take_layout_item(item, index: int, by_id: dict, state: dict) -> dict | None
             state.get("option_rows"),
             state.get("utterance") or "",
             state.get("filled_params"),
+            state.get("organization_choices"),
         )
         if composed["status"] == "fail":
             return composed["payload"]
@@ -2389,6 +2405,7 @@ def _take_layout_item(item, index: int, by_id: dict, state: dict) -> dict | None
         state.get("option_rows"),
         state.get("utterance") or "",
         state.get("filled_params"),
+        state.get("organization_choices"),
     )
 
 
@@ -2507,7 +2524,13 @@ def _pack_prepared_proposal(proposal: dict, briefs: list[dict], by_id: dict, sta
     return result
 
 
-def _build_prepared_proposal(proposal: dict, briefs: list[dict], option_rows=None, utterance: str = "") -> dict:
+def _build_prepared_proposal(
+    proposal: dict,
+    briefs: list[dict],
+    option_rows=None,
+    utterance: str = "",
+    organization_choices=None,
+) -> dict:
     by_id = {brief.get("id"): brief for brief in briefs}
     state = {
         "pending": [],
@@ -2519,6 +2542,7 @@ def _build_prepared_proposal(proposal: dict, briefs: list[dict], option_rows=Non
         "option_rows": option_rows,
         "utterance": utterance or "",
         "filled_params": [],
+        "organization_choices": organization_choices or [],
     }
     for index, item in enumerate(proposal.get("layout") or []):
         failed = _take_layout_item(item, index, by_id, state)
@@ -2834,7 +2858,62 @@ def _retarget_canvas_proposal(proposal: dict, canvas: dict, utterance: str) -> d
     return None
 
 
-def prepare_dashboard_proposal(proposal: dict, briefs: list[dict], option_rows=None, utterance: str = "", canvas=None) -> dict:
+_OPS_ANALYSIS_CLIENT = "ops-analysis"
+
+
+def operable_organization_choices(username: str, domain: str) -> list[dict]:
+    """页面组织控件能选的节点。运营分析模块管理员或审计员用模块树，否则用自己的组织树。"""
+    from apps.system_mgmt.models import User
+    from apps.system_mgmt.nats.auth import build_user_authorization_context
+
+    user = User.objects.filter(username=username, domain=domain).first()
+    if user is None:
+        return []
+    context = build_user_authorization_context(user)
+    roles = context.get("roles") or []
+    privileged = f"{_OPS_ANALYSIS_CLIENT}--module_admin" in roles or f"{_OPS_ANALYSIS_CLIENT}--module_auditor" in roles
+    module_tree = context.get("module_group_tree") or []
+    tree = module_tree if privileged and module_tree else (context.get("group_tree") or [])
+    choices = []
+    seen = set()
+
+    def visit(nodes):
+        for node in nodes or []:
+            if not isinstance(node, dict):
+                continue
+            if node.get("hasAuth"):
+                try:
+                    value = int(node.get("id"))
+                except (TypeError, ValueError):
+                    value = 0
+                name = node.get("name")
+                if value > 0 and value not in seen:
+                    seen.add(value)
+                    choices.append({"label": "" if name in (None, "") else str(name), "value": value})
+            visit(node.get("subGroups"))
+
+    visit(tree)
+    return choices
+
+
+def _organization_choices_for_caller(user_info) -> list[dict]:
+    if not isinstance(user_info, dict):
+        return []
+    username = user_info.get("user") or user_info.get("username")
+    domain = user_info.get("domain")
+    if not isinstance(username, str) or not username.strip() or not isinstance(domain, str) or not domain.strip():
+        return []
+    return operable_organization_choices(username.strip(), domain.strip())
+
+
+def prepare_dashboard_proposal(
+    proposal: dict,
+    briefs: list[dict],
+    option_rows=None,
+    utterance: str = "",
+    canvas=None,
+    user_info=None,
+) -> dict:
     """补全固定参数并校验方案。参数值按该参数自己的选项核对，不预览图表数据。"""
     if not isinstance(proposal, dict) or proposal.get("schemaVersion") != SCHEMA_VERSION:
         return {"ok": False, "reason": "schema", "pending": []}
@@ -2848,7 +2927,13 @@ def prepare_dashboard_proposal(proposal: dict, briefs: list[dict], option_rows=N
         missed = _retarget_canvas_proposal(proposal, canvas, utterance or "")
         if missed:
             return missed
-    return _build_prepared_proposal(proposal, briefs, option_rows, utterance or "")
+    return _build_prepared_proposal(
+        proposal,
+        briefs,
+        option_rows,
+        utterance or "",
+        organization_choices=_organization_choices_for_caller(user_info),
+    )
 
 
 class _OptionQueryRequest:
@@ -2980,8 +3065,16 @@ def _shown_choices(choices: list[dict]) -> tuple[list[dict], bool]:
     return shown, truncated
 
 
-def _ask_choices(declared: dict, params: list, option_rows) -> tuple[list[dict] | None, str | None]:
+def _param_control(declared: dict) -> str:
+    config = declared.get("inputConfig") if isinstance(declared.get("inputConfig"), dict) else {}
+    control = config.get("control")
+    return control if isinstance(control, str) else ""
+
+
+def _ask_choices(declared: dict, params: list, option_rows, organization_choices=None) -> tuple[list[dict] | None, str | None]:
     """询问用的选项。动态选项读得到才带上；上游还空则只标 missingUpstream。"""
+    if _param_control(declared) == "organization":
+        return list(organization_choices or []), None
     static = static_param_choices(declared)
     if static:
         return static, None
