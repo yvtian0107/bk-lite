@@ -461,29 +461,56 @@ def _invoke_coverage(request, prompt: str) -> str:
         return pool.submit(_call).result()
 
 
-def _prior_dashboard_instruction(config: RunnableConfig | None) -> str:
-    """当前这句话只是「1」这类选择时，回到上一句真正的搭盘要求。"""
-    from apps.operation_analysis.services.dashboard_proposal_service import classify_dashboard_request
+def _earlier_user_texts(config: RunnableConfig | None) -> list[str]:
+    """同一轮对话里更早的用户句。运行时在 graph_request.chat_history；user_requests 只在调用方另行放入时才有。"""
     from apps.opspilot.metis.llm.tools.search_terms import user_question_for_search
 
     configurable = config.get("configurable") if isinstance(config, dict) else {}
     request = (configurable or {}).get("graph_request")
     history = getattr(request, "chat_history", None) or []
-    texts = []
+    raw = []
     for item in history:
         if isinstance(item, dict):
             if str(item.get("event") or item.get("role") or "").lower() != "user":
                 continue
-            texts.append(item.get("message") or item.get("content") or "")
+            raw.append(item.get("message") or item.get("content") or "")
         elif str(getattr(item, "event", "") or "").lower() == "user":
-            texts.append(getattr(item, "message", "") or "")
+            raw.append(getattr(item, "message", "") or "")
     requests = (configurable or {}).get("user_requests") or ()
-    texts.extend(text for text in requests if isinstance(text, str))
-    for text in reversed(texts):
-        cleaned = user_question_for_search(str(text))
-        if cleaned and classify_dashboard_request(cleaned) != "none":
-            return cleaned
+    raw.extend(text for text in requests if isinstance(text, str))
+    texts = []
+    seen = set()
+    for text in raw:
+        cleaned = user_question_for_search(str(text)).strip()
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        texts.append(cleaned)
+    return texts
+
+
+def _prior_dashboard_instruction(config: RunnableConfig | None) -> str:
+    """当前这句话只是「1」这类选择时，回到上一句真正的搭盘要求。"""
+    from apps.operation_analysis.services.dashboard_proposal_service import classify_dashboard_request
+
+    for text in reversed(_earlier_user_texts(config)):
+        if classify_dashboard_request(text) != "none":
+            return text
     return ""
+
+
+def _answer_context(config: RunnableConfig | None, current: str) -> str:
+    """回答刚问的必填参数时，原话带上同一轮搭盘里从最近一条搭盘要求开始的用户句。"""
+    from apps.operation_analysis.services.dashboard_proposal_service import classify_dashboard_request
+
+    earlier = [text for text in _earlier_user_texts(config) if text != current.strip()]
+    if not earlier:
+        return current
+    start = 0
+    for index, text in enumerate(earlier):
+        if classify_dashboard_request(text) != "none":
+            start = index
+    return "\n".join([*earlier[start:], current])
 
 
 _BARE_CHOICE_RE = re.compile(r"^(?:[1-9]\d?|[一二三四五六七八九十]|第[一二三四五六七八九十\d]+(?:个|项|种)?)$")
@@ -513,9 +540,9 @@ def _dashboard_instruction(config: RunnableConfig | None) -> str:
     current = user_message_from_config(config)
     if classify_dashboard_request(current) != "none":
         return current
-    if current and not _is_bare_choice(current):
-        return current
-    return _prior_dashboard_instruction(config) or current
+    if not current or _is_bare_choice(current):
+        return _prior_dashboard_instruction(config) or current
+    return _answer_context(config, current)
 
 
 _SIZE_FILLER_RE = re.compile(r"[\d\s个单位网格列行度高宽长调整成到为用把图表组件的]")

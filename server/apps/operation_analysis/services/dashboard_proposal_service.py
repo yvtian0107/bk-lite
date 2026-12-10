@@ -1012,6 +1012,68 @@ def _first_present(source: dict, keys: tuple[str, ...]):
     return None
 
 
+_PARAM_RECORD_KEYS = {"name", "value", "alias_name", "alias", "type", "filterType", "required", "inputConfig", "desc"}
+
+
+def _is_single_param_record(raw: dict) -> bool:
+    name = raw.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return False
+    if set(raw) - _PARAM_RECORD_KEYS:
+        return False
+    return any(key in raw for key in ("value", "filterType", "type", "alias_name", "alias"))
+
+
+def _is_stored_param_value(value) -> bool:
+    """标量，或页面允许整份收下的对象（日期范围的 rangeType）。不再往下拆键。"""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return True
+    if isinstance(value, list):
+        return all(item is None or isinstance(item, (str, int, float, bool, dict)) for item in value)
+    return isinstance(value, dict)
+
+
+def _param_entries(raw) -> list[dict]:
+    """收成页面使用的 [{name, value}]。已经是数组的保持原样。"""
+    if isinstance(raw, list):
+        return [dict(item) for item in raw if isinstance(item, dict)]
+    if not isinstance(raw, dict) or not raw:
+        return []
+    if _is_single_param_record(raw):
+        return [dict(raw)]
+    entries = []
+    for key, value in raw.items():
+        if isinstance(key, str) and key.strip() and _is_stored_param_value(value):
+            entries.append({"name": key, "value": value})
+    return entries
+
+
+def _params_on(container) -> list[dict]:
+    if not isinstance(container, dict):
+        return []
+    for key in ("dataSourceParams", "data_source_params"):
+        raw = container.get(key)
+        if raw not in (None, ""):
+            return _param_entries(raw)
+    return []
+
+
+def _write_param_list(container: dict) -> None:
+    if not isinstance(container, dict):
+        return
+    present = None
+    found = False
+    for key in ("dataSourceParams", "data_source_params"):
+        if key in container and container.get(key) not in (None, ""):
+            present = container.get(key)
+            found = True
+            break
+    if not found:
+        return
+    container["dataSourceParams"] = _param_entries(present)
+    container.pop("data_source_params", None)
+
+
 def _coerce_widget_item(item: dict) -> dict:
     """模型常把图表配置写在组件根上，收进 valueConfig 后再校验。"""
     config = dict(item.get("valueConfig") or {}) if isinstance(item.get("valueConfig"), dict) else {}
@@ -1052,6 +1114,18 @@ def _coerce_widget_item(item: dict) -> dict:
             config.pop("interaction", None)
         else:
             config["interaction"] = normalized_link
+    _write_param_list(config)
+    sources = config.get("sources")
+    if isinstance(sources, list):
+        normalized_sources = []
+        for source in sources:
+            if not isinstance(source, dict):
+                normalized_sources.append(source)
+                continue
+            copied = dict(source)
+            _write_param_list(copied)
+            normalized_sources.append(copied)
+        config["sources"] = normalized_sources
     group_id = config.get("groupId") if "groupId" in config else item.get("groupId")
     coerced = {**item, "valueConfig": config}
     if isinstance(config.get("singleStyle"), dict):
@@ -1397,7 +1471,12 @@ def _empty_param_value(value) -> bool:
 
 
 def _match_option_value(token, choices: list[dict]):
-    if isinstance(token, (dict, list)) or token in (None, ""):
+    if isinstance(token, list) or token in (None, ""):
+        return None
+    if isinstance(token, dict):
+        for item in choices:
+            if item.get("value") == token:
+                return item.get("value")
         return None
     text = str(token).strip()
     if not text:
@@ -1657,6 +1736,10 @@ def _align_option_values(params: list, declared_by_name: dict, index: int, optio
                 return _option_failure(index, param, choices=static_param_choices(declared))
         elif source.get("type") == "dynamic":
             dynamic.append(param)
+        else:
+            presets = _preset_ask_choices(declared)
+            if presets and _rewrite_param_value(param, presets, False) == "miss":
+                return _option_failure(index, param, choices=presets)
     pending = dynamic
     while pending:
         names = {item.get("name") for item in pending}
@@ -1702,6 +1785,17 @@ def _align_option_values(params: list, declared_by_name: dict, index: int, optio
     return None
 
 
+def _completion_choices(declared: dict, organization_choices=None) -> list[dict]:
+    """补值对原话用的选项，与询问时 pending.choices 相同。有静态选项时不用页面预设。"""
+    if _param_control(declared) == "organization":
+        return list(organization_choices or [])
+    static = static_param_choices(declared)
+    if static:
+        return static
+    presets = _preset_ask_choices(declared)
+    return list(presets or [])
+
+
 def _complete_declared_params(
     provided: dict,
     source: dict,
@@ -1734,10 +1828,15 @@ def _complete_declared_params(
                 current["value"] = declared.get("default")
         elif declared.get("required") and declared.get("filterType") != "filter":
             source_type = _declared_option_source(declared).get("type")
-            if _empty_param_value(current.get("value")) and _param_control(declared) == "organization":
-                _fill_from_choices_or_default(current, declared, organization_choices or [], utterance, fills, widget_id)
-            elif _empty_param_value(current.get("value")) and source_type != "dynamic":
-                _fill_from_choices_or_default(current, declared, static_param_choices(declared), utterance, fills, widget_id)
+            if _empty_param_value(current.get("value")) and (_param_control(declared) == "organization" or source_type != "dynamic"):
+                _fill_from_choices_or_default(
+                    current,
+                    declared,
+                    _completion_choices(declared, organization_choices),
+                    utterance,
+                    fills,
+                    widget_id,
+                )
         elif declared.get("required") and declared.get("filterType") == "filter":
             if _empty_param_value(current.get("value")) and declared.get("default") not in (None, ""):
                 current["value"] = declared.get("default")
@@ -2015,7 +2114,7 @@ def _prepare_composed_widget(
         copied = _copy_source_mapping(source)
         copied["dataSource"] = brief.get("id")
         copied["chartType"] = chart
-        provided = {param.get("name"): param for param in (source.get("dataSourceParams") or []) if isinstance(param, dict)}
+        provided = {param.get("name"): param for param in _params_on(source) if param.get("name")}
         params, param_pending, option_failure = _complete_declared_params(
             provided,
             brief,
@@ -2318,7 +2417,7 @@ def _take_datasource_widget(
         return {"ok": False, "reason": "unknown_field", "pending": [{"index": index, "fields": unknown, "allowedFields": sorted(known_fields)}]}
     _fill_missing_role_fields(config, chart_type, source)
     _apply_display_format(config, source)
-    provided = {param.get("name"): param for param in (config.get("dataSourceParams") or []) if isinstance(param, dict)}
+    provided = {param.get("name"): param for param in _params_on(config) if param.get("name")}
     params, param_pending, option_failure = _complete_declared_params(
         provided,
         source,
@@ -3134,7 +3233,7 @@ def proposal_has_param_gaps(proposal: dict | None) -> bool:
     for item in proposal.get("layout") or []:
         if not isinstance(item, dict):
             continue
-        for param in (item.get("valueConfig") or {}).get("dataSourceParams") or []:
+        for param in _params_on(item.get("valueConfig") or {}):
             if isinstance(param, dict) and param.get("required") and param.get("filterType") != "filter" and param.get("value") in (None, ""):
                 return True
     return False
@@ -3193,9 +3292,7 @@ def fill_confirmed_param_values(proposal: dict, briefs: list[dict], utterance: s
             continue
         config = dict(item.get("valueConfig") or {})
         brief = _brief_by_id(by_id, config.get("dataSource")) or {}
-        provided = {
-            param.get("name"): dict(param) for param in (config.get("dataSourceParams") or []) if isinstance(param, dict) and param.get("name")
-        }
+        provided = {param.get("name"): dict(param) for param in _params_on(config) if param.get("name")}
         declared_list = [param for param in (brief.get("params") or []) if isinstance(param, dict) and param.get("name")] or list(provided.values())
         next_params = []
         for declared in declared_list:
@@ -3244,7 +3341,7 @@ def fill_confirmed_param_values(proposal: dict, briefs: list[dict], utterance: s
                 continue
             config = dict(item.get("valueConfig") or {})
             params = []
-            for param in config.get("dataSourceParams") or []:
+            for param in _params_on(config):
                 current = dict(param)
                 if (current.get("alias_name") == alias or current.get("name") == alias) and current.get("value") in (None, ""):
                     current["value"] = answer

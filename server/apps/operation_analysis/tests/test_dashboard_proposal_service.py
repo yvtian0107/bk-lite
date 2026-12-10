@@ -3283,6 +3283,19 @@ def test_object_form_alarm_params_are_read_and_the_proposal_is_ok(placement):
     assert not any(item.get("reason") == "required_param" for item in prepared.get("pending") or [])
 
 
+def test_single_param_object_is_not_split_into_its_own_keys():
+    widget = _alarm_widget()
+    widget["valueConfig"]["dataSourceParams"] = {"name": "group_by", "value": "status"}
+    prepared = prepare_dashboard_proposal(
+        {"schemaVersion": "1.0", "layout": [widget]},
+        [_alarm_distribution_brief()],
+        utterance="创建时间",
+    )
+    values = _written_param_values(prepared)
+    assert values["group_by"] == "status"
+    assert "value" not in values
+
+
 def test_array_form_alarm_params_stay_an_array():
     array = [{"name": name, "value": value} for name, value in _ALARM_OBJECT_PARAMS.items()]
     widget = _alarm_widget()
