@@ -1814,7 +1814,7 @@ def _mentions_param_value(part: str, alias: str) -> bool:
 
 
 def _user_param_decision(declared: dict, choices: list, utterance: str):
-    """较晚的那句用户指定优先。同一句里对上多个选项仍不算指定。"""
+    """较晚的唯一指定优先。同一句对上多个选项不是新的指定，继续看更早的句子。"""
     if not choices and declared.get("type") not in {"timeRange", "dateRange"}:
         return ("none", None, None)
     multiple = _param_multiple(declared)
@@ -1826,7 +1826,7 @@ def _user_param_decision(declared: dict, choices: list, utterance: str):
                 value = [item["value"] for item in chosen] if multiple else chosen[0]["value"]
                 return ("value", value, chosen)
             if not multiple and len(_labels_in_part(choices, part)) > 1:
-                return ("none", None, None)
+                continue
         custom = _custom_from_part(declared, part)
         if custom is not None:
             return custom
