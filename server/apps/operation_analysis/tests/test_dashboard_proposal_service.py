@@ -2753,6 +2753,49 @@ def test_required_param_uses_the_declared_default_when_the_utterance_does_not_ma
     assert ambiguous["filledParams"][0]["fromUtterance"] is False
 
 
+def test_later_ambiguous_sentence_keeps_the_earlier_unique_choice():
+    with_default = prepare_dashboard_proposal(
+        _status_card(),
+        [_status_brief(required=True, default="inactive")],
+        utterance="状态用启用。再看看启用和停用",
+    )
+    assert with_default["ok"] is True
+    assert _param_by_name(with_default, "status")["value"] == "active"
+    assert with_default["filledParams"][0]["fromUtterance"] is True
+    assert with_default["filledParams"][0]["value"] == "active"
+
+    without_default = prepare_dashboard_proposal(
+        _status_card(),
+        [_status_brief(required=True)],
+        utterance="状态用启用。再看看启用和停用",
+    )
+    assert without_default["ok"] is True
+    assert _param_by_name(without_default, "status")["value"] == "active"
+    assert not any(item.get("reason") == "required_param" for item in without_default.get("pending") or [])
+
+
+def test_later_unique_choice_still_overrides_the_earlier_one():
+    prepared = prepare_dashboard_proposal(
+        _status_card(),
+        [_status_brief(required=True, default="active")],
+        utterance="状态用启用。状态用停用",
+    )
+    assert prepared["ok"] is True
+    assert _param_by_name(prepared, "status")["value"] == "inactive"
+    assert prepared["filledParams"][0]["fromUtterance"] is True
+
+
+def test_later_explicit_rejection_still_wins_over_an_earlier_choice():
+    prepared = prepare_dashboard_proposal(
+        _status_card(),
+        [_status_brief(required=True, default="inactive")],
+        utterance="状态用启用。状态用火星",
+    )
+    assert prepared["ok"] is False
+    assert prepared["reason"] == "param_value_rejected"
+    assert prepared["pending"][0]["rejected"] == "火星"
+
+
 def test_required_filter_param_still_accepts_an_empty_value():
     brief = _status_brief(required=True, filter_type="filter")
     prepared = prepare_dashboard_proposal(_status_card(), [brief], utterance="看一下数量")
