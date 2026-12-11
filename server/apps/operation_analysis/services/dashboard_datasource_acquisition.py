@@ -72,6 +72,27 @@ _USE_EXISTING_RE = re.compile(r"用已有|用现有|用这个|用原来|不要�
 _PHASES = {"offered", "accepted", "disclosed", "staged"}
 _DB_ADDRESS_RE = re.compile(r"^(?P<host>[^/:]+):(?P<port>\d+)/(?P<database>[^/]+)$")
 _HOST_PORT_RE = re.compile(r"^(?P<host>[^/:]+):(?P<port>\d+)$")
+_TYPE_PHRASES = (
+    ("rest_api", ("rest api", "rest_api", "restapi")),
+    ("postgresql", ("postgresql", "postgres")),
+    ("elasticsearch", ("elasticsearch",)),
+    ("prometheus", ("prometheus",)),
+    ("mysql", ("mysql",)),
+    ("excel", ("excel",)),
+    ("nats", ("nats",)),
+)
+_CHART_PHRASES = (
+    ("line", ("折线图", "折线")),
+    ("bar", ("柱状图", "柱图")),
+    ("single", ("单值图", "单值")),
+    ("pie", ("饼图",)),
+    ("table", ("表格",)),
+)
+_UTTERANCE_URL_RE = re.compile(r"https?://[^\s，。,]+", re.I)
+_UTTERANCE_HOST_RE = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}:\d+")
+_UTTERANCE_INTERFACE_RE = re.compile(r"接口[:：\s]+([A-Za-z0-9_./-]+)")
+_UTTERANCE_QUERY_RE = re.compile(r"(?:查询|PromQL|promql)[:：\s]*([A-Za-z_][\w{}:]*)", re.I)
+_UTTERANCE_SQL_RE = re.compile(r"(SELECT\s[^，。;；]+)", re.I)
 _SELECT_RE = re.compile(r"select\s+(?P<cols>.+?)\s+from\s", re.I | re.S)
 _FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PROMETHEUS_FIELDS = (
@@ -144,17 +165,20 @@ def resolve_dashboard_data_origin(
         state["staged_utterance"] = ""
         state["phase"] = ""
         state["disclosed_ids"] = []
+        state["collected"] = {}
         result = _emit(state, actor, team_id, action="cancelled", message="已取消，没有保存。", secrets=_secrets(body))
     elif state.get("staged") and _is_confirm(text) and state.get("staged_utterance") != text:
         result = _commit(state, actor, team_id, editing_dashboard_id)
     elif state.get("phase") == "offered" and (_accepts_offer(text) or _explicit_create(text, state) or _agreed_with_origin(text)):
         state["phase"] = "accepted"
+        body = _prepare_turn(text, body, state)
         result = _plan(text, body, state, actor, team_id, group_ids, editing_dashboard_id, edit_state_too_long)
     elif _is_confirm(text):
         result = _emit(state, actor, team_id, action="ask", message="没有待确认的内容，没有保存。", secrets=_secrets(body))
     elif not isinstance(intent, dict):
         result = _emit(state, actor, team_id, action="ask", message="数据来源说明必须是对象，没有保存。", missing=["source_type"])
     else:
+        body = _prepare_turn(text, body, state)
         result = _plan(text, body, state, actor, team_id, group_ids, editing_dashboard_id, edit_state_too_long)
     return _finish_origin_state(result, conversation_key, actor, team_id)
 
@@ -256,6 +280,7 @@ def _saved_message(plan) -> str:
 def _clear_stage(state) -> None:
     state["staged"] = None
     state["phase"] = ""
+    state["collected"] = {}
 
 
 def _explicit_create(text: str, state: dict | None = None) -> bool:
@@ -705,6 +730,7 @@ def _commit(state, actor, team_id, editing_dashboard_id=None) -> dict:
         state["staged"] = None
         state["staged_utterance"] = ""
         state["phase"] = ""
+        state["collected"] = {}
         return _emit(state, actor, team_id, action="save_failed", message=_scrub(exc.message, secrets), widgets=[], secrets=secrets)
     created_ids = list(state.get("created_source_ids") or [])
     for source in saved["sources"]:
@@ -714,6 +740,7 @@ def _commit(state, actor, team_id, editing_dashboard_id=None) -> dict:
     state["staged"] = None
     state["staged_utterance"] = ""
     state["phase"] = ""
+    state["collected"] = {}
     return _emit(
         state,
         actor,
@@ -1289,8 +1316,145 @@ def _emit(
     return public
 
 
+def _canonical_source_type(value) -> str:
+    text = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {"postgres": "postgresql", "elastic": "elasticsearch", "rest": "rest_api", "restapi": "rest_api"}
+    text = aliases.get(text, text)
+    return text if text in _SOURCE_TYPES else ""
+
+
+def _named_in_utterance(text: str, phrases) -> str:
+    folded = str(text or "").casefold()
+    found = []
+    for name, words in phrases:
+        if any(word.casefold() in folded for word in words):
+            found.append(name)
+    if len(set(found)) == 1:
+        return found[0]
+    return ""
+
+
+def _facts_from_utterance(text: str) -> dict:
+    """原话里点名的类型、图表、地址、接口、查询。没写的不补。"""
+    raw = str(text or "")
+    facts = {}
+    named_type = _named_in_utterance(raw, _TYPE_PHRASES)
+    named_chart = _named_in_utterance(raw, _CHART_PHRASES)
+    if named_type:
+        facts["source_type"] = named_type
+    if named_chart:
+        facts["chart_type"] = named_chart
+    url = _UTTERANCE_URL_RE.search(raw)
+    host = _UTTERANCE_HOST_RE.search(raw)
+    if url:
+        facts["address"] = url.group(0).rstrip("，。,")
+    elif host:
+        facts["address"] = host.group(0)
+    interface = _UTTERANCE_INTERFACE_RE.search(raw)
+    if interface:
+        facts["rest_api"] = interface.group(1)
+    query = _UTTERANCE_QUERY_RE.search(raw)
+    if query:
+        facts["query"] = query.group(1)
+    sql = _UTTERANCE_SQL_RE.search(raw)
+    if sql:
+        facts["sql"] = sql.group(1).strip()
+    if "默认命名空间" in raw:
+        facts["namespace"] = "默认命名空间"
+    return facts
+
+
+def _copy_queries(raw) -> list[dict]:
+    copied = []
+    for item in raw or []:
+        if isinstance(item, dict):
+            copied.append(dict(item))
+    return copied
+
+
+def _apply_named_chart(queries, chart: str) -> list[dict]:
+    items = _copy_queries(queries) or [{"widget_key": "widget-1"}]
+    kept = []
+    seen = []
+    for item in items:
+        item["chart_type"] = chart
+        key = (item.get("sql"), item.get("query"), item.get("rest_api"), item.get("path"))
+        if key in seen:
+            continue
+        seen.append(key)
+        kept.append(item)
+    return kept
+
+
+def _fill_blank(target: dict, key: str, *sources) -> None:
+    if str(target.get(key) or "").strip():
+        return
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        value = source.get(key)
+        if value not in (None, ""):
+            target[key] = value
+            return
+
+
+def _merge_turn_intent(text: str, intent: dict, state: dict) -> dict:
+    """用户点名的类型和图表优先。新增过程中，本轮没再写的项沿用已经收下的。"""
+    merged = dict(intent or {})
+    facts = _facts_from_utterance(text)
+    collected = state.get("collected") if isinstance(state.get("collected"), dict) else {}
+    adding = _explicit_create(text, state) or state.get("phase") in {"accepted", "staged"}
+    named = facts if adding else {}
+    carried = collected if adding else {}
+    if named.get("source_type"):
+        merged["source_type"] = named["source_type"]
+    elif carried.get("source_type"):
+        merged["source_type"] = carried["source_type"]
+    else:
+        merged["source_type"] = _canonical_source_type(merged.get("source_type"))
+    queries = _queries(merged)
+    if named.get("chart_type"):
+        if not queries:
+            queries = _copy_queries(carried.get("queries"))
+        queries = _apply_named_chart(queries, named["chart_type"])
+    elif not queries and carried.get("queries"):
+        queries = _copy_queries(carried.get("queries"))
+    merged["queries"] = queries
+    for key in ("address", "username", "database", "namespace", "namespace_id"):
+        _fill_blank(merged, key, named, carried)
+    if not str(merged.get("password") or "").strip() and carried.get("password"):
+        merged["password"] = carried["password"]
+    if merged["queries"]:
+        query = merged["queries"][0]
+        prior = (carried.get("queries") or [{}])[0] if carried.get("queries") else {}
+        for key in ("sql", "query", "rest_api", "path", "database"):
+            _fill_blank(query, key, named, prior if isinstance(prior, dict) else {})
+    return merged
+
+
+def _remember_collected(state: dict, intent: dict) -> None:
+    state["collected"] = {
+        "source_type": intent.get("source_type") or "",
+        "address": intent.get("address") or "",
+        "username": intent.get("username") or "",
+        "password": intent.get("password") or "",
+        "database": intent.get("database") or "",
+        "namespace": intent.get("namespace") or "",
+        "namespace_id": intent.get("namespace_id"),
+        "queries": _copy_queries(intent.get("queries")),
+    }
+
+
+def _prepare_turn(text: str, intent: dict, state: dict) -> dict:
+    merged = _merge_turn_intent(text, intent if isinstance(intent, dict) else {}, state)
+    adding = _explicit_create(text, state) or state.get("phase") in {"accepted", "staged"}
+    if adding or utterance_supplies_origin(text):
+        _remember_collected(state, merged)
+    return merged
+
+
 def _empty_state():
-    return {"staged": None, "staged_utterance": "", "phase": "", "disclosed_ids": [], "created_source_ids": []}
+    return {"staged": None, "staged_utterance": "", "phase": "", "disclosed_ids": [], "created_source_ids": [], "collected": {}}
 
 
 def _load_ledger(token, actor, team_id) -> dict:
@@ -1315,6 +1479,8 @@ def _load_ledger(token, actor, team_id) -> dict:
     state["phase"] = phase if phase in _PHASES else ""
     state["disclosed_ids"] = [int(item) for item in body.get("disclosed_ids") or [] if str(item).isdigit() or isinstance(item, int)]
     state["created_source_ids"] = [int(item) for item in body.get("created_source_ids") or [] if isinstance(item, int) or str(item).isdigit()]
+    collected = body.get("collected")
+    state["collected"] = collected if isinstance(collected, dict) else {}
     return state
 
 

@@ -1271,6 +1271,9 @@ def prepare_dashboard_proposal(
         return _fail("当前问题是在查询数据源目录。根据检索候选直接回答名称、说明、图表和参数，不要生成或应用仪表盘方案。")
     if not isinstance(proposal, dict):
         return _fail("proposal 必须是对象")
+    saved_origin = _configurable(config).get("_dashboard_origin_turn_result")
+    if isinstance(saved_origin, dict) and saved_origin.get("action") == "saved":
+        proposal = _bind_saved_origin(proposal, saved_origin)
     proposal = _flatten_layout(proposal)
     target_dashboard_id = str(dashboard_id or "current")
     try:
@@ -1342,6 +1345,7 @@ _ORIGIN_HINTS = {
     "confirm": (
         "把 preview 里将要保存的名称、地址和查询告诉用户。密码已经打码，不要回显明文。"
         "可以调用 request_user_choice，question_type 用 confirm。用户没确认不要说已经保存，也不要调用 prepare_dashboard_proposal。"
+        "用户下一句如果只是确认，必须再次调用本工具才会保存。不要把上一轮结果当成已经确认，也不要改用已有数据源去 prepare。"
     ),
     "cancelled": "用户取消了。不要配上依赖这条数据源的组件，也不要说已经保存。",
     "save_failed": "保存失败。把 message 告诉用户。不要配上依赖这条数据源的组件。",
@@ -1363,6 +1367,141 @@ def _origin_hint(result: dict) -> str:
             "用返回的 dataSource 调用 prepare_dashboard_proposal。页面取消只恢复画布，不会撤销这条新数据源。"
         )
     return _ORIGIN_HINTS.get(action) or ""
+
+
+def current_origin_utterance(config: RunnableConfig | None) -> str:
+    """当前轮的原始回复。规划前复放的上一句不能代替这一句。"""
+    from apps.operation_analysis.services.dashboard_proposal_service import user_utterance
+
+    configurable = _configurable(config)
+    request = configurable.get("graph_request")
+    extra = getattr(request, "extra_config", None) if request is not None else None
+    if not isinstance(extra, dict):
+        extra = configurable.get("extra_config")
+    raw = extra.get("choice_reply_text") if isinstance(extra, dict) else None
+    if isinstance(raw, str) and raw.strip():
+        return user_utterance(raw).strip()
+    from apps.opspilot.metis.llm.tools.search_terms import user_message_from_config
+
+    return user_message_from_config(config)
+
+
+def _origin_tool_payload(result: dict) -> dict:
+    hint = _origin_hint(result)
+    if result.get("action") in {"saved", "reuse", "revise_widget", "configure"}:
+        return {"_next_step_hint": hint, **_ok(result)} if hint else _ok(result)
+    notice = hint or "没有保存。"
+    return {"success": False, "error": notice, "_next_step_hint": notice, "data": result}
+
+
+def _cached_origin_turn(config, utterance: str):
+    cached = _configurable(config).get("_dashboard_origin_turn_cache")
+    if isinstance(cached, dict) and cached.get("utterance") == utterance and isinstance(cached.get("result"), dict):
+        return cached["result"]
+    return None
+
+
+def _intent_has_facts(intent) -> bool:
+    if not isinstance(intent, dict):
+        return False
+    if any(str(intent.get(key) or "").strip() for key in ("address", "username", "password", "database", "namespace")):
+        return True
+    if intent.get("namespace_id") not in (None, ""):
+        return True
+    return any(isinstance(item, dict) and item for item in intent.get("queries") or [])
+
+
+def _store_origin_turn(config, utterance: str, result: dict) -> None:
+    configurable = _configurable(config)
+    configurable["_dashboard_origin_turn_cache"] = {"utterance": utterance, "result": result}
+    if result.get("action") == "saved":
+        configurable["_dashboard_origin_turn_result"] = result
+
+
+def _with_origin_tool(tools: list[list[str]]) -> list[list[str]]:
+    if any("resolve_dashboard_data_origin" in item for item in tools):
+        return tools
+    return [["resolve_dashboard_data_origin"], *tools]
+
+
+def origin_turn_plan_tools(step_tools: list[list[str]], action: str) -> list[list[str]]:
+    """确认之前不要把方案写上画布。保存之后才准备写入。来源结果要进本轮步骤，用户才看得到。"""
+    tools = [list(item) for item in step_tools]
+    if action == "saved":
+        tools = _with_origin_tool(tools)
+        if not any("prepare_dashboard_proposal" in item for item in tools):
+            tools.append(["prepare_dashboard_proposal"])
+        return tools
+    if action in {"confirm", "ask", "disclose", "offer", "choose"}:
+        kept = [item for item in tools if "prepare_dashboard_proposal" not in item]
+        return _with_origin_tool(kept)
+    return tools
+
+
+def apply_dashboard_origin_turn(config: RunnableConfig | None) -> dict | None:
+    """明确新增，或对已展示方案的纯确认，不依赖规划器再次点名本工具。"""
+    from apps.operation_analysis.services.dashboard_datasource_acquisition import _RESTATE_CREATE_RE, _explicit_create, _is_confirm
+
+    text = current_origin_utterance(config)
+    if not (_is_confirm(text) or _explicit_create(text, None) or _RESTATE_CREATE_RE.fullmatch(text.strip())):
+        return None
+    cached = _cached_origin_turn(config, text)
+    if cached is not None:
+        return cached
+    result = resolve_dashboard_data_origin.func({}, "", config)
+    data = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(data, dict):
+        return None
+    if data.get("action") in {"search", "configure"}:
+        return None
+    if data.get("action") == "ask" and "没有待确认的内容" in str(data.get("message") or ""):
+        return None
+    return data
+
+
+def _layout_config(item: dict) -> dict:
+    config = item.get("valueConfig")
+    return config if isinstance(config, dict) else {}
+
+
+def _layout_chart(item: dict) -> str:
+    return str(_layout_config(item).get("chartType") or item.get("chartType") or "")
+
+
+def _layout_source(item: dict):
+    config = _layout_config(item)
+    if config.get("dataSource") not in (None, ""):
+        return config.get("dataSource")
+    return item.get("dataSource")
+
+
+def _bind_saved_origin(proposal: dict, saved: dict) -> dict:
+    widgets = [item for item in saved.get("widgets") or [] if isinstance(item, dict)]
+    ids = [item.get("dataSource") for item in widgets if item.get("dataSource")]
+    charts = {str(item.get("chartType")) for item in widgets if item.get("chartType")}
+    layout = proposal.get("layout") if isinstance(proposal, dict) else None
+    if not ids or not isinstance(layout, list):
+        return proposal
+    kept = []
+    for item in layout:
+        if not isinstance(item, dict):
+            continue
+        chart = _layout_chart(item)
+        if charts and chart and chart not in charts:
+            continue
+        copied = dict(item)
+        if _layout_source(copied) not in ids:
+            config = _layout_config(copied)
+            if config:
+                config = dict(config)
+                config["dataSource"] = ids[0]
+                copied["valueConfig"] = config
+            if copied.get("dataSource") not in (None, "") or not config:
+                copied["dataSource"] = ids[0]
+        kept.append(copied)
+    if not kept:
+        return proposal
+    return {**proposal, "layout": kept}
 
 
 @tool(
@@ -1393,9 +1532,10 @@ def resolve_dashboard_data_origin(intent: dict, ledger: str, config: RunnableCon
     caller = _caller(config)
     if isinstance(caller, ValueError):
         return _fail(str(caller))
-    from apps.opspilot.metis.llm.tools.search_terms import user_message_from_config
-
-    utterance = user_message_from_config(config)
+    utterance = current_origin_utterance(config)
+    cached = _cached_origin_turn(config, utterance)
+    if cached is not None and (cached.get("action") == "saved" or not _intent_has_facts(intent)):
+        return _origin_tool_payload(cached)
     try:
         result = _run_dashboard_rpc(
             "resolve_dashboard_data_origin",
@@ -1413,6 +1553,7 @@ def resolve_dashboard_data_origin(intent: dict, ledger: str, config: RunnableCon
         return _fail("数据来源没有决定，没有保存。")
     if not isinstance(result, dict):
         return _fail("数据来源没有决定，没有保存。")
+    _store_origin_turn(config, utterance, result)
     hint = _origin_hint(result)
     if result.get("action") in {"saved", "reuse", "revise_widget", "configure"}:
         return {"_next_step_hint": hint, **_ok(result)} if hint else _ok(result)

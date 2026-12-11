@@ -1155,6 +1155,12 @@ def test_vague_request_configures_several_related_sources_without_asking(actor):
         assert {item["id"] for item in found["choices"]} == {recent.id, builtin.id}
         assert DataSourceAPIModel.objects.count() == 3
 
+    offered = _resolve(actor, "按这个地址 10.1.1.1:3306 和查询 SELECT cpu FROM host 搭盘", _mysql_intent([_sql("cpu", "SELECT cpu FROM host")]))
+    assert offered["action"] == "offer", offered
+    after_offer = _resolve(actor, "用 PostgreSQL 的数据加一个表格", intent, offered["ledger"])
+    assert after_offer["action"] == "configure", after_offer
+    assert {item["id"] for item in after_offer["choices"]} == {recent.id, builtin.id}
+
 
 @pytest.mark.django_db
 def test_several_sources_list_name_and_query_until_one_is_chosen(actor):
@@ -1798,6 +1804,144 @@ def test_string_host_port_reaches_confirm_and_a_missing_port_is_still_asked(acto
     assert missing_port["missing"] == ["port"]
     assert "3306" not in missing_port["message"]
     assert "5432" not in missing_port["message"]
+
+
+@pytest.mark.django_db
+def test_named_type_and_chart_override_model_parameters(actor):
+    NameSpace.objects.create(name="默认命名空间", namespace="bklite", account="reader", password="ns-secret", domain="nats.example")
+    spoken = "新增一个 NATS 数据源，默认命名空间，接口 demo/not_exists_probe，加一个折线图"
+    found = _resolve(
+        actor,
+        spoken,
+        {
+            "source_type": "rest_api",
+            "queries": [
+                {"widget_key": "one", "chart_type": "single", "path": "/wrong"},
+                {"widget_key": "two", "chart_type": "line", "path": "/wrong"},
+                {"widget_key": "three", "chart_type": "bar", "path": "/wrong"},
+            ],
+        },
+    )
+    assert found["action"] == "confirm", found
+    assert found["missing"] == []
+    source = found["preview"]["sources"][0]
+    assert source["source_type"] == "nats"
+    assert source["chart_type"] == ["line"]
+    assert "demo/not_exists_probe" in source["query"]
+    assert DataSourceAPIModel.objects.count() == 0
+
+    corrected = _resolve(actor, "我要的是折线图", {"source_type": "NATS"}, found["ledger"])
+    assert corrected["action"] == "confirm", corrected
+    assert corrected["missing"] == []
+    assert corrected["preview"]["sources"][0]["source_type"] == "nats"
+    assert corrected["preview"]["sources"][0]["chart_type"] == ["line"]
+    assert "demo/not_exists_probe" in corrected["preview"]["sources"][0]["query"]
+    assert "数据源类型" not in corrected["message"]
+
+
+@pytest.mark.django_db
+def test_follow_up_keeps_mysql_facts_already_given(actor):
+    spoken = "新增一个 MySQL 数据源，地址 10.9.9.9:3306，数据库 ops，用户名 reader，SQL：SELECT cpu FROM host"
+    asked = _resolve(
+        actor,
+        spoken,
+        {
+            "source_type": "MySQL",
+            "address": "10.9.9.9:3306",
+            "database": "ops",
+            "username": "reader",
+            "queries": [{"widget_key": "cpu", "sql": "SELECT cpu FROM host"}],
+        },
+    )
+    assert asked["action"] == "ask", asked
+    assert asked["missing"] == ["password"]
+    assert DataSourceAPIModel.objects.count() == 0
+
+    staged = _resolve(actor, "密码是 " + SECRET, {"password": SECRET}, asked["ledger"])
+    assert staged["action"] == "confirm", staged
+    assert staged["preview"]["connections"][0]["address"] == "10.9.9.9:3306/ops"
+    assert staged["preview"]["connections"][0]["username"] == "reader"
+    assert "SELECT cpu FROM host" in staged["preview"]["sources"][0]["query"]
+    assert DataSourceAPIModel.objects.count() == 0
+
+    saved = _resolve(actor, "是", {}, staged["ledger"])
+    assert saved["action"] == "saved", saved
+    row = DataSourceAPIModel.objects.get()
+    config = decrypt_connection_config(row.connection.config)
+    assert config["host"] == "10.9.9.9"
+    assert config["port"] == 3306
+    assert config["database"] == "ops"
+
+
+@pytest.mark.django_db
+def test_confirm_turn_saves_when_only_the_choice_reply_is_yes(actor, monkeypatch):
+    from django.core.cache import cache
+    from django.test import override_settings
+
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import apply_dashboard_origin_turn
+
+    NameSpace.objects.create(name="默认命名空间", namespace="bklite", account="reader", password="ns-secret", domain="nats.example")
+    spoken = "新增一个 NATS 数据源，默认命名空间，接口 demo/not_exists_probe，加一个折线图"
+
+    def bridge(method, **kwargs):
+        assert method == "resolve_dashboard_data_origin"
+        return _resolve(
+            actor,
+            kwargs.get("utterance") or "",
+            kwargs.get("intent") or {},
+            ledger=kwargs.get("ledger") or "",
+            conversation_key=kwargs.get("conversation_key") or "",
+        )
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", bridge)
+
+    class Request:
+        def __init__(self, current):
+            self.graph_user_message = spoken
+            self.user_message = spoken
+            self.extra_config = {"choice_reply_text": current}
+
+    def config_for(current):
+        request = Request(current)
+        return {
+            "configurable": {
+                "caller_identity": {
+                    "username": actor.username,
+                    "domain": actor.domain,
+                    "team_id": TEAM,
+                    "include_children": False,
+                },
+                "conversation_key": "conv-confirm-turn",
+                "graph_request": request,
+                "user_message": spoken,
+            }
+        }
+
+    with override_settings(CACHES=_LOCMEM):
+        cache.clear()
+        staged = apply_dashboard_origin_turn(config_for(spoken))
+        assert staged["action"] == "confirm", staged
+        assert staged["preview"]["sources"][0]["chart_type"] == ["line"]
+        assert DataSourceAPIModel.objects.count() == 0
+
+        saved = apply_dashboard_origin_turn(config_for("是"))
+        assert saved["action"] == "saved", saved
+        assert DataSourceAPIModel.objects.get().source_type == "nats"
+
+
+def test_origin_turn_strips_prepare_until_the_plan_is_saved():
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import origin_turn_plan_tools
+
+    assert origin_turn_plan_tools([["prepare_dashboard_proposal"]], "confirm") == [["resolve_dashboard_data_origin"]]
+    assert origin_turn_plan_tools([["search_data_sources"]], "saved") == [
+        ["resolve_dashboard_data_origin"],
+        ["search_data_sources"],
+        ["prepare_dashboard_proposal"],
+    ]
+    assert origin_turn_plan_tools([["resolve_dashboard_data_origin"], ["prepare_dashboard_proposal"]], "saved") == [
+        ["resolve_dashboard_data_origin"],
+        ["prepare_dashboard_proposal"],
+    ]
 
 
 def pytest_generate_tests(metafunc):

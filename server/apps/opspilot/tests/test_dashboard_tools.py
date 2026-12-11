@@ -1381,6 +1381,153 @@ def test_search_exposes_displayable_query(monkeypatch):
     assert result["data"]["candidates"][0]["query"] == "SELECT cpu FROM host"
 
 
+def test_confirm_turn_reads_choice_reply_not_the_replayed_utterance(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import resolve_dashboard_data_origin
+
+    captured = {}
+
+    def fake(method, **kwargs):
+        captured["kwargs"] = kwargs
+        return {"action": "saved", "message": "已保存。", "widgets": [{"dataSource": 9, "chartType": "line"}], "ledger": "signed"}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake)
+    spoken = "新增一个 Prometheus 数据源，地址 http://127.0.0.1:8428，查询 up，加一个折线图"
+    config = _config()
+
+    class Request:
+        graph_user_message = spoken
+        user_message = spoken
+        extra_config = {"choice_reply_text": "是"}
+
+    config["configurable"]["graph_request"] = Request()
+    config["configurable"]["user_message"] = spoken
+    resolve_dashboard_data_origin.func({"source_type": "prometheus"}, "old-ledger", config)
+
+    assert captured["kwargs"]["utterance"] == "是"
+    assert spoken not in captured["kwargs"]["utterance"]
+
+
+def test_saved_origin_rebinds_proposal_away_from_the_old_source(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    captured = {}
+
+    def fake(method, **kwargs):
+        captured["proposal"] = kwargs["proposal"]
+        return {"ok": True, "proposal": kwargs["proposal"]}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake)
+    config = _config()
+
+    class Request:
+        graph_user_message = "是"
+        user_message = "是"
+        extra_config = {"choice_reply_text": "是"}
+
+    config["configurable"]["graph_request"] = Request()
+    config["configurable"]["_dashboard_origin_turn_result"] = {
+        "action": "saved",
+        "widgets": [{"dataSource": 227, "chartType": "line"}],
+    }
+    proposal = {
+        "schemaVersion": "1.0",
+        "layout": [
+            {"i": "single_up", "valueConfig": {"chartType": "single", "dataSource": 225, "selectedFields": []}},
+            {"i": "line_root", "chartType": "line", "dataSource": 225, "dimensionField": "name", "valueField": "value"},
+            {
+                "i": "line_cfg",
+                "valueConfig": {"chartType": "line", "dataSource": 225, "dimensionField": "name", "valueField": "value"},
+            },
+        ],
+    }
+    prepare_dashboard_proposal.func(proposal, "current", config)
+
+    layout = captured["proposal"]["layout"]
+    assert [item["i"] for item in layout] == ["line_root", "line_cfg"]
+    assert layout[0]["dataSource"] == 227
+    assert layout[1]["valueConfig"]["dataSource"] == 227
+
+
+def test_later_intent_is_not_hidden_by_the_empty_turn_cache(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import resolve_dashboard_data_origin
+
+    seen = []
+
+    def fake(method, **kwargs):
+        seen.append(kwargs.get("intent"))
+        if kwargs.get("intent"):
+            return {"action": "confirm", "message": "请确认是否保存以下内容。未确认不会保存。", "widgets": []}
+        return {"action": "ask", "message": "还缺数据库。没有保存。", "missing": ["database"], "widgets": []}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake)
+    config = _config()
+    config["configurable"]["user_message"] = "新增一个 MySQL 数据源，地址 10.9.9.9:3306"
+    resolve_dashboard_data_origin.func({}, "", config)
+    resolve_dashboard_data_origin.func(
+        {"source_type": "mysql", "address": "10.9.9.9:3306", "database": "ops", "username": "reader"},
+        "",
+        config,
+    )
+
+    assert seen[0] == {}
+    assert seen[1]["database"] == "ops"
+    assert seen[1]["username"] == "reader"
+
+
+def test_saved_turn_is_not_run_again_when_the_model_sends_another_intent(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import resolve_dashboard_data_origin
+
+    calls = {"count": 0}
+
+    def fake(method, **kwargs):
+        calls["count"] += 1
+        return {"action": "saved", "message": "已保存。", "widgets": [{"dataSource": 227, "chartType": "line"}]}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake)
+    config = _config()
+    config["configurable"]["extra_config"] = {"choice_reply_text": "是"}
+    first = resolve_dashboard_data_origin.func({}, "", config)
+    second = resolve_dashboard_data_origin.func({"source_type": "prometheus", "queries": [{"query": "up"}]}, "", config)
+
+    assert calls["count"] == 1
+    assert first["data"]["action"] == "saved"
+    assert second["data"]["action"] == "saved"
+    assert config["configurable"]["_dashboard_origin_turn_result"]["widgets"][0]["dataSource"] == 227
+
+
+def test_restated_create_enters_origin_and_a_bare_new_search_does_not(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import apply_dashboard_origin_turn
+
+    captured = {}
+
+    def fake(method, **kwargs):
+        captured["utterance"] = kwargs.get("utterance")
+        if kwargs.get("utterance") == "另建一条":
+            return {"action": "confirm", "message": "请确认是否保存以下内容。未确认不会保存。", "widgets": []}
+        return {"action": "search", "message": "去检索。没有保存。", "widgets": []}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake)
+
+    def config_for(reply):
+        config = _config()
+
+        class Request:
+            graph_user_message = "新增一个 Prometheus 数据源，地址 http://127.0.0.1:8428"
+            user_message = "新增一个 Prometheus 数据源，地址 http://127.0.0.1:8428"
+            extra_config = {"choice_reply_text": reply}
+
+        config["configurable"]["graph_request"] = Request()
+        return config
+
+    staged = apply_dashboard_origin_turn(config_for("另建一条"))
+    assert captured["utterance"] == "另建一条"
+    assert staged["action"] == "confirm"
+
+    skipped = apply_dashboard_origin_turn(config_for("新建"))
+    assert skipped is None
+    assert captured["utterance"] == "新建"
+
+
 def test_origin_tool_sends_the_user_utterance(monkeypatch):
     from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import resolve_dashboard_data_origin
 
