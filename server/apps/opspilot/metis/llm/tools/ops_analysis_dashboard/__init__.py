@@ -1061,6 +1061,7 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
             team_id=caller["team"],
             user_info=caller,
             utterance=utterance,
+            conversation_key=_conversation_key(config),
         )
     except OrganizationChoiceRequired:
         raise

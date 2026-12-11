@@ -62,8 +62,12 @@ _MISSING_ORDER = (
 _CONFIRM_RE = re.compile(r"^(确认(保存)?|好的?|可以|同意|保存|是|yes|ok|就按这个|按这个保存)[。.!！]?$", re.I)
 _CANCEL_RE = re.compile(r"^(取消|不用了|算了|不要(保存)?|先不要|否|不)[。.!！]?$")
 _DATASOURCE_OBJECT_RE = re.compile(r"(?:新增|新建|添加|另建|单独建|再建|建一条|建一个).{0,24}(?:数据源|连接)")
-_RESTATE_CREATE_RE = re.compile(r"^(?:仍然|还是|仍要|还要)?要?(?:单独|另)?(?:新建|新增|再建)(?:一条)?[。.!！]?$")
-_ACCEPT_OFFER_RE = re.compile(r"^(新增|新建|添加|要新增|同意新增|同意|需要新增|可以新增|要|是|好的?|可以|行|yes|ok)[。.!！]?$", re.I)
+_RESTATE_CREATE_RE = re.compile(r"^(?:另建一条|单独建(?:一条)?|单独新建|(?:仍然|还是|仍要|还要)?要?(?:单独|另)?(?:新建|新增|再建)(?:一条)?)[。.!！]?$")
+_ACCEPT_OFFER_RE = re.compile(
+    r"^(?:是的?[，,])?(?:新增|新建|添加|要新增|同意新增|同意|需要新增|可以新增|要|是|好的?|可以|行|yes|ok)[。.!！]?$",
+    re.I,
+)
+_OTHER_ADD_OBJECT_RE = re.compile(r"(?:新增|新建|添加)一[个条](?!数据源|连接)")
 _USE_EXISTING_RE = re.compile(r"用已有|用现有|用这个|用原来|不要新建|不新建|不用新建")
 _PHASES = {"offered", "accepted", "disclosed", "staged"}
 _DB_ADDRESS_RE = re.compile(r"^(?P<host>[^/:]+):(?P<port>\d+)/(?P<database>[^/]+)$")
@@ -142,7 +146,7 @@ def resolve_dashboard_data_origin(
         result = _emit(state, actor, team_id, action="cancelled", message="已取消，没有保存。", secrets=_secrets(body))
     elif state.get("staged") and _is_confirm(text) and state.get("staged_utterance") != text:
         result = _commit(state, actor, team_id, editing_dashboard_id)
-    elif state.get("phase") == "offered" and (_accepts_offer(text) or _explicit_create(text, state)):
+    elif state.get("phase") == "offered" and (_accepts_offer(text) or _explicit_create(text, state) or _agreed_with_origin(text)):
         state["phase"] = "accepted"
         result = _plan(text, body, state, actor, team_id, group_ids, editing_dashboard_id, edit_state_too_long)
     elif _is_confirm(text):
@@ -267,6 +271,31 @@ def _explicit_create(text: str, state: dict | None = None) -> bool:
 
 def _accepts_offer(text: str) -> bool:
     return bool(_ACCEPT_OFFER_RE.fullmatch(str(text or "").strip()))
+
+
+def _agreed_with_origin(text: str) -> bool:
+    """已经问过要不要新增时，这句话一边同意，一边给出了地址或 SQL。"""
+    raw = str(text or "").strip()
+    if any(phrase in raw for phrase in ("不要新增", "不用新增", "不要新建", "不用新建", "不新建")):
+        return False
+    if _OTHER_ADD_OBJECT_RE.search(raw) or not utterance_supplies_origin(raw):
+        return False
+    return bool(re.search(r"新增|新建|要新增|同意新增", raw))
+
+
+def note_unusable_datasource_search(*, actor, team_id: int, ledger: str = "", conversation_key: str = "") -> str:
+    """检索没有可出图的数据源。这一轮会询问是否新增，记在会话里。"""
+    conversation_key = str(conversation_key or "").strip()
+    token = _recall_origin_state(conversation_key, actor, team_id) if conversation_key else ""
+    if not token:
+        token = str(ledger or "")
+    state = _load_ledger(token, actor, team_id)
+    if state.get("staged") or state.get("phase") not in {"", "offered"}:
+        return token
+    state["phase"] = "offered"
+    updated = _dump_ledger(actor, team_id, state)
+    _remember_origin_state(conversation_key, actor, team_id, updated)
+    return updated
 
 
 def _create_allowed(text: str, state: dict) -> bool:

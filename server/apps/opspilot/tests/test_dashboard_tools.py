@@ -127,6 +127,7 @@ def test_search_uses_explicit_requirements_and_operation_analysis_rpc(monkeypatc
                 "team_id": 7,
                 "user_info": {"user": "alice", "domain": "default", "team": 7, "include_children": False},
                 "utterance": "",
+                "conversation_key": "",
             },
         )
     ]

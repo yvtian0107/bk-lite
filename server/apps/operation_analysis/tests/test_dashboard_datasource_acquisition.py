@@ -1613,6 +1613,8 @@ def test_explicit_create_follows_the_object_and_the_previous_question(actor):
     assert named["widgets"] == []
     linked = _resolve(actor, "新建一个连接", filled)
     assert linked["action"] == "confirm", linked
+    mysql = _resolve(actor, "帮我新增一个 MySQL 数据源", filled)
+    assert mysql["action"] == "confirm", mysql
     assert DataSourceAPIModel.objects.count() == 0
 
     offered = _resolve(actor, "按这个地址 10.1.1.1:3306 和查询 SELECT cpu FROM host 搭盘", filled)
@@ -1626,6 +1628,62 @@ def test_explicit_create_follows_the_object_and_the_previous_question(actor):
     alone = _resolve(actor, "要", filled)
     assert alone["action"] == "search", alone
     assert DataSourceAPIModel.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_restated_separate_create_after_disclosure_does_not_reuse(actor):
+    connection = _connection(
+        "orders",
+        "mysql",
+        {"host": "10.1.1.1", "port": 3306, "database": "ops", "username": "reader", "password": "stored"},
+    )
+    existing = _source(name="可复用订单", source_type="mysql", connection=connection, query_config={"sql": "SELECT cpu FROM host"})
+    intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
+    disclosed = _resolve(actor, "单独建一条数据源", intent)
+    assert disclosed["action"] == "disclose", disclosed
+    for utterance in ("另建一条", "单独建一条", "单独建", "仍然要新建", "新建", "新增", "单独新建"):
+        again = _resolve(actor, utterance, intent, disclosed["ledger"])
+        assert again["action"] == "confirm", again
+        assert again["widgets"] == []
+        assert DataSourceAPIModel.objects.count() == 1
+    kept = _resolve(actor, "用已有的", intent, disclosed["ledger"])
+    assert kept["action"] == "reuse", kept
+    assert kept["widgets"][0]["dataSource"] == existing.id
+
+
+@pytest.mark.django_db
+def test_empty_search_records_the_add_question(actor):
+    from django.core.cache import cache
+    from django.test import override_settings
+
+    from apps.operation_analysis.services.dashboard_datasource_acquisition import note_unusable_datasource_search
+
+    vague = "搭建一个监控主机实例、状态、告警的仪表盘"
+    filled = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
+    with override_settings(CACHES=_LOCMEM):
+        cache.clear()
+        searched = _resolve(actor, vague, {}, conversation_key="conv-miss")
+        assert searched["action"] == "search", searched
+        untouched = _resolve(actor, "新增", {}, searched["ledger"])
+        assert untouched["action"] == "search", untouched
+
+        def ask(utterance, intent):
+            note_unusable_datasource_search(actor=actor, team_id=TEAM, ledger=searched["ledger"], conversation_key="conv-miss")
+            return _resolve(actor, utterance, intent, ledger="ignored", conversation_key="conv-miss")
+
+        for utterance in ("新增", "是的，新增", "要"):
+            asked = ask(utterance, {})
+            assert asked["action"] == "ask", asked
+            assert asked["missing"] == ["source_type"]
+            assert "数据源类型" in asked["message"]
+            assert "要新增" not in asked["message"]
+        spoken = "新增，用 10.1.1.1:3306 的 ops 库，SQL 是 SELECT cpu FROM host"
+        agreed = ask(spoken, filled)
+        assert agreed["action"] == "confirm", agreed
+        assert "要新增" not in agreed["message"]
+        assert agreed["widgets"] == []
+        assert DataSourceAPIModel.objects.count() == 0
+        cache.clear()
 
 
 def pytest_generate_tests(metafunc):

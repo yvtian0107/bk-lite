@@ -104,19 +104,30 @@ def _bounded_dashboard_proposal(proposal):
 
 
 @nats_client.register
-def search_dashboard_data_sources(requirements, team_id, user_info=None, utterance="", _internal_auth=None):
+def search_dashboard_data_sources(requirements, team_id, user_info=None, utterance="", conversation_key="", _internal_auth=None):
     from apps.operation_analysis.services.dashboard_proposal_service import list_visible_briefs, option_list_briefs, search_briefs
+    from apps.operation_analysis.services.dashboard_proposal_service import utterance_supplies_origin
 
     verified_team = verify_dashboard_request(_internal_auth, team_id, "search_dashboard_data_sources", user_info)
     items = _dashboard_requirements(requirements)
     group_ids = _dashboard_group_ids(verified_team, user_info)
     briefs = list_visible_briefs(verified_team, group_ids)
     catalog = bool(items) and all(isinstance(item, dict) and item.get("purpose") == "catalog" for item in items)
-    payload = {"candidates": search_briefs(items, briefs, utterance=str(utterance or ""))}
+    spoken = str(utterance or "")
+    payload = {"candidates": search_briefs(items, briefs, utterance=spoken)}
     if not catalog:
         option_sources = option_list_briefs(briefs)
         if option_sources:
             payload["optionSources"] = option_sources
+    if not catalog and not payload["candidates"] and not utterance_supplies_origin(spoken):
+        from apps.operation_analysis.services.dashboard_datasource_acquisition import actor_for_user_info
+        from apps.operation_analysis.services.dashboard_datasource_acquisition import note_unusable_datasource_search
+
+        note_unusable_datasource_search(
+            actor=actor_for_user_info(user_info if isinstance(user_info, dict) else {}),
+            team_id=verified_team,
+            conversation_key=str(conversation_key or ""),
+        )
     return payload
 
 
