@@ -266,7 +266,7 @@ def test_dashboard_handlers_require_a_token_bound_to_team_and_action(monkeypatch
         seen["group_ids"] = group_ids
         return [{"id": 2}]
 
-    def fake_prepare(proposal, briefs, option_rows=None, utterance="", canvas=None, user_info=None):
+    def fake_prepare(proposal, briefs, option_rows=None, utterance="", current_utterance="", canvas=None, user_info=None):
         seen["proposal"] = proposal
         seen["briefs"] = briefs
         seen["option_rows"] = option_rows
@@ -422,7 +422,7 @@ def test_prepare_attaches_origin_facts_for_bound_sources(monkeypatch):
     monkeypatch.setattr("apps.operation_analysis.services.dashboard_proposal_service.list_visible_briefs", lambda team_id, group_ids=None: [])
     monkeypatch.setattr(
         "apps.operation_analysis.services.dashboard_proposal_service.prepare_dashboard_proposal",
-        lambda proposal, briefs, option_rows=None, utterance="", canvas=None, user_info=None: {
+        lambda proposal, briefs, option_rows=None, utterance="", current_utterance="", canvas=None, user_info=None: {
             "ok": True,
             "proposal": {"schemaVersion": "1.0", "layout": [{"valueConfig": {"dataSource": 224, "chartType": "bar"}}]},
         },

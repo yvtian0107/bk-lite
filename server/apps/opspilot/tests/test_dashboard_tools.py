@@ -149,6 +149,7 @@ def test_prepare_returns_page_action_without_dispatching_or_caching(monkeypatch)
             "team_id": 7,
             "user_info": {"user": "alice", "domain": "default", "team": 7, "include_children": False},
             "utterance": "",
+            "current_utterance": "",
         }
         return {"ok": True, "proposal": prepared}
 
@@ -1288,6 +1289,48 @@ def test_dashboard_tools_require_caller_team(tool_name):
 
     assert result["success"] is False
     assert "caller_identity" in result["error"]
+
+
+def test_search_hint_waits_only_when_the_user_named_several_sources(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
+
+    candidates = [
+        {
+            "id": 10,
+            "name": "近7日告警等级趋势",
+            "chart_type": ["line"],
+            "fields": [{"name": "level", "title": "等级"}],
+            "rest_api": "alert/get_alert_level_trend",
+            "namespaces": ["默认命名空间"],
+            "query": "alert/get_alert_level_trend",
+        },
+        {
+            "id": 39,
+            "name": "告警等级趋势",
+            "chart_type": ["line"],
+            "fields": [{"name": "level", "title": "等级"}],
+            "rest_api": "alert/get_alert_level_trend",
+            "namespaces": ["默认命名空间"],
+            "query": "alert/get_alert_level_trend",
+        },
+    ]
+
+    def fake(method, **kwargs):
+        return {"candidates": candidates}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake)
+    named = _config()
+    named["configurable"]["user_message"] = "加一个折线图，用 NATS，默认命名空间，接口 alert/get_alert_level_trend"
+    waiting = search_data_sources.func([{"keyword": "NATS"}], named)
+    assert "等用户选定" in waiting["_next_step_hint"]
+    assert "选定前不要调用 prepare_dashboard_proposal" in waiting["_next_step_hint"]
+    assert "按这份目录调用一次 prepare_dashboard_proposal" not in waiting["_next_step_hint"]
+
+    vague = _config()
+    vague["configurable"]["user_message"] = "搭建一个监控主机实例、状态、告警的仪表盘"
+    opened = search_data_sources.func([{"text": "监控主机"}], vague)
+    assert "直接配置" in opened["_next_step_hint"]
+    assert "按这份目录调用一次 prepare_dashboard_proposal" in opened["_next_step_hint"]
 
 
 def test_search_forwards_the_user_sentence_and_says_the_list_is_incomplete(monkeypatch):

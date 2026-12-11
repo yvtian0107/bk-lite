@@ -843,6 +843,57 @@ def test_cancelling_the_canvas_keeps_the_saved_source(actor):
 
 
 @pytest.mark.django_db
+def test_one_matching_nats_source_is_reused(actor):
+    namespace = NameSpace.objects.create(name="默认命名空间", namespace="bklite", account="reader", password="ns-secret", domain="nats.example")
+    only = _source(name="告警等级趋势", rest_api="alert/get_alert_level_trend", source_type="nats", is_build_in=True)
+    only.namespaces.add(namespace)
+    found = _resolve(
+        actor,
+        "加一个折线图，用 NATS，默认命名空间，接口 alert/get_alert_level_trend",
+        {"source_type": "nats", "namespace": "默认命名空间", "queries": [{"rest_api": "alert/get_alert_level_trend", "chart_type": "line"}]},
+    )
+    assert found["action"] == "reuse", found
+    assert found["widgets"][0]["dataSource"] == only.id
+
+
+@pytest.mark.django_db
+def test_model_selected_source_id_does_not_count_before_the_user_chooses(actor):
+    _namespace, recent, builtin = _nats_trend_sources()
+    utterance = "加一个折线图，用 NATS，默认命名空间，接口 alert/get_alert_level_trend"
+    found = _resolve(
+        actor,
+        utterance,
+        {
+            "source_type": "nats",
+            "namespace": "默认命名空间",
+            "selected_source_id": builtin.id,
+            "queries": [{"widget_key": "trend", "rest_api": "alert/get_alert_level_trend", "chart_type": "line"}],
+        },
+    )
+    assert found["action"] == "choose", found
+    assert found["widgets"] == []
+    assert {item["id"] for item in found["choices"]} == {recent.id, builtin.id}
+    assert DataSourceAPIModel.objects.count() == 3
+
+
+@pytest.mark.django_db
+def test_vague_request_configures_several_related_sources_without_asking(actor):
+    _namespace, recent, builtin = _nats_trend_sources()
+    intent = {
+        "source_type": "nats",
+        "namespace": "默认命名空间",
+        "selected_source_id": builtin.id,
+        "queries": [{"widget_key": "trend", "rest_api": "alert/get_alert_level_trend", "chart_type": "line"}],
+    }
+    for utterance in ("搭建一个监控主机实例、状态、告警的仪表盘", "用 PostgreSQL 的数据加一个表格"):
+        found = _resolve(actor, utterance, intent)
+        assert found["action"] == "configure", found
+        assert found["widgets"] == []
+        assert {item["id"] for item in found["choices"]} == {recent.id, builtin.id}
+        assert DataSourceAPIModel.objects.count() == 3
+
+
+@pytest.mark.django_db
 def test_several_sources_list_name_and_query_until_one_is_chosen(actor):
     first = _source(
         name="负载一",
@@ -863,7 +914,7 @@ def test_several_sources_list_name_and_query_until_one_is_chosen(actor):
         "address": "http://10.11.73.15:9090",
         "queries": [{"widget_key": "load", "query": "node_cpu", "chart_type": "line"}],
     }
-    listed = _resolve(actor, "画负载", intent)
+    listed = _resolve(actor, "用 http://10.11.73.15:9090 画负载", intent)
     assert listed["action"] == "choose"
     assert listed["widgets"] == []
     assert {(item["name"], item["query"]) for item in listed["choices"]} == {("负载一", "up"), ("负载二", "node_load1")}

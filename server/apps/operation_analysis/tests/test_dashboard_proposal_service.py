@@ -160,6 +160,135 @@ def test_prepare_keeps_organization_control_and_declared_option_source():
     assert prepared["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"][0]["inputConfig"]["optionsSource"]["sourceRef"]["type"] == "rest_api"
 
 
+_NATS_LINE = "加一个折线图，用 NATS，默认命名空间，接口 alert/get_alert_level_trend"
+_NATS_BRIEFS = [
+    {
+        "id": 10,
+        "name": "近7日告警等级趋势",
+        "chart_type": ["line"],
+        "fields": [{"name": "time", "title": "时间", "type": "time"}, {"name": "level", "title": "等级", "type": "string"}],
+        "rest_api": "alert/get_alert_level_trend",
+        "namespaces": ["默认命名空间", "bklite"],
+        "query": "alert/get_alert_level_trend",
+    },
+    {
+        "id": 39,
+        "name": "告警等级趋势",
+        "chart_type": ["line"],
+        "fields": [{"name": "time", "title": "时间", "type": "time"}, {"name": "level", "title": "等级", "type": "string"}],
+        "rest_api": "alert/get_alert_level_trend",
+        "namespaces": ["默认命名空间", "bklite"],
+        "query": "alert/get_alert_level_trend",
+    },
+]
+
+
+def _line_proposal(source_id, *, ident=None):
+    item = {
+        "name": "告警等级趋势折线图",
+        "valueConfig": {"chartType": "line", "dataSource": source_id, "dimensionField": "time", "valueField": "level"},
+    }
+    if ident:
+        item["i"] = ident
+    return {"schemaVersion": "1.0", "layout": [item], "filters": []}
+
+
+def test_specified_nats_source_is_not_written_before_the_user_chooses():
+    blocked = prepare_dashboard_proposal(_line_proposal(39), _NATS_BRIEFS, utterance=_NATS_LINE)
+    also = prepare_dashboard_proposal(_line_proposal(10), _NATS_BRIEFS, utterance=_NATS_LINE)
+    assert blocked["ok"] is False
+    assert blocked["reason"] == "awaiting_choice"
+    assert "proposal" not in blocked
+    assert also["reason"] == "awaiting_choice"
+
+
+def test_selecting_source_10_rewrites_the_wrong_line_instead_of_adding_another():
+    canvas = {"widgets": [{"i": "wrong-39", "name": "告警等级趋势折线图", "dataSource": 39}]}
+    spoken = _NATS_LINE + "\n数据源 10：近7日告警等级趋势（支持折线图）"
+    prepared = prepare_dashboard_proposal(
+        _line_proposal(10),
+        _NATS_BRIEFS,
+        utterance=spoken,
+        current_utterance="数据源 10：近7日告警等级趋势（支持折线图）",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True, prepared
+    layout = prepared["proposal"]["layout"]
+    kept = [item for item in layout if item.get("removed") is not True]
+    assert len(kept) == 1
+    assert kept[0]["i"] == "wrong-39"
+    assert kept[0]["valueConfig"]["dataSource"] == 10
+    assert kept[0]["valueConfig"]["chartType"] == "line"
+
+
+def test_two_requested_charts_stay_two_after_selection():
+    utterance = "加两个折线图，用 NATS，默认命名空间，接口 alert/get_alert_level_trend"
+    proposal = {
+        "schemaVersion": "1.0",
+        "layout": [
+            {"name": "甲", "valueConfig": {"chartType": "line", "dataSource": 10, "dimensionField": "time", "valueField": "level"}},
+            {"name": "乙", "valueConfig": {"chartType": "line", "dataSource": 10, "dimensionField": "time", "valueField": "level"}},
+        ],
+        "filters": [],
+    }
+    prepared = prepare_dashboard_proposal(
+        proposal,
+        _NATS_BRIEFS,
+        utterance=utterance + "\n数据源 10：近7日告警等级趋势",
+        current_utterance="数据源 10：近7日告警等级趋势",
+    )
+    assert prepared["ok"] is True, prepared
+    kept = [item for item in prepared["proposal"]["layout"] if item.get("removed") is not True]
+    assert len(kept) == 2
+    assert {item["valueConfig"]["dataSource"] for item in kept} == {10}
+
+
+def test_extra_wrong_widgets_are_removed_and_the_original_widget_stays():
+    canvas = {
+        "widgets": [
+            {"i": "original", "name": "原有卡片", "dataSource": 224},
+            {"i": "wrong-a", "name": "误写入甲", "dataSource": 39},
+            {"i": "wrong-b", "name": "误写入乙", "dataSource": 39},
+        ]
+    }
+    prepared = prepare_dashboard_proposal(
+        _line_proposal(10),
+        _NATS_BRIEFS,
+        utterance=_NATS_LINE + "\n第一个",
+        current_utterance="第一个",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True, prepared
+    layout = prepared["proposal"]["layout"]
+    assert not any(item.get("i") == "original" and item.get("removed") is True for item in layout)
+    removed = [item["i"] for item in layout if item.get("removed") is True]
+    kept = [item for item in layout if item.get("removed") is not True]
+    assert removed == ["wrong-b"]
+    assert len(kept) == 1
+    assert kept[0]["i"] == "wrong-a"
+    assert kept[0]["valueConfig"]["dataSource"] == 10
+
+
+def test_vague_dashboard_request_can_still_be_written():
+    briefs = [
+        {
+            "id": 3,
+            "name": "主机状态",
+            "chart_type": ["line"],
+            "fields": [{"name": "time", "title": "时间", "type": "time"}, {"name": "level", "title": "等级", "type": "string"}],
+        },
+        {
+            "id": 4,
+            "name": "告警列表",
+            "chart_type": ["line"],
+            "fields": [{"name": "time", "title": "时间", "type": "time"}, {"name": "level", "title": "等级", "type": "string"}],
+        },
+    ]
+    for utterance in ("搭建一个监控主机实例、状态、告警的仪表盘", "用 PostgreSQL 的数据加一个表格"):
+        prepared = prepare_dashboard_proposal(_line_proposal(3), briefs, utterance=utterance)
+        assert prepared["ok"] is True, prepared
+
+
 def test_named_nats_interface_is_not_crowded_out():
     others = [
         {

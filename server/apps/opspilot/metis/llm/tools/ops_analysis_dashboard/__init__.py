@@ -41,10 +41,9 @@ _SEARCH_HINT = (
     "画布固定 24 列。同一行 w 之和不得超过 24，且每个组件 x+w 不超过 24。已写好的坐标能放进 24 列就原样保留，不要再乘 2。"
     "一行 N 个时 w 为 24//N，不能整除时把余数分给靠前的组件。没写坐标的新组件按一行三个、每个宽 8 排列。用户说几列就按几列排。"
     "没有特别要求时，single 和 gauge 的 h 用 3，line、bar、pie、topN、table 的 h 用 4。用户指定某个组件高度时，按该数字写 h。"
-    "candidates[].query 是这条数据源可展示的查询。多条都能用时先列出名称和 query，等用户选定。"
+    "candidates[].query 是这条数据源可展示的查询。"
     "这次返回的不是完整目录。用户已经给出接口时，必须再调用 resolve_dashboard_data_origin 按接口核对已有源，不能因为这几条里没有该接口就问要不要新增。"
     "已有源不能表达，或用户给出了新地址、新查询时，调用 resolve_dashboard_data_origin。用户没确认不要说已经新增。"
-    "按这份目录调用一次 prepare_dashboard_proposal，页面会写入画布。"
     "不要反复检索，不要只写文字，不要让用户手工添加。"
 )
 _INPUT_CONTROL_HINT = (
@@ -317,7 +316,18 @@ def _attach_organization_choices(payload: dict, caller: dict) -> None:
                     options["itemsTruncated"] = True
 
 
-def _public_search_result(result: dict, *, catalog: bool = False) -> dict:
+def _search_choice_hint(utterance: str, candidates: list[dict]) -> str:
+    from apps.operation_analysis.services.dashboard_proposal_service import origin_decision
+
+    decision = origin_decision(utterance or "", utterance or "", candidates)
+    if decision["status"] == "wait":
+        return "用户指定了来源，这些候选有多条对得上。先列出名称和 query，等用户选定。" "选定前不要调用 prepare_dashboard_proposal，不要写入画布。"
+    return (
+        "用户没有指定具体来源时，检索后直接配置，不要因为相关数据源有多条就让用户选。按这份目录调用一次 prepare_dashboard_proposal，页面会写入画布。"
+    )
+
+
+def _public_search_result(result: dict, *, catalog: bool = False, utterance: str = "") -> dict:
     raw = [item for item in (result.get("candidates") or []) if isinstance(item, dict) and item.get("id") is not None]
     public = [_public_candidate(item, include_id=not catalog) for item in raw]
     ids = ",".join(str(item.get("id")) for item in public)
@@ -336,9 +346,10 @@ def _public_search_result(result: dict, *, catalog: bool = False) -> dict:
         hint = (
             f"调用 prepare_dashboard_proposal 时 dataSource 必须填这些数字 id，不能填名称：{ids}。"
             + _SEARCH_HINT
+            + _search_choice_hint(utterance, raw)
             + "画布写入后，回复用户只用数据源名称。"
             if ids
-            else _SEARCH_HINT
+            else _SEARCH_HINT + _search_choice_hint(utterance, raw)
         )
         if option_sources:
             hint += _OPTION_SOURCE_HINT
@@ -1006,7 +1017,8 @@ def _instruction_gap_hint(result: dict) -> str:
         '时间范围的自定义存盘是长度为 2 的毫秒时间戳数组。日期范围的自定义存盘是 {rangeType:"custom", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。'
         "返回的不是完整目录。用户已经给出接口时，必须再调用 resolve_dashboard_data_origin 按接口核对已有源。"
         "不能因为这几条里没有该接口就问要不要新增。"
-        "用户要求搭建或修改仪表盘时，检索后的下一步才调用 prepare_dashboard_proposal，不要只回复文字，也不要让用户手工添加。"
+        "没有指定具体来源时，检索后调用 prepare_dashboard_proposal 直接配置，不要因为相关数据源有多条就让用户选。"
+        "指定了来源且有多条对得上时，先列出名称和 query，等用户选定，选定前不要写入画布。"
     )
 )
 def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dict:
@@ -1041,7 +1053,7 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
         return _fail("运营分析返回了无效的检索结果")
     if result.get("candidates"):
         # 执行上下文只保留结果开头。目录必须完整落在这个窗口里，否则模型会改去猜 id。
-        payload = _public_search_result(result, catalog=catalog)
+        payload = _public_search_result(result, catalog=catalog, utterance=utterance)
         _attach_organization_choices(payload, caller)
         return payload
     if catalog:
@@ -1104,6 +1116,7 @@ def _proposal_next_hint(result: dict):
         return _PROPOSAL_SCHEMA_HINT + "layout 每一项都要有 valueConfig.chartType，不要用 row 或 children 包一层。"
     static = {
         "chart_type_mismatch": "chartType 不在 pending.allowedChartTypes 里。改成允许的类型，字段只用 pending.fields，不要换一个没列出的 id。",
+        "awaiting_choice": "方案未写入画布。指定的来源有多条对得上，先把名称和查询列给用户选。选定前不要再次调用 prepare_dashboard_proposal。",
         "instruction_unclear": _INSTRUCTION_UNCLEAR_HINT,
         "same_source_composed": (
             "这两路是同一个数据源，不能做成合成图。chartType 改成 line 或 bar，另一种形状写进 valueConfig.overlayFields。"
@@ -1247,6 +1260,7 @@ def prepare_dashboard_proposal(
             "team_id": caller["team"],
             "user_info": caller,
             "utterance": _dashboard_instruction(config),
+            "current_utterance": user_message_from_config(config),
         }
         canvas = _dashboard_canvas(config)
         if canvas:
@@ -1300,6 +1314,7 @@ _ORIGIN_HINTS = {
     "revise_widget": "只改组件参数，用返回的 dataSource 和 dataSourceParams 调用 prepare_dashboard_proposal。不要新增数据源。",
     "saved": "已保存。用返回的 dataSource 调用 prepare_dashboard_proposal。页面取消只恢复画布，不会撤销这些数据源。",
     "choose": "把 choices 里的名称和 query 列给用户选。选定前不要调用 prepare_dashboard_proposal，也不要保存。",
+    "configure": "这是模糊场景。直接用检索到的数据源调用 prepare_dashboard_proposal，不要因为有多条就让用户选。",
     "disclose": "先说明 choices 里可以复用的名称和 query。用户仍要求新建时，再带 force_new 调用本工具。现在不要保存。",
     "ask": "只问 missing 里缺的内容，不要猜测，不要保存。",
     "confirm": (
@@ -1334,14 +1349,17 @@ def _origin_hint(result: dict) -> str:
         "连接已有但查询是新的，复用连接并新增数据源。连接也没有但用户给了地址，先给出将保存的内容，确认后才保存。"
         "多个组件共用同一条新查询只新增一次。同一地址的 mysql、postgresql、rest_api、elasticsearch 只一条连接。"
         "同一 Prometheus 地址复用已有 Prometheus 数据源，查询、时间范围和步长写在组件参数上。"
-        "多条已有源都能表达时列出名称和查询，等用户选定。用户明确要单独新建时，先说明可复用项。"
+        "用户指定了来源且多条对得上时，列出名称和查询，等用户选定，选定前不要写入画布。"
+        "用户没有给出具体来源时直接配置，不要因为有多条就让用户选。"
+        "用户明确要单独新建时，先说明可复用项。"
         "缺地址、查询、SQL、接口、文件或凭据时只问缺的内容。Excel 没有文件不要新增。不要新建命名空间，NATS 只能挂已有命名空间。"
         "不要修改内置数据源。地址被该类型现有保存校验拒绝时不要保存。凭据不要回显明文，也不要把 ledger 读给用户。"
         "intent 带 source_type、address、queries。queries 里写 widget_key 和 sql、body、path、query、time_range、step、rest_api、fields。"
-        "用户选定后带 selected_source_id。仍要新建带 force_new。取不到数带 fetch_failed_source_id。"
+        "用户选定后带 selected_source_id。选定必须来自用户原话里的编号、名称或「第一个」，模型自己填的编号不算选定。"
+        "仍要新建带 force_new。取不到数带 fetch_failed_source_id。"
         "有会话时以服务端保存的本会话状态为准，传入的 ledger 不会覆盖它。没有会话键时 ledger 原样传回。"
         "不要把 ledger 读给用户。"
-        "action 为 saved、reuse 或 revise_widget 后才用返回的 dataSource 调用 prepare_dashboard_proposal。"
+        "action 为 saved、reuse、revise_widget 或 configure 后，才用返回的 dataSource 调用 prepare_dashboard_proposal。"
         "cancelled 或 save_failed 时不要配上依赖这条数据源的组件。"
     )
 )
@@ -1370,7 +1388,7 @@ def resolve_dashboard_data_origin(intent: dict, ledger: str, config: RunnableCon
     if not isinstance(result, dict):
         return _fail("数据来源没有决定，没有保存。")
     hint = _origin_hint(result)
-    if result.get("action") in {"saved", "reuse", "revise_widget"}:
+    if result.get("action") in {"saved", "reuse", "revise_widget", "configure"}:
         return {"_next_step_hint": hint, **_ok(result)} if hint else _ok(result)
     notice = hint or "没有保存。"
     return {"success": False, "error": notice, "_next_step_hint": notice, "data": result}

@@ -298,30 +298,46 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
     for query in queries:
         grouped.append(_express(source_type, intent, query, sources, namespace))
     if any(len(matches) > 1 for matches in grouped):
-        selected = _selected_id(intent)
-        if selected is not None:
-            grouped = [[source for source in matches if source.id == selected] or matches for matches in grouped]
-    if any(len(matches) > 1 for matches in grouped):
-        listed = []
-        seen = set()
-        for matches in grouped:
-            if len(matches) < 2:
-                continue
-            for source in matches:
+        from apps.operation_analysis.services.dashboard_proposal_service import origin_decision
+
+        decision = origin_decision(text, text, [_origin_brief(source) for source in sources])
+        if decision["status"] in {"selected", "single"} and decision.get("selected"):
+            selected_id = decision["selected"]["id"]
+            grouped = [[source for source in matches if source.id == selected_id] or matches for matches in grouped]
+        elif decision["status"] == "wait" and decision.get("matches"):
+            listed = []
+            seen = set()
+            matched_ids = {item.get("id") for item in decision.get("matches") or []}
+            pool = [source for matches in grouped for source in matches]
+            if matched_ids:
+                pool = [source for source in pool if source.id in matched_ids] or pool
+            for source in pool:
                 if source.id in seen:
                     continue
                 seen.add(source.id)
                 listed.append(_choice(source))
-        state["staged"] = None
-        return _emit(
-            state,
-            actor,
-            team_id,
-            action="choose",
-            message="有多条数据源都能表达。选定后再配，没有保存。",
-            choices=listed,
-            secrets=secrets,
-        )
+            state["staged"] = None
+            return _emit(
+                state,
+                actor,
+                team_id,
+                action="choose",
+                message="有多条数据源都能表达。选定后再配，没有保存。",
+                choices=listed,
+                secrets=secrets,
+            )
+        elif decision["status"] == "vague":
+            state["staged"] = None
+            pool = _unique_sources([(None, source) for matches in grouped for source in matches])
+            return _emit(
+                state,
+                actor,
+                team_id,
+                action="configure",
+                message="没有指定具体来源。直接配置，不要让用户选数据源。没有保存。",
+                choices=[_choice(source) for source in pool],
+                secrets=secrets,
+            )
 
     reusable = []
     pending = []
@@ -863,11 +879,6 @@ def _express(source_type, intent, query, sources, namespace):
             continue
         if _model_query_key(source) == wanted:
             found.append(source)
-    selected = _selected_id(intent)
-    if selected is not None:
-        picked = [item for item in found if item.id == selected]
-        if picked:
-            return picked
     return found
 
 
@@ -1756,14 +1767,34 @@ def _source_dict(source) -> dict:
     }
 
 
-def _selected_id(intent):
-    raw = intent.get("selected_source_id")
-    if raw in (None, ""):
-        return None
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return None
+def _origin_brief(source) -> dict:
+    address = ""
+    if source.source_type == "prometheus":
+        address = str((source.connection_config or {}).get("url") or "")
+    elif getattr(source, "connection", None) is not None:
+        address = _address_text(source.connection.connection_type, _decrypt(source.connection.config or {}))
+    query_config = source.query_config if isinstance(source.query_config, dict) else {}
+    namespaces = []
+    if source.source_type == "nats":
+        for item in source.namespaces.all():
+            for value in (item.name, item.namespace):
+                text = str(value or "").strip()
+                if text and text not in namespaces:
+                    namespaces.append(text)
+    index = ""
+    if source.source_type == "elasticsearch":
+        overrides = source.connection_overrides if isinstance(source.connection_overrides, dict) else {}
+        index = str(overrides.get("index") or query_config.get("index") or "")
+    return {
+        "id": source.id,
+        "name": source.name or "",
+        "rest_api": source.rest_api or "",
+        "namespaces": namespaces,
+        "query": displayable_query(_source_dict(source)),
+        "sql": str(query_config.get("sql") or ""),
+        "address": address,
+        "index": index,
+    }
 
 
 def _unique_sources(pairs):

@@ -3494,6 +3494,226 @@ def _organization_choices_for_caller(user_info) -> list[dict]:
     return operable_organization_choices(username.strip(), domain.strip())
 
 
+_CN_COUNT = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_COUNT_RE = re.compile(r"(?<!第)(\d+|[一二两三四五六七八九十])\s*[个张幅]")
+_SQL_MARK_RE = re.compile(r"select\s+.+?\sfrom\s", re.I)
+_BARE_PICK_RE = re.compile(r"^(?:[1-9]\d?|第[1-9]\d?个|第[一二三四五六七八九十]个|第一个|第二个|第三个)$")
+_ORDINAL_INDEX = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "七": 6, "八": 7, "九": 8, "十": 9}
+
+
+def _brief_labels(brief: dict) -> list[str]:
+    return [str(item).strip() for item in brief.get("namespaces") or [] if str(item).strip()]
+
+
+def _mentioned_brief_labels(text: str, briefs: list[dict]) -> set[str]:
+    found = set()
+    for brief in briefs:
+        for label in _brief_labels(brief):
+            if label and label in text:
+                found.add(label)
+    return {label for label in found if not any(label != other and label in other for other in found)}
+
+
+def _unique_briefs(rows: list[dict]) -> list[dict]:
+    seen = set()
+    unique = []
+    for row in rows:
+        source_id = row.get("id")
+        if source_id in seen:
+            continue
+        seen.add(source_id)
+        unique.append(row)
+    unique.sort(key=lambda item: item.get("id") or 0)
+    return unique
+
+
+def _id_mentioned(source_id, text: str) -> bool:
+    try:
+        number = int(source_id)
+    except (TypeError, ValueError):
+        return False
+    return re.search(rf"(?<!\d){number}(?!\d)", text) is not None
+
+
+def _names_in_text(rows: list[dict], utterance: str) -> list[dict]:
+    named = [row for row in rows if str(row.get("name") or "") and str(row["name"]) in utterance]
+    return [
+        row
+        for row in named
+        if not any(row is not other and str(row.get("name")) in str(other.get("name")) and str(other.get("name")) in utterance for other in named)
+    ]
+
+
+def specified_origin_matches(text: str, briefs: list[dict]) -> list[dict] | None:
+    """用户原话给出了能定位来源的内容时，返回对上的已有源。没有这种内容时返回 None，表示模糊场景。"""
+    utterance = str(text or "")
+    rows = [item for item in briefs if isinstance(item, dict) and item.get("id") is not None]
+    if not utterance.strip() or not rows:
+        return None
+    specified = False
+    found = []
+    apis = []
+    for row in rows:
+        api = str(row.get("rest_api") or "").strip()
+        if api and api in utterance:
+            apis.append(row)
+    labels = _mentioned_brief_labels(utterance, rows)
+    if apis and (labels or not any(_brief_labels(row) for row in apis)):
+        specified = True
+        if labels:
+            found.extend(row for row in apis if set(_brief_labels(row)) & labels)
+        else:
+            found.extend(apis)
+    elif apis:
+        specified = True
+        found.extend(apis)
+    if _SQL_MARK_RE.search(utterance):
+        specified = True
+        folded = " ".join(utterance.split())
+        for row in rows:
+            stored = " ".join(str(row.get("sql") or row.get("query") or "").split())
+            if stored and stored in folded:
+                found.append(row)
+    for row in rows:
+        address = str(row.get("address") or "").strip().rstrip("/")
+        if address and address in utterance:
+            specified = True
+            found.append(row)
+    index = str(utterance)
+    for row in rows:
+        stored_index = str(row.get("index") or "").strip()
+        if stored_index and stored_index in index and ("查询" in utterance or "{" in utterance):
+            specified = True
+            found.append(row)
+    if not specified:
+        names = _names_in_text(rows, utterance)
+        if not names:
+            return None
+        groups: dict[str, list[dict]] = {}
+        for row in names:
+            groups.setdefault(str(row["name"]), []).append(row)
+        if len(groups) > 1 and all(len(group) == 1 for group in groups.values()):
+            return None
+        found.extend(names)
+    return _unique_briefs(found)
+
+
+def _ordinal_index(text: str) -> int | None:
+    compact = "".join(str(text or "").split())
+    if not _BARE_PICK_RE.fullmatch(compact):
+        return None
+    if compact.isdigit():
+        return int(compact) - 1
+    digits = re.search(r"\d+", compact)
+    if digits:
+        return int(digits.group(0)) - 1
+    for name, index in _ORDINAL_INDEX.items():
+        if name in compact:
+            return index
+    return None
+
+
+def utterance_selects_source(text: str, candidates: list[dict]) -> dict | None:
+    """只有用户这一句对上编号、全名或「第一个」才算选定。"""
+    if not candidates:
+        return None
+    ordinal = _ordinal_index(text)
+    if ordinal is not None:
+        if 0 <= ordinal < len(candidates):
+            return candidates[ordinal]
+        return None
+    utterance = str(text or "")
+    by_name = _names_in_text(candidates, utterance)
+    by_id = [row for row in candidates if _id_mentioned(row.get("id"), utterance)]
+    if len(by_name) == 1:
+        return by_name[0]
+    if len(by_id) == 1 and not by_name:
+        return by_id[0]
+    if len(by_name) == 1 and len(by_id) == 1 and by_name[0].get("id") == by_id[0].get("id"):
+        return by_name[0]
+    return None
+
+
+def origin_decision(context: str, current: str, briefs: list[dict]) -> dict:
+    matches = specified_origin_matches(context, briefs)
+    if matches is None:
+        return {"status": "vague", "matches": [], "selected": None}
+    if not matches:
+        return {"status": "open", "matches": [], "selected": None}
+    selected = utterance_selects_source(current, matches) or utterance_selects_source(context, matches)
+    if len(matches) == 1:
+        return {"status": "single", "matches": matches, "selected": matches[0]}
+    if selected is not None:
+        return {"status": "selected", "matches": matches, "selected": selected}
+    return {"status": "wait", "matches": matches, "selected": None}
+
+
+def requested_widget_count(text: str) -> int:
+    numbers = []
+    for match in _COUNT_RE.finditer(str(text or "")):
+        raw = match.group(1)
+        numbers.append(int(raw) if raw.isdigit() else _CN_COUNT.get(raw, 1))
+    if numbers:
+        return sum(numbers)
+    return 1
+
+
+def _widget_source_id(item: dict):
+    config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
+    raw = item.get("dataSource")
+    if raw in (None, ""):
+        raw = config.get("dataSource")
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def align_selected_proposal(proposal: dict, canvas, selected: dict, matches: list[dict], count: int) -> dict:
+    """选定后按用户要求的数量改已误写入的候选组件，不够再补，原有组件不删。"""
+    match_ids = {item.get("id") for item in matches}
+    selected_id = selected.get("id")
+    canvas_widgets = []
+    for item in (canvas or {}).get("widgets") or []:
+        if isinstance(item, dict) and isinstance(item.get("i"), str) and _widget_source_id(item) in match_ids:
+            canvas_widgets.append(item)
+    layout = [item for item in proposal.get("layout") or [] if isinstance(item, dict)]
+    templates = [item for item in layout if item.get("removed") is not True]
+    template = templates[0] if templates else {"valueConfig": {"chartType": "line"}}
+    kept = canvas_widgets[:count]
+    extras = canvas_widgets[count:]
+    fresh = []
+    for widget in kept:
+        copied = json.loads(json.dumps(template))
+        copied["i"] = widget["i"]
+        copied.pop("removed", None)
+        config = dict(copied.get("valueConfig") or {})
+        config["dataSource"] = selected_id
+        copied["valueConfig"] = config
+        fresh.append(copied)
+    need = max(count - len(kept), 0)
+    added = 0
+    canvas_ids = {item.get("i") for item in canvas_widgets}
+    for item in templates:
+        if added >= need:
+            break
+        ident = item.get("i")
+        if isinstance(ident, str) and ident in canvas_ids:
+            continue
+        copied = json.loads(json.dumps(item))
+        copied.pop("removed", None)
+        config = dict(copied.get("valueConfig") or {})
+        config["dataSource"] = selected_id
+        copied["valueConfig"] = config
+        fresh.append(copied)
+        added += 1
+    for widget in extras:
+        fresh.append({"i": widget["i"], "removed": True})
+    updated = dict(proposal)
+    updated["layout"] = fresh
+    return updated
+
+
 def prepare_dashboard_proposal(
     proposal: dict,
     briefs: list[dict],
@@ -3501,12 +3721,25 @@ def prepare_dashboard_proposal(
     utterance: str = "",
     canvas=None,
     user_info=None,
+    current_utterance: str = "",
 ) -> dict:
     """补全固定参数并校验方案。参数值按该参数自己的选项核对，不预览图表数据。"""
     if not isinstance(proposal, dict) or proposal.get("schemaVersion") != SCHEMA_VERSION:
         return {"ok": False, "reason": "schema", "pending": []}
     if not isinstance(proposal.get("layout"), list):
         return {"ok": False, "reason": "layout", "pending": []}
+    decision = origin_decision(utterance or "", current_utterance or utterance or "", briefs)
+    if decision["status"] == "wait":
+        missing = [f"{item.get('name')}：{item.get('query') or item.get('rest_api') or ''}" for item in decision["matches"]]
+        return {"ok": False, "reason": "awaiting_choice", "pending": [{"missing": missing}]}
+    if decision["status"] == "selected" and len(decision["matches"]) > 1:
+        proposal = align_selected_proposal(
+            proposal,
+            canvas,
+            decision["selected"],
+            decision["matches"],
+            requested_widget_count(utterance or current_utterance or ""),
+        )
     if "filters" in proposal and not isinstance(proposal.get("filters"), list):
         return {"ok": False, "reason": "filter", "pending": []}
     if "groups" in proposal and (not isinstance(proposal.get("groups"), list) or any(not isinstance(group, dict) for group in proposal["groups"])):
