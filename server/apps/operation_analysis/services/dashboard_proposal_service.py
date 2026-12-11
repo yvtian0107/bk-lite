@@ -3589,9 +3589,16 @@ def _names_in_text(rows: list[dict], utterance: str) -> list[dict]:
 
 
 def utterance_supplies_origin(text: str) -> bool:
-    """原话里有地址、SQL 或接口时，才够判断系统里有没有这条数据源。"""
+    """原话里有网址、IP、主机端口或 SQL。单独的「字母/字母」不是地址，也不算接口。"""
     raw = str(text or "")
-    return bool(_SQL_MARK_RE.search(raw) or _ORIGIN_LOCATION_RE.search(raw))
+    if _SQL_MARK_RE.search(raw):
+        return True
+    for match in _ORIGIN_LOCATION_RE.finditer(raw):
+        token = match.group(0)
+        if "/" in token and token.count("/") == 1 and "_" not in token:
+            continue
+        return True
+    return False
 
 
 def specified_origin_matches(text: str, briefs: list[dict]) -> list[dict] | None:

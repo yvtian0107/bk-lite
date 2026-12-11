@@ -62,6 +62,8 @@ _MISSING_ORDER = (
 _CONFIRM_RE = re.compile(r"^(确认(保存)?|好的?|可以|同意|保存|是|yes|ok|就按这个|按这个保存)[。.!！]?$", re.I)
 _CANCEL_RE = re.compile(r"^(取消|不用了|算了|不要(保存)?|先不要|否|不)[。.!！]?$")
 _EXPLICIT_CREATE_RE = re.compile(r"新增数据源|新建数据源|添加数据源|单独建|另建一条|不要复用|重新建|新建一条|单独一条|仍要新建|仍然要新建|还是要新建|再建一条|建一条|(?<![不])新增|新建")
+_DATASOURCE_OBJECT_RE = re.compile(r"(?:新增|新建|添加).{0,16}数据源")
+_WIDGET_TARGET_RE = re.compile(r"(?:新增|新建|添加).{0,32}(?:折线图|柱状图|饼图|仪表盘|表格组件|表格|组件|图表|指标卡|卡片)")
 _ACCEPT_OFFER_RE = re.compile(r"^(新增|新建|添加|要新增|同意新增|同意|需要新增|可以新增|是|好的?|可以|行|yes|ok)[。.!！]?$", re.I)
 _USE_EXISTING_RE = re.compile(r"用已有|用现有|用这个|用原来|不要新建|不新建|不用新建")
 _PHASES = {"offered", "accepted", "disclosed", "staged"}
@@ -253,8 +255,13 @@ def _clear_stage(state) -> None:
 
 
 def _explicit_create(text: str) -> bool:
+    """整句是在要一条数据源。新增一个折线图、再新增一个表格组件是在加组件。"""
     raw = str(text or "")
     if any(phrase in raw for phrase in ("不要新增", "不用新增", "不要新建", "不用新建", "不新建")):
+        return False
+    if _DATASOURCE_OBJECT_RE.search(raw):
+        return True
+    if _WIDGET_TARGET_RE.search(raw):
         return False
     return bool(_EXPLICIT_CREATE_RE.search(raw))
 
@@ -286,12 +293,55 @@ def _intent_supplies_origin(intent: dict, queries: list[dict]) -> bool:
 
 
 def _leave_for_search(text: str, intent: dict, queries: list[dict], state: dict) -> bool:
-    """模糊搭盘不进来源解析。原话或意图里已经有定位信息时，才继续判断有没有这条源。"""
+    """原话没有定位信息、意图里也没有可对上的内容时，直接去检索。"""
     if state.get("phase") in _PHASES:
         return False
     if _explicit_create(text) or utterance_supplies_origin(text) or _intent_supplies_origin(intent, queries):
         return False
     return True
+
+
+def _search_result(state, actor, team_id, secrets) -> dict:
+    _clear_stage(state)
+    return _emit(
+        state,
+        actor,
+        team_id,
+        action="search",
+        message="这是模糊场景。先检索已有数据源，有能用的就直接配置。不要追问还缺哪一种类型，也不要在这里新增。",
+        secrets=secrets,
+    )
+
+
+def _ask_missing(text, state, sources, actor, team_id, secrets, missing, message, choices=None) -> dict:
+    if _model_origin_must_not_ask(text, state, sources):
+        return _search_result(state, actor, team_id, secrets)
+    state["staged"] = None
+    if state.get("phase") != "accepted":
+        state["phase"] = ""
+    return _emit(
+        state,
+        actor,
+        team_id,
+        action="ask",
+        message=message,
+        missing=missing,
+        choices=list(choices or []),
+        secrets=secrets,
+    )
+
+
+def _model_origin_must_not_ask(text: str, state: dict, sources) -> bool:
+    """原话自己没给出网址、IP、主机端口、SQL，也没对上已有来源时，不用模型填的地址、SQL、接口或查询去追问、询问是否新增。
+
+    对上已有源仍走配置。用户已经进入新增对话，或明确要新增数据源之后，才使用整理出来的地址和 SQL。
+    """
+    raw = str(text or "")
+    if state.get("phase") in _PHASES or _explicit_create(raw) or utterance_supplies_origin(raw):
+        return False
+    from apps.operation_analysis.services.dashboard_proposal_service import specified_origin_matches
+
+    return specified_origin_matches(raw, [_origin_brief(source) for source in sources]) is None
 
 
 def _chosen_reusable(text: str, reusable):
@@ -381,22 +431,12 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
             secrets=secrets,
         )
     if _leave_for_search(text, intent, queries, state):
-        _clear_stage(state)
-        return _emit(
-            state,
-            actor,
-            team_id,
-            action="search",
-            message="这是模糊场景。先检索已有数据源，有能用的就直接配置。不要追问还缺哪一种类型，也不要在这里新增。",
-            secrets=secrets,
-        )
+        return _search_result(state, actor, team_id, secrets)
     if _explicit_create(text):
         state["phase"] = "accepted"
+    sources = list(_visible_sources(group_ids or [team_id]))
     if source_type not in _SOURCE_TYPES:
-        state["staged"] = None
-        if state.get("phase") != "accepted":
-            state["phase"] = ""
-        return _emit(state, actor, team_id, action="ask", message=_ask_message(["source_type"]), missing=["source_type"], secrets=secrets)
+        return _ask_missing(text, state, sources, actor, team_id, secrets, ["source_type"], _ask_message(["source_type"]))
 
     queries = _promote_nats_interface(source_type, queries)
     missing = _identity_missing(intent, queries)
@@ -408,25 +448,12 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
         if namespace_missing:
             missing = _ordered(missing + ["namespace"])
     if missing:
-        state["staged"] = None
-        if state.get("phase") != "accepted":
-            state["phase"] = ""
         choices = _namespace_choices() if "namespace" in missing else []
         message = _ask_message(missing)
         if "namespace" in missing and _rejected_namespace_text(supplied_namespace):
             message = "没有这个已有命名空间，不能新建命名空间。请从已有命名空间里选。没有保存。"
-        return _emit(
-            state,
-            actor,
-            team_id,
-            action="ask",
-            message=message,
-            missing=missing,
-            choices=choices,
-            secrets=secrets,
-        )
+        return _ask_missing(text, state, sources, actor, team_id, secrets, missing, message, choices)
 
-    sources = list(_visible_sources(group_ids or [team_id]))
     failed_id = intent.get("fetch_failed_source_id")
     if failed_id not in (None, ""):
         return _plan_revision(
@@ -506,6 +533,8 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
         pending = [query for query, _ in reusable] + pending
         reusable = []
     if pending and not _create_allowed(text, state):
+        if _model_origin_must_not_ask(text, state, sources):
+            return _search_result(state, actor, team_id, secrets)
         state["staged"] = None
         state["phase"] = "offered"
         return _emit(
@@ -934,8 +963,11 @@ def _stage_source(source_type, intent, query, connection, namespace, reserved_na
             query_config["body"] = query.get("body")
         fields = _explicit_fields(query)
     elif source_type == "prometheus":
-        connection_config = {"url": _url_address(intent).rstrip("/"), "auth_type": _auth_type(intent)}
-        if _auth_type(intent) == "basic":
+        connection_config = {"url": _url_address(intent).rstrip("/")}
+        auth = _auth_type(intent)
+        if auth:
+            connection_config["auth_type"] = auth
+        if auth == "basic":
             connection_config["username"] = intent.get("username")
             connection_config["password"] = intent.get("password")
         params = _prometheus_params()
@@ -1430,11 +1462,14 @@ def _connection_config(source_type, intent, pending) -> dict:
     if source_type == "rest_api":
         return {"base_url": _url_address(intent).rstrip("/")}
     index = _es_index(intent) or str(pending[0].get("index") or "")
-    config = {"url": _url_address(intent).rstrip("/"), "auth_type": _auth_type(intent), "index": index}
-    if config["auth_type"] == "basic":
+    config = {"url": _url_address(intent).rstrip("/"), "index": index}
+    auth = _auth_type(intent)
+    if auth:
+        config["auth_type"] = auth
+    if auth == "basic":
         config["username"] = intent.get("username")
         config["password"] = intent.get("password")
-    if config["auth_type"] == "api_key":
+    if auth == "api_key":
         config["api_key"] = intent.get("api_key")
     return config
 
@@ -1547,7 +1582,8 @@ def _intent_from_source(source, intent, query):
             copied["address"] = {"base_url": config.get("base_url") or config.get("url")}
         elif source.source_type == "elasticsearch":
             copied["address"] = {"url": config.get("url"), "index": config.get("index")}
-            copied["auth_type"] = config.get("auth_type") or "none"
+            if config.get("auth_type"):
+                copied["auth_type"] = config.get("auth_type")
             copied["username"] = config.get("username")
             copied["password"] = config.get("password")
             copied["api_key"] = config.get("api_key")
@@ -1818,14 +1854,15 @@ def _es_index(intent) -> str:
 
 
 def _auth_type(intent) -> str:
-    named = str(intent.get("auth_type") or "").lower()
+    """用户没说认证方式时返回空，不替用户写成 none。"""
+    named = str(intent.get("auth_type") or "").strip().lower()
     if named:
         return named
-    if intent.get("api_key"):
+    if str(intent.get("api_key") or "").strip():
         return "api_key"
-    if intent.get("username") or intent.get("password"):
+    if str(intent.get("username") or "").strip() or str(intent.get("password") or "").strip():
         return "basic"
-    return "none"
+    return ""
 
 
 def _norm_url(value: str) -> str:

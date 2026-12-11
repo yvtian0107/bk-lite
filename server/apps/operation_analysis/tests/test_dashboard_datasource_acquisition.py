@@ -354,6 +354,14 @@ def test_source_outside_the_current_org_cannot_be_bound(actor, monkeypatch):
     assert DataSourceAPIModel.objects.filter(pk=source.id).exists()
 
 
+def _spoken_address(source_type, address):
+    if source_type in {"mysql", "postgresql"}:
+        return f"{address['host']}:{address['port']}"
+    if source_type == "rest_api":
+        return address["base_url"]
+    return address["url"]
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("source_type", "address", "queries", "later"),
@@ -392,7 +400,8 @@ def test_source_outside_the_current_org_cannot_be_bound(actor, monkeypatch):
 )
 def test_confirmed_address_creates_one_connection_and_binds_widgets(actor, source_type, address, queries, later):
     intent = {"source_type": source_type, "address": address, "username": "reader", "password": SECRET, "queries": queries}
-    staged, saved = _confirm(actor, "按这个地址和查询搭盘", intent)
+    spoken = _spoken_address(source_type, address)
+    staged, saved = _confirm(actor, f"按这个地址 {spoken} 和查询搭盘", intent)
 
     _assert_secret_hidden(staged)
     _assert_secret_hidden(saved)
@@ -414,7 +423,7 @@ def test_confirmed_address_creates_one_connection_and_binds_widgets(actor, sourc
     assert prepared["ok"] is True, prepared
 
     again_intent = {**intent, "queries": [later]}
-    _staged, again = _confirm(actor, "再加一个组件", again_intent)
+    _staged, again = _confirm(actor, f"再加一个组件，还是 {spoken}", again_intent)
     assert DataConnection.objects.filter(connection_type=source_type).count() == 1
     assert again["widgets"][0]["dataSource"] not in {item["dataSource"] for item in saved["widgets"]}
     assert DataSourceAPIModel.objects.get(pk=again["widgets"][0]["dataSource"]).connection_id == connection_id
@@ -423,7 +432,7 @@ def test_confirmed_address_creates_one_connection_and_binds_widgets(actor, sourc
 @pytest.mark.django_db
 def test_same_sql_is_added_once(actor):
     queries = [_sql("left", "SELECT cpu FROM host"), _sql("right", "SELECT cpu FROM host")]
-    _staged, saved = _confirm(actor, "左右都用这条 SQL", _mysql_intent(queries))
+    _staged, saved = _confirm(actor, "左右都用这条 SQL：SELECT cpu FROM host", _mysql_intent(queries))
 
     assert DataConnection.objects.count() == 1
     assert DataSourceAPIModel.objects.count() == 1
@@ -477,7 +486,7 @@ def test_nothing_usable_is_saved_only_after_confirmation(actor):
         "address": "http://10.11.73.15:9090",
         "queries": [{"widget_key": "load", "query": "node_load1", "chart_type": "line"}],
     }
-    offered = _resolve(actor, "用这台 Prometheus 画负载", intent)
+    offered = _resolve(actor, "用这台 Prometheus http://10.11.73.15:9090 画负载", intent)
     assert offered["action"] == "offer"
     assert offered["preview"] is None
     assert offered["widgets"] == []
@@ -519,7 +528,7 @@ def test_builtin_source_is_not_modified_and_namespace_is_not_created(actor):
         groups=[],
     )
     namespace_count = NameSpace.objects.count()
-    _staged, saved = _confirm(actor, "用新 SQL", _mysql_intent([_sql("cpu", "SELECT cpu FROM host")]))
+    _staged, saved = _confirm(actor, "用新 SQL SELECT cpu FROM host", _mysql_intent([_sql("cpu", "SELECT cpu FROM host")]))
 
     builtin.refresh_from_db()
     assert builtin.query_config["sql"] == "SELECT old FROM host"
@@ -538,7 +547,7 @@ def test_rejected_address_is_not_saved(actor):
         "address": "http://10.0.0.1:9090",
         "queries": [{"widget_key": "up", "query": "up", "chart_type": "line"}],
     }
-    staged, failed = _confirm(actor, "用这台 Prometheus", prometheus)
+    staged, failed = _confirm(actor, "用这台 Prometheus http://10.0.0.1:9090", prometheus)
     assert staged["action"] == "confirm"
     assert failed["action"] == "save_failed"
     assert failed["widgets"] == []
@@ -550,7 +559,7 @@ def test_rejected_address_is_not_saved(actor):
         "address": {"url": "http://127.0.0.1:9200", "index": "logs"},
         "queries": [{"widget_key": "all", "body": {"size": 10, "query": {"match_all": {}}}, "chart_type": "single", "fields": ["id"]}],
     }
-    _staged, failed = _confirm(actor, "用本机 Elasticsearch", elastic)
+    _staged, failed = _confirm(actor, "用本机 Elasticsearch http://127.0.0.1:9200", elastic)
     assert failed["action"] == "save_failed"
     assert failed["widgets"] == []
     assert DataConnection.objects.count() == 0
@@ -647,7 +656,11 @@ def test_model_default_is_not_the_default_namespace_without_the_user_name(actor)
 @pytest.mark.django_db
 def test_nats_attaches_only_an_existing_namespace(actor):
     namespace = NameSpace.objects.create(name="订单空间", namespace="orders", account="reader", password="ns-secret", domain="nats.example")
-    missing = _resolve(actor, "接 NATS", {"source_type": "nats", "queries": [{"widget_key": "orders", "rest_api": "orders.list", "fields": ["id"]}]})
+    missing = _resolve(
+        actor,
+        "接 NATS，接口 orders/list_items",
+        {"source_type": "nats", "queries": [{"widget_key": "orders", "rest_api": "orders/list_items", "fields": ["id"]}]},
+    )
     assert missing["action"] == "ask"
     assert missing["missing"] == ["namespace"]
     assert any(item["name"] == "订单空间" for item in missing["choices"])
@@ -656,8 +669,8 @@ def test_nats_attaches_only_an_existing_namespace(actor):
 
     unknown = _resolve(
         actor,
-        "用一个没有的空间",
-        {"source_type": "nats", "namespace": "不存在", "queries": [{"widget_key": "orders", "rest_api": "orders.list", "fields": ["id"]}]},
+        "用一个没有的空间，接口 orders/list_items",
+        {"source_type": "nats", "namespace": "不存在", "queries": [{"widget_key": "orders", "rest_api": "orders/list_items", "fields": ["id"]}]},
     )
     assert unknown["action"] == "ask"
     assert unknown["missing"] == ["namespace"]
@@ -665,11 +678,11 @@ def test_nats_attaches_only_an_existing_namespace(actor):
 
     _staged, saved = _confirm(
         actor,
-        "挂到订单空间",
+        "挂到订单空间，接口 orders/list_items",
         {
             "source_type": "nats",
             "namespace": "订单空间",
-            "queries": [{"widget_key": "orders", "rest_api": "orders.list", "chart_type": "single", "fields": ["id"]}],
+            "queries": [{"widget_key": "orders", "rest_api": "orders/list_items", "chart_type": "single", "fields": ["id"]}],
         },
     )
     assert saved["action"] == "saved"
@@ -1223,7 +1236,7 @@ def test_explicit_new_source_discloses_reusable_ones_first(actor):
 @pytest.mark.django_db
 def test_missing_pieces_are_asked_without_guessing(actor):
     no_password = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")], password="")
-    asked = _resolve(actor, "连这台库", no_password)
+    asked = _resolve(actor, "连这台库 10.1.1.1:3306", no_password)
     assert asked["action"] == "offer", asked
     assert asked["missing"] == []
     assert "没有该数据源" in asked["message"]
@@ -1233,12 +1246,12 @@ def test_missing_pieces_are_asked_without_guessing(actor):
     assert agreed["missing"] == ["password"]
 
     no_sql = _mysql_intent([{"widget_key": "cpu", "chart_type": "single", "fields": ["cpu"]}])
-    asked = _resolve(actor, "连这台库但没说 SQL", no_sql)
+    asked = _resolve(actor, "连这台库 10.1.1.1:3306，但没说 SQL", no_sql)
     assert asked["missing"] == ["sql"]
 
     no_host = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
     no_host["address"] = {}
-    asked = _resolve(actor, "查 CPU", no_host)
+    asked = _resolve(actor, "查 CPU，SQL 是 SELECT cpu FROM host", no_host)
     assert "host" in asked["missing"]
     assert "port" in asked["missing"]
     assert "password" not in asked["missing"]
@@ -1349,7 +1362,7 @@ def test_bound_origin_facts_describe_the_source_without_secrets(actor):
 @pytest.mark.django_db
 def test_agreeing_after_the_offer_previews_the_save_and_confirmation_saves(actor):
     intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
-    offered = _resolve(actor, "按这个地址和查询搭盘", intent)
+    offered = _resolve(actor, "按这个地址 10.1.1.1:3306 和查询 SELECT cpu FROM host 搭盘", intent)
     assert offered["action"] == "offer"
     blocked = _resolve(actor, "确认", intent, offered["ledger"])
     assert blocked["action"] == "ask", blocked
@@ -1495,6 +1508,94 @@ def test_new_source_keeps_the_requested_chart_sql_fields_and_skips_unspecified_o
     assert prom_row.chart_type == ["gauge"]
     _assert_prometheus_params_match_manual_defaults(prom_row.params)
     assert prom_row.query_config in ({}, None)
+
+
+@pytest.mark.django_db
+def test_adding_a_chart_is_not_a_request_to_create_a_datasource(actor):
+    intent = {"source_type": "mysql", "queries": [{"widget_key": "trend", "chart_type": "line"}]}
+    for utterance in ("新增一个折线图", "再新增一个表格组件", "新增一个用于展示主机状态的折线图", "这个数据源新增一个折线图"):
+        found = _resolve(actor, utterance, intent)
+        assert found["action"] == "search", found
+        assert found["missing"] == []
+        assert "地址" not in found["message"]
+        assert "端口" not in found["message"]
+        assert "SQL" not in found["message"]
+    filled = _mysql_intent([_sql("trend", "SELECT cpu FROM host", fields=["cpu"])])
+    filled["queries"][0]["chart_type"] = "line"
+    offered = _resolve(actor, "新增一个折线图", filled)
+    assert offered["action"] == "search", offered
+    assert "要新增" not in offered["message"]
+    assert DataSourceAPIModel.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_model_filled_origin_does_not_pull_a_vague_request_into_adding(actor):
+    utterance = "搭建一个监控主机实例、状态、告警的仪表盘"
+    sql_only = {
+        "source_type": "mysql",
+        "queries": [{"widget_key": "cpu", "sql": "SELECT cpu FROM host", "chart_type": "line"}],
+    }
+    missing_address = _resolve(actor, utterance, sql_only)
+    assert missing_address["action"] == "search", missing_address
+    assert "地址" not in missing_address["message"]
+    assert "要新增" not in missing_address["message"]
+
+    offered = _resolve(actor, utterance, _mysql_intent([_sql("cpu", "SELECT cpu FROM host")]))
+    assert offered["action"] == "search", offered
+    assert "要新增" not in offered["message"]
+    assert offered["preview"] is None
+
+    query_only = {"queries": [{"widget_key": "load", "query": "node_load1", "chart_type": "line"}]}
+    missing_type = _resolve(actor, utterance, query_only)
+    assert missing_type["action"] == "search", missing_type
+    assert missing_type["missing"] == []
+    assert "数据源类型" not in missing_type["message"]
+    assert DataSourceAPIModel.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_plain_word_pairs_are_not_treated_as_a_datasource_address(actor):
+    filled = _mysql_intent([_sql("rank", "SELECT cpu FROM host")])
+    for utterance in ("展示 top/N 排名的仪表盘", "做一个 CPU/Memory 的仪表盘"):
+        found = _resolve(actor, utterance, {})
+        assert found["action"] == "search", found
+        assert found["missing"] == []
+        assert "数据源类型" not in found["message"]
+        stuffed = _resolve(actor, utterance, filled)
+        assert stuffed["action"] == "search", stuffed
+        assert "要新增" not in stuffed["message"]
+        assert "地址" not in stuffed["message"]
+    assert DataSourceAPIModel.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_unspecified_auth_is_not_stored_for_prometheus_or_elasticsearch(actor):
+    from apps.system_mgmt.models.network_white_list import NetworkWhiteList
+    from apps.system_mgmt.utils.network_whitelist_cache import invalidate_network_whitelist_cache
+
+    NetworkWhiteList.objects.create(network="10.11.73.0/24", enabled=True)
+    invalidate_network_whitelist_cache()
+    prometheus = {
+        "source_type": "prometheus",
+        "address": "http://10.11.73.15:9090",
+        "queries": [{"widget_key": "load", "query": "node_load1", "chart_type": "gauge"}],
+    }
+    _preview, saved_prom = _confirm(actor, "新建一条", prometheus)
+    prom_row = DataSourceAPIModel.objects.get(pk=saved_prom["widgets"][0]["dataSource"])
+    assert "auth_type" not in (prom_row.connection_config or {})
+
+    elastic = {
+        "source_type": "elasticsearch",
+        "address": {"url": "http://10.11.73.16:9200", "index": "logs"},
+        "queries": [{"widget_key": "all", "body": {"size": 1, "query": {"match_all": {}}}, "chart_type": "single"}],
+    }
+    _elastic_preview, saved_elastic = _confirm(actor, "再建一条", elastic)
+    assert saved_elastic["action"] == "saved", saved_elastic
+    elastic_row = DataSourceAPIModel.objects.get(pk=saved_elastic["widgets"][0]["dataSource"])
+    elastic_config = decrypt_connection_config(elastic_row.connection.config)
+    assert "auth_type" not in elastic_config
+    assert elastic_config["url"].startswith("http://10.11.73.16:9200")
+    assert elastic_config["index"] == "logs"
 
 
 def pytest_generate_tests(metafunc):
