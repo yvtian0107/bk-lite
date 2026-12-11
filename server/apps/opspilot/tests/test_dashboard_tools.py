@@ -150,6 +150,7 @@ def test_prepare_returns_page_action_without_dispatching_or_caching(monkeypatch)
             "user_info": {"user": "alice", "domain": "default", "team": 7, "include_children": False},
             "utterance": "",
             "current_utterance": "",
+            "conversation_key": "",
         }
         return {"ok": True, "proposal": prepared}
 

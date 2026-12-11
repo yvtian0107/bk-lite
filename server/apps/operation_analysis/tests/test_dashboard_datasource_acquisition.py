@@ -842,6 +842,76 @@ def test_cancelling_the_canvas_keeps_the_saved_source(actor):
     assert DataConnection.objects.filter(pk=connection_id).exists()
 
 
+def _minimal_line(source_id):
+    return {"schemaVersion": "1.0", "layout": [{"valueConfig": {"chartType": "line", "dataSource": source_id}}], "filters": []}
+
+
+@pytest.mark.django_db
+def test_visible_briefs_carry_address_path_and_index_without_secrets(actor, monkeypatch):
+    from django.db.models import Q
+
+    from apps.operation_analysis.services.dashboard_proposal_service import list_visible_briefs, origin_decision
+
+    password = "db-secret-must-stay-out"
+    connection = _connection(
+        "app",
+        "postgresql",
+        {"host": "db.local", "port": 5432, "database": "app", "username": "reader", "password": password},
+    )
+    orders = _source(name="订单表", source_type="postgresql", connection=connection, query_config={"sql": "select id from orders"}, chart_type=["line"])
+    _source(name="用户表", source_type="postgresql", connection=connection, query_config={"sql": "select id from users"}, chart_type=["line"])
+    first_rest = _source(
+        name="告警甲",
+        source_type="rest_api",
+        connection_overrides={"path": "/api/alerts/trend"},
+        connection_config={"base_url": "http://alerts.example"},
+        chart_type=["line"],
+    )
+    _source(
+        name="告警乙",
+        source_type="rest_api",
+        connection_overrides={"path": "/api/alerts/trend"},
+        connection_config={"base_url": "http://alerts.example"},
+        chart_type=["line"],
+    )
+    first_index = _source(
+        name="日志甲",
+        source_type="elasticsearch",
+        connection_overrides={"index": "logs-alert"},
+        query_config={"body": {"query": {"match_all": {}}}},
+        chart_type=["line"],
+    )
+    _source(
+        name="日志乙",
+        source_type="elasticsearch",
+        connection_overrides={"index": "logs-alert"},
+        query_config={"body": {"query": {"match_all": {}}}},
+        chart_type=["line"],
+    )
+    monkeypatch.setattr(
+        "apps.operation_analysis.common.datasource_visibility.expand_datasource_org_query",
+        lambda membership, include_all_builtins=False: Q(pk__gt=0),
+    )
+    briefs = list_visible_briefs(TEAM)
+    encoded = json.dumps(briefs, ensure_ascii=False)
+    assert password not in encoded
+    assert "reader" not in encoded
+    by_id = {item["id"]: item for item in briefs}
+    assert by_id[orders.id]["address"] == "db.local:5432/app"
+    assert by_id[first_rest.id]["query"] == "/api/alerts/trend"
+    assert by_id[first_index.id]["index"] == "logs-alert"
+    vague = "用 PostgreSQL 的数据加一个表格"
+    assert origin_decision(vague, vague, briefs)["status"] == "vague"
+    for utterance, source_id in (
+        ("用 db.local:5432/app 加一个表格", orders.id),
+        ("用 /api/alerts/trend 加一个折线图", first_rest.id),
+        ("用 logs-alert 的查询 {\"match_all\":{}} 加一个折线图", first_index.id),
+    ):
+        blocked = prepare_dashboard_proposal(_minimal_line(source_id), briefs, utterance=utterance)
+        assert blocked["reason"] == "awaiting_choice", utterance
+        assert "proposal" not in blocked
+
+
 @pytest.mark.django_db
 def test_one_matching_nats_source_is_reused(actor):
     namespace = NameSpace.objects.create(name="默认命名空间", namespace="bklite", account="reader", password="ns-secret", domain="nats.example")

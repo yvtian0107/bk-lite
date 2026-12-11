@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -187,7 +188,32 @@ def brief_from_source(source: dict) -> dict | None:
     query = displayable_query(source)
     if query:
         brief["query"] = query
+    address = _address_without_userinfo(source.get("address") or "")
+    if address:
+        brief["address"] = address
+    index = _brief_index(source)
+    if index:
+        brief["index"] = index
     return brief
+
+
+def _address_without_userinfo(value) -> str:
+    text = str(value or "").strip().rstrip("/")
+    if "://" not in text or "@" not in text.split("://", 1)[1]:
+        return text
+    scheme, rest = text.split("://", 1)
+    return f"{scheme}://{rest.split('@', 1)[1]}"
+
+
+def _brief_index(source: dict) -> str:
+    explicit = str(source.get("index") or "").strip()
+    if explicit:
+        return explicit
+    if str(source.get("source_type") or "") != "elasticsearch":
+        return ""
+    overrides = source.get("connection_overrides") if isinstance(source.get("connection_overrides"), dict) else {}
+    query_config = source.get("query_config") if isinstance(source.get("query_config"), dict) else {}
+    return str(overrides.get("index") or query_config.get("index") or "").strip()
 
 
 def _tokens(text: str) -> set[str]:
@@ -3495,7 +3521,12 @@ def _organization_choices_for_caller(user_info) -> list[dict]:
 
 
 _CN_COUNT = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-_COUNT_RE = re.compile(r"(?<!第)(\d+|[一二两三四五六七八九十])\s*[个张幅]")
+_WIDGET_COUNT_RE = re.compile(
+    r"(?<!第)(?:(?P<add>加|再加|新增|增加|添加)\s*)?(?P<num>\d+|[一二两三四五六七八九十])\s*[个张幅]"
+    r"(?:\s*(?P<widget>折线|柱状|饼|雷达|排行|表格|图表|组件|卡片|图|表))?"
+)
+_EXPLICIT_SOURCE_ID_RE = re.compile(r"(?:数据源|编号|(?<![A-Za-z])id(?![A-Za-z]))\s*[:：]?\s*(\d+)", re.I)
+_CANVAS_BASELINE_TTL = 12 * 60 * 60
 _SQL_MARK_RE = re.compile(r"select\s+.+?\sfrom\s", re.I)
 _BARE_PICK_RE = re.compile(r"^(?:[1-9]\d?|第[1-9]\d?个|第[一二三四五六七八九十]个|第一个|第二个|第三个)$")
 _ORDINAL_INDEX = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "七": 6, "八": 7, "九": 8, "十": 9}
@@ -3527,12 +3558,9 @@ def _unique_briefs(rows: list[dict]) -> list[dict]:
     return unique
 
 
-def _id_mentioned(source_id, text: str) -> bool:
-    try:
-        number = int(source_id)
-    except (TypeError, ValueError):
-        return False
-    return re.search(rf"(?<!\d){number}(?!\d)", text) is not None
+def _explicit_source_ids(text: str) -> set[int]:
+    """「数据源 10」「编号 10」才是点名。原话里的日期和数量不算编号。"""
+    return {int(match.group(1)) for match in _EXPLICIT_SOURCE_ID_RE.finditer(str(text or ""))}
 
 
 def _names_in_text(rows: list[dict], utterance: str) -> list[dict]:
@@ -3567,18 +3595,32 @@ def specified_origin_matches(text: str, briefs: list[dict]) -> list[dict] | None
     elif apis:
         specified = True
         found.extend(apis)
+    paths = []
+    for row in rows:
+        query = str(row.get("query") or "").strip()
+        if query.startswith("/") and len(query) > 1 and query in utterance:
+            paths.append(row)
+    if paths:
+        specified = True
+        longest = max(len(str(row.get("query") or "").strip()) for row in paths)
+        found.extend(row for row in paths if len(str(row.get("query") or "").strip()) == longest)
+    sql_hits = []
     if _SQL_MARK_RE.search(utterance):
         specified = True
         folded = " ".join(utterance.split())
         for row in rows:
             stored = " ".join(str(row.get("sql") or row.get("query") or "").split())
+            if stored.startswith("/"):
+                continue
             if stored and stored in folded:
+                sql_hits.append(row)
+        found.extend(sql_hits)
+    if not sql_hits:
+        for row in rows:
+            address = str(row.get("address") or "").strip().rstrip("/")
+            if address and address in utterance:
+                specified = True
                 found.append(row)
-    for row in rows:
-        address = str(row.get("address") or "").strip().rstrip("/")
-        if address and address in utterance:
-            specified = True
-            found.append(row)
     index = str(utterance)
     for row in rows:
         stored_index = str(row.get("index") or "").strip()
@@ -3624,7 +3666,15 @@ def utterance_selects_source(text: str, candidates: list[dict]) -> dict | None:
         return None
     utterance = str(text or "")
     by_name = _names_in_text(candidates, utterance)
-    by_id = [row for row in candidates if _id_mentioned(row.get("id"), utterance)]
+    explicit_ids = _explicit_source_ids(utterance)
+    by_id = []
+    for row in candidates:
+        try:
+            number = int(row.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if number in explicit_ids:
+            by_id.append(row)
     if len(by_name) == 1:
         return by_name[0]
     if len(by_id) == 1 and not by_name:
@@ -3649,9 +3699,12 @@ def origin_decision(context: str, current: str, briefs: list[dict]) -> dict:
 
 
 def requested_widget_count(text: str) -> int:
+    """只统计要新增的组件。「3个级别」这类数据内容里的数量不算。"""
     numbers = []
-    for match in _COUNT_RE.finditer(str(text or "")):
-        raw = match.group(1)
+    for match in _WIDGET_COUNT_RE.finditer(str(text or "")):
+        if not match.group("add") and not match.group("widget"):
+            continue
+        raw = match.group("num")
         numbers.append(int(raw) if raw.isdigit() else _CN_COUNT.get(raw, 1))
     if numbers:
         return sum(numbers)
@@ -3669,14 +3722,17 @@ def _widget_source_id(item: dict):
         return None
 
 
-def align_selected_proposal(proposal: dict, canvas, selected: dict, matches: list[dict], count: int) -> dict:
-    """选定后按用户要求的数量改已误写入的候选组件，不够再补，原有组件不删。"""
+def align_selected_proposal(proposal: dict, canvas, selected: dict, matches: list[dict], count: int, prior_ids: set[str] | None = None) -> dict:
+    """选定后按用户要求的数量改询问前误写入的候选组件。prior_ids 是等待时画布上已有的编号。"""
     match_ids = {item.get("id") for item in matches}
     selected_id = selected.get("id")
     canvas_widgets = []
     for item in (canvas or {}).get("widgets") or []:
-        if isinstance(item, dict) and isinstance(item.get("i"), str) and _widget_source_id(item) in match_ids:
-            canvas_widgets.append(item)
+        if not isinstance(item, dict) or not isinstance(item.get("i"), str) or _widget_source_id(item) not in match_ids:
+            continue
+        if prior_ids is not None and item["i"] in prior_ids:
+            continue
+        canvas_widgets.append(item)
     layout = [item for item in proposal.get("layout") or [] if isinstance(item, dict)]
     templates = [item for item in layout if item.get("removed") is not True]
     template = templates[0] if templates else {"valueConfig": {"chartType": "line"}}
@@ -3714,6 +3770,52 @@ def align_selected_proposal(proposal: dict, canvas, selected: dict, matches: lis
     return updated
 
 
+def _canvas_baseline_key(conversation_key: str, user_info) -> str:
+    identity = user_info if isinstance(user_info, dict) else {}
+    user = str(identity.get("user") or identity.get("username") or "")
+    team = str(identity.get("team") or "")
+    material = "\0".join((str(conversation_key or ""), user, team))
+    return f"operation_analysis:dashboard_origin_canvas:{hashlib.sha256(material.encode()).hexdigest()}"
+
+
+def _canvas_ids(canvas) -> list[str]:
+    ids = []
+    for item in (canvas or {}).get("widgets") or []:
+        if isinstance(item, dict) and isinstance(item.get("i"), str) and item["i"]:
+            ids.append(item["i"])
+    return ids
+
+
+def _remember_canvas_baseline(conversation_key: str, user_info, canvas) -> None:
+    """记下第一次等待选定时画布上的组件编号。之后新出现的才是误写入。"""
+    if not str(conversation_key or "").strip():
+        return
+    from django.core.cache import cache
+
+    key = _canvas_baseline_key(conversation_key, user_info)
+    try:
+        if cache.get(key) is not None:
+            return
+        cache.set(key, _canvas_ids(canvas), _CANVAS_BASELINE_TTL)
+    except Exception as exc:
+        logger.error("event=dashboard_origin_canvas_store_failed failed_stage=cache error_type=%s", type(exc).__name__)
+
+
+def _recall_canvas_baseline(conversation_key: str, user_info) -> set[str] | None:
+    if not str(conversation_key or "").strip():
+        return None
+    from django.core.cache import cache
+
+    try:
+        value = cache.get(_canvas_baseline_key(conversation_key, user_info))
+    except Exception as exc:
+        logger.error("event=dashboard_origin_canvas_load_failed failed_stage=cache error_type=%s", type(exc).__name__)
+        return None
+    if not isinstance(value, list):
+        return None
+    return {item for item in value if isinstance(item, str) and item}
+
+
 def prepare_dashboard_proposal(
     proposal: dict,
     briefs: list[dict],
@@ -3722,6 +3824,7 @@ def prepare_dashboard_proposal(
     canvas=None,
     user_info=None,
     current_utterance: str = "",
+    conversation_key: str = "",
 ) -> dict:
     """补全固定参数并校验方案。参数值按该参数自己的选项核对，不预览图表数据。"""
     if not isinstance(proposal, dict) or proposal.get("schemaVersion") != SCHEMA_VERSION:
@@ -3730,6 +3833,7 @@ def prepare_dashboard_proposal(
         return {"ok": False, "reason": "layout", "pending": []}
     decision = origin_decision(utterance or "", current_utterance or utterance or "", briefs)
     if decision["status"] == "wait":
+        _remember_canvas_baseline(conversation_key, user_info, canvas)
         missing = [f"{item.get('name')}：{item.get('query') or item.get('rest_api') or ''}" for item in decision["matches"]]
         return {"ok": False, "reason": "awaiting_choice", "pending": [{"missing": missing}]}
     if decision["status"] == "selected" and len(decision["matches"]) > 1:
@@ -3739,6 +3843,7 @@ def prepare_dashboard_proposal(
             decision["selected"],
             decision["matches"],
             requested_widget_count(utterance or current_utterance or ""),
+            _recall_canvas_baseline(conversation_key, user_info),
         )
     if "filters" in proposal and not isinstance(proposal.get("filters"), list):
         return {"ok": False, "reason": "filter", "pending": []}
@@ -3946,6 +4051,22 @@ def _namespace_labels(source) -> list[str]:
     return labels
 
 
+def _stored_source_address(source) -> str:
+    """判断用的地址。不带账号和密码。"""
+    source_type = getattr(source, "source_type", "") or ""
+    config = source.connection_config if isinstance(getattr(source, "connection_config", None), dict) else {}
+    if source_type == "prometheus":
+        return _address_without_userinfo(config.get("url") or "")
+    if source_type == "rest_api":
+        return _address_without_userinfo(config.get("base_url") or config.get("url") or "")
+    connection = getattr(source, "connection", None)
+    if connection is None:
+        return ""
+    from apps.operation_analysis.services.dashboard_datasource_acquisition import _address_text, _decrypt
+
+    return _address_without_userinfo(_address_text(connection.connection_type, _decrypt(connection.config or {})))
+
+
 def list_visible_briefs(team_id: int, group_ids: list[int] | None = None) -> list[dict]:
     from django.db.models import Q
 
@@ -3968,6 +4089,7 @@ def list_visible_briefs(team_id: int, group_ids: list[int] | None = None) -> lis
     visible = expand_datasource_org_query(membership, include_all_builtins=False)
     queryset = (
         DataSourceAPIModel.objects.filter(visible)
+        .select_related("connection")
         .only(
             "id",
             "name",
@@ -3978,7 +4100,9 @@ def list_visible_briefs(team_id: int, group_ids: list[int] | None = None) -> lis
             "rest_api",
             "source_type",
             "query_config",
+            "connection_config",
             "connection_overrides",
+            "connection",
         )
         .prefetch_related("tag", "namespaces")
         .order_by("id")[:VISIBLE_BRIEF_LIMIT]
@@ -3997,7 +4121,9 @@ def list_visible_briefs(team_id: int, group_ids: list[int] | None = None) -> lis
                 "source_type": getattr(source, "source_type", "") or "",
                 "query_config": getattr(source, "query_config", None) or {},
                 "connection_overrides": getattr(source, "connection_overrides", None) or {},
+                "connection_config": getattr(source, "connection_config", None) or {},
                 "namespaces": _namespace_labels(source),
+                "address": _stored_source_address(source),
             }
         )
         if brief:

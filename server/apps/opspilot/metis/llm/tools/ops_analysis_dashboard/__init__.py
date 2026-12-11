@@ -1261,6 +1261,7 @@ def prepare_dashboard_proposal(
             "user_info": caller,
             "utterance": _dashboard_instruction(config),
             "current_utterance": user_message_from_config(config),
+            "conversation_key": _conversation_key(config),
         }
         canvas = _dashboard_canvas(config)
         if canvas:

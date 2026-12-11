@@ -121,7 +121,9 @@ def search_dashboard_data_sources(requirements, team_id, user_info=None, utteran
 
 
 @nats_client.register
-def prepare_dashboard_proposal(proposal, team_id, user_info=None, utterance="", current_utterance="", canvas=None, _internal_auth=None):
+def prepare_dashboard_proposal(
+    proposal, team_id, user_info=None, utterance="", current_utterance="", canvas=None, conversation_key="", _internal_auth=None
+):
     from apps.operation_analysis.services.dashboard_proposal_service import list_visible_briefs
     from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal as prepare
 
@@ -143,6 +145,7 @@ def prepare_dashboard_proposal(proposal, team_id, user_info=None, utterance="", 
         current_utterance=current_utterance or "",
         canvas=canvas if isinstance(canvas, dict) else None,
         user_info=identity,
+        conversation_key=conversation_key or "",
     )
     if isinstance(prepared, dict) and prepared.get("ok") is True and isinstance(prepared.get("proposal"), dict):
         from apps.operation_analysis.services.dashboard_datasource_acquisition import bound_origin_facts, proposal_source_ids
