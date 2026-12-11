@@ -61,10 +61,9 @@ _MISSING_ORDER = (
 )
 _CONFIRM_RE = re.compile(r"^(确认(保存)?|好的?|可以|同意|保存|是|yes|ok|就按这个|按这个保存)[。.!！]?$", re.I)
 _CANCEL_RE = re.compile(r"^(取消|不用了|算了|不要(保存)?|先不要|否|不)[。.!！]?$")
-_EXPLICIT_CREATE_RE = re.compile(r"新增数据源|新建数据源|添加数据源|单独建|另建一条|不要复用|重新建|新建一条|单独一条|仍要新建|仍然要新建|还是要新建|再建一条|建一条|(?<![不])新增|新建")
-_DATASOURCE_OBJECT_RE = re.compile(r"(?:新增|新建|添加).{0,16}数据源")
-_WIDGET_TARGET_RE = re.compile(r"(?:新增|新建|添加).{0,32}(?:折线图|柱状图|饼图|仪表盘|表格组件|表格|组件|图表|指标卡|卡片)")
-_ACCEPT_OFFER_RE = re.compile(r"^(新增|新建|添加|要新增|同意新增|同意|需要新增|可以新增|是|好的?|可以|行|yes|ok)[。.!！]?$", re.I)
+_DATASOURCE_OBJECT_RE = re.compile(r"(?:新增|新建|添加|另建|单独建|再建|建一条|建一个).{0,24}(?:数据源|连接)")
+_RESTATE_CREATE_RE = re.compile(r"^(?:仍然|还是|仍要|还要)?要?(?:单独|另)?(?:新建|新增|再建)(?:一条)?[。.!！]?$")
+_ACCEPT_OFFER_RE = re.compile(r"^(新增|新建|添加|要新增|同意新增|同意|需要新增|可以新增|要|是|好的?|可以|行|yes|ok)[。.!！]?$", re.I)
 _USE_EXISTING_RE = re.compile(r"用已有|用现有|用这个|用原来|不要新建|不新建|不用新建")
 _PHASES = {"offered", "accepted", "disclosed", "staged"}
 _DB_ADDRESS_RE = re.compile(r"^(?P<host>[^/:]+):(?P<port>\d+)/(?P<database>[^/]+)$")
@@ -143,7 +142,7 @@ def resolve_dashboard_data_origin(
         result = _emit(state, actor, team_id, action="cancelled", message="已取消，没有保存。", secrets=_secrets(body))
     elif state.get("staged") and _is_confirm(text) and state.get("staged_utterance") != text:
         result = _commit(state, actor, team_id, editing_dashboard_id)
-    elif state.get("phase") == "offered" and (_accepts_offer(text) or _explicit_create(text)):
+    elif state.get("phase") == "offered" and (_accepts_offer(text) or _explicit_create(text, state)):
         state["phase"] = "accepted"
         result = _plan(text, body, state, actor, team_id, group_ids, editing_dashboard_id, edit_state_too_long)
     elif _is_confirm(text):
@@ -254,16 +253,16 @@ def _clear_stage(state) -> None:
     state["phase"] = ""
 
 
-def _explicit_create(text: str) -> bool:
-    """整句是在要一条数据源。新增一个折线图、再新增一个表格组件是在加组件。"""
+def _explicit_create(text: str, state: dict | None = None) -> bool:
+    """新增的对象是数据源或连接。上一轮刚请用户再说明一次新建时，短回复也算。"""
     raw = str(text or "")
     if any(phrase in raw for phrase in ("不要新增", "不用新增", "不要新建", "不用新建", "不新建")):
         return False
     if _DATASOURCE_OBJECT_RE.search(raw):
         return True
-    if _WIDGET_TARGET_RE.search(raw):
-        return False
-    return bool(_EXPLICIT_CREATE_RE.search(raw))
+    if state and state.get("phase") == "disclosed" and _RESTATE_CREATE_RE.fullmatch(raw.strip()):
+        return True
+    return False
 
 
 def _accepts_offer(text: str) -> bool:
@@ -271,7 +270,7 @@ def _accepts_offer(text: str) -> bool:
 
 
 def _create_allowed(text: str, state: dict) -> bool:
-    return _explicit_create(text) or state.get("phase") in {"accepted", "staged"}
+    return _explicit_create(text, state) or state.get("phase") in {"accepted", "staged"}
 
 
 def _intent_supplies_origin(intent: dict, queries: list[dict]) -> bool:
@@ -296,7 +295,7 @@ def _leave_for_search(text: str, intent: dict, queries: list[dict], state: dict)
     """原话没有定位信息、意图里也没有可对上的内容时，直接去检索。"""
     if state.get("phase") in _PHASES:
         return False
-    if _explicit_create(text) or utterance_supplies_origin(text) or _intent_supplies_origin(intent, queries):
+    if _explicit_create(text, state) or utterance_supplies_origin(text) or _intent_supplies_origin(intent, queries):
         return False
     return True
 
@@ -337,16 +336,16 @@ def _model_origin_must_not_ask(text: str, state: dict, sources) -> bool:
     对上已有源仍走配置。用户已经进入新增对话，或明确要新增数据源之后，才使用整理出来的地址和 SQL。
     """
     raw = str(text or "")
-    if state.get("phase") in _PHASES or _explicit_create(raw) or utterance_supplies_origin(raw):
+    if state.get("phase") in _PHASES or _explicit_create(raw, state) or utterance_supplies_origin(raw):
         return False
     from apps.operation_analysis.services.dashboard_proposal_service import specified_origin_matches
 
     return specified_origin_matches(raw, [_origin_brief(source) for source in sources]) is None
 
 
-def _chosen_reusable(text: str, reusable):
+def _chosen_reusable(text: str, reusable, state: dict | None = None):
     """明确要新建时，不把原话里的名称当成改选已有源。"""
-    if not reusable or _explicit_create(text):
+    if not reusable or _explicit_create(text, state):
         return None
     from apps.operation_analysis.services.dashboard_proposal_service import utterance_selects_source
 
@@ -432,7 +431,8 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
         )
     if _leave_for_search(text, intent, queries, state):
         return _search_result(state, actor, team_id, secrets)
-    if _explicit_create(text):
+    creating = _explicit_create(text, state)
+    if creating and state.get("phase") != "disclosed":
         state["phase"] = "accepted"
     sources = list(_visible_sources(group_ids or [team_id]))
     if source_type not in _SOURCE_TYPES:
@@ -483,7 +483,7 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
             reusable.append((query, matches[0]))
         else:
             pending.append(query)
-    picked = _chosen_reusable(text, reusable)
+    picked = _chosen_reusable(text, reusable, state)
     if picked == "several":
         _clear_stage(state)
         return _emit(
@@ -509,7 +509,7 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
             sources=[_public_source(source) for source in _unique_sources(pairs)],
             secrets=secrets,
         )
-    force = _explicit_create(text)
+    force = creating
     reusable_ids = sorted({source.id for _, source in reusable})
     if force and reusable_ids and not set(reusable_ids) <= set(state.get("disclosed_ids") or []):
         state["staged"] = None
