@@ -43,7 +43,8 @@ _SEARCH_HINT = (
     "没有特别要求时，single 和 gauge 的 h 用 3，line、bar、pie、topN、table 的 h 用 4。用户指定某个组件高度时，按该数字写 h。"
     "candidates[].query 是这条数据源可展示的查询。"
     "这次返回的不是完整目录。用户已经给出接口时，必须再调用 resolve_dashboard_data_origin 按接口核对已有源，不能因为这几条里没有该接口就问要不要新增。"
-    "已有源不能表达，或用户给出了新地址、新查询时，调用 resolve_dashboard_data_origin。用户没确认不要说已经新增。"
+    "没有点名地址、SQL、接口或数据源全名的模糊搭盘，不要调用 resolve_dashboard_data_origin。有候选就直接配置。"
+    "用户已经给出新地址、新 SQL 或新接口，而这批候选表达不了时，才调用 resolve_dashboard_data_origin。先问是否新增，用户同意并且必填项齐了再确认保存。用户没确认不要说已经新增。"
     "不要反复检索，不要只写文字，不要让用户手工添加。"
 )
 _INPUT_CONTROL_HINT = (
@@ -84,12 +85,27 @@ _CATALOG_HINT = (
     "不要调用 prepare_dashboard_proposal，不要改当前画布。"
 )
 _CATALOG_EMPTY_HINT = "目录里没有符合这个问题的数据源。直接告诉用户没有，不要调用 prepare_dashboard_proposal，也不要改画布。"
-_SEARCH_MISS_HINT = (
-    "这次没有检索到可出图的数据源。把用户点名的数据源名称放进 text 再检索一次。"
-    "用户给出了新的地址、SQL 或接口时，调用 resolve_dashboard_data_origin，不要编一个数据源 id。"
-    "折线柱状叠加按 line 或 bar 检索，不要把选项列表里的 id 写进图表。"
-    "不要告诉用户数据源不存在、已改名或已停用，也不要 request_user_choice。"
-)
+
+
+def _search_miss_hint(utterance: str) -> str:
+    from apps.operation_analysis.services.dashboard_proposal_service import utterance_supplies_origin
+
+    if utterance_supplies_origin(utterance):
+        return (
+            "这次没有检索到可出图的数据源。返回的不是完整目录。"
+            "用户已经给出地址、SQL 或接口时，调用 resolve_dashboard_data_origin 核对当前组织可见的数据源，不要因为这几条里没有就直接说没有。"
+            "不要编一个数据源 id。折线柱状叠加按 line 或 bar 检索，不要把选项列表里的 id 写进图表。"
+            "不要告诉用户数据源已改名或已停用。"
+        )
+    return (
+        "这次没有检索到可出图的数据源，没有适配的数据源。告诉用户，并询问是否新增。"
+        "不要调用 resolve_dashboard_data_origin，也不要追问还缺哪一种类型。"
+        "用户明确说新增并且给出数据源信息后，才调用 resolve_dashboard_data_origin。"
+        "用户只说新增但没给数据源信息时，继续问信息，信息齐了才能新增。"
+        "不要编一个数据源 id，也不要告诉用户数据源已改名或已停用。"
+    )
+
+
 _PROPOSAL_PENDING_HINT = (
     "方案未应用。根据 pending 中的 index 定位 layout 组件并修正，禁止原样重试。"
     "datasource_not_found：使用本轮检索候选的数字 id；已有候选时不要让用户提供数据源。"
@@ -1015,8 +1031,10 @@ def _instruction_gap_hint(result: dict) -> str:
         "timeRange 的 value 是分钟数。dateRange 的 value 是 {rangeType}。不要编 7d、168h，也不要把 0 当成可写入的值。"
         "询问时可以把「自定义」告诉用户，但必须给出起止时间，不要把 0 写成参数值。"
         '时间范围的自定义存盘是长度为 2 的毫秒时间戳数组。日期范围的自定义存盘是 {rangeType:"custom", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。'
-        "返回的不是完整目录。用户已经给出接口时，必须再调用 resolve_dashboard_data_origin 按接口核对已有源。"
+        "返回的不是完整目录。用户已经给出接口、地址或 SQL 时，必须再调用 resolve_dashboard_data_origin 按这些信息核对已有源。"
         "不能因为这几条里没有该接口就问要不要新增。"
+        "没有点名地址、SQL、接口或数据源全名的模糊搭盘，不要调用 resolve_dashboard_data_origin。有候选就直接配置。"
+        "一个能用的都没有时，说明没有适配数据源并询问是否新增。用户只说新增但没给数据源信息时，继续问信息。"
         "没有指定具体来源时，检索后调用 prepare_dashboard_proposal 直接配置，不要因为相关数据源有多条就让用户选。"
         "指定了来源且有多条对得上时，先列出名称和 query，等用户选定，选定前不要写入画布。"
     )
@@ -1061,7 +1079,7 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
         payload["_next_step_hint"] = _CATALOG_EMPTY_HINT
         return payload
     payload = _ok({"candidates": []})
-    payload["_next_step_hint"] = _SEARCH_MISS_HINT
+    payload["_next_step_hint"] = _search_miss_hint(utterance)
     return payload
 
 
@@ -1315,8 +1333,10 @@ _ORIGIN_HINTS = {
     "revise_widget": "只改组件参数，用返回的 dataSource 和 dataSourceParams 调用 prepare_dashboard_proposal。不要新增数据源。",
     "saved": "已保存。用返回的 dataSource 调用 prepare_dashboard_proposal。页面取消只恢复画布，不会撤销这些数据源。",
     "choose": "把 choices 里的名称和 query 列给用户选。选定前不要调用 prepare_dashboard_proposal，也不要保存。",
-    "configure": "这是模糊场景。直接用检索到的数据源调用 prepare_dashboard_proposal，不要因为有多条就让用户选。",
-    "disclose": "先说明 choices 里可以复用的名称和 query。用户仍要求新建时，再带 force_new 调用本工具。现在不要保存。",
+    "configure": "这是模糊场景。直接用检索到的数据源调用 prepare_dashboard_proposal，不要因为有多条就让用户选，也不要进入新增。",
+    "search": "这是模糊搭盘。不要追问数据源类型，不要再次调用本工具。调用 search_data_sources。有可用源就 prepare_dashboard_proposal 直接配置。一个能用的都没有时，告诉用户没有适配数据源并询问是否新增。",
+    "offer": "告诉用户现在没有这个数据源，并询问是否新增。不要展示将保存的内容，不要调用 prepare_dashboard_proposal。用户明确同意新增后，再带上已有信息调用本工具。",
+    "disclose": "先说明 choices 里可以复用或完全相同的名称和 query。用户要用已有的就复用。用户仍要求新建时，再说明一次新建。现在不要保存。",
     "ask": "只问 missing 里缺的内容，不要猜测，不要保存。",
     "confirm": (
         "把 preview 里将要保存的名称、地址和查询告诉用户。密码已经打码，不要回显明文。"
@@ -1347,17 +1367,21 @@ def _origin_hint(result: dict) -> str:
 @tool(
     description=(
         "决定仪表盘组件的数据从哪来。能用已有数据源就复用；查询写在组件参数上时只改组件。"
-        "连接已有但查询是新的，复用连接并新增数据源。连接也没有但用户给了地址，先给出将保存的内容，确认后才保存。"
-        "多个组件共用同一条新查询只新增一次。同一地址的 mysql、postgresql、rest_api、elasticsearch 只一条连接。"
+        "连接已有但查询是新的，复用连接并新增数据源。同一地址的 mysql、postgresql、rest_api、elasticsearch 只一条连接。"
         "同一 Prometheus 地址复用已有 Prometheus 数据源，查询、时间范围和步长写在组件参数上。"
-        "用户指定了来源且多条对得上时，列出名称和查询，等用户选定，选定前不要写入画布。"
+        "没有具体来源的模糊搭盘不要调用本工具。若仍被调用且没有定位信息，去检索再配置，不要追问数据源类型。"
+        "用户给了地址、SQL 或接口但当前组织没有对应数据源时，先问是否新增。用户同意、必填项也齐了，再展示将保存的内容，确认后才保存。确认不能代替是否新增。"
+        "信息不够判断有没有时，只问缺的内容，不要先说没有这个数据源。缺端口就问端口，不要默认 3306 或 5432。用户没指定的非必填项不要写。"
+        "多个组件共用同一条新查询只新增一次。"
+        "用户指定了来源且多条对得上时，列出名称和查询，等用户选定，选定前不要写入画布，也不要说没有或问是否新增。"
         "用户没有给出具体来源时直接配置，不要因为有多条就让用户选。"
-        "用户明确要单独新建时，先说明可复用项。"
+        "用户明确要单独新建时，先说明可复用项。完全相同的数据源要让用户选用已有的，或再说明一次新建。"
+        "用户只说新增但没给数据源信息时，继续问信息，信息齐了才能新增。"
         "缺地址、查询、SQL、接口、文件或凭据时只问缺的内容。Excel 没有文件不要新增。不要新建命名空间，NATS 只能挂已有命名空间。"
         "不要修改内置数据源。地址被该类型现有保存校验拒绝时不要保存。凭据不要回显明文，也不要把 ledger 读给用户。"
         "intent 带 source_type、address、queries。queries 里写 widget_key 和 sql、body、path、query、time_range、step、rest_api、fields。"
         "用户选定后带 selected_source_id。选定必须来自用户原话里的编号、名称或「第一个」，模型自己填的编号不算选定。"
-        "仍要新建带 force_new。取不到数带 fetch_failed_source_id。"
+        "是否新建以用户原话为准，只传 force_new 不会新建。取不到数带 fetch_failed_source_id。"
         "有会话时以服务端保存的本会话状态为准，传入的 ledger 不会覆盖它。没有会话键时 ledger 原样传回。"
         "不要把 ledger 读给用户。"
         "action 为 saved、reuse、revise_widget 或 configure 后，才用返回的 dataSource 调用 prepare_dashboard_proposal。"

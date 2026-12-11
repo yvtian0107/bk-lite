@@ -3540,6 +3540,10 @@ _WIDGET_COUNT_RE = re.compile(
 _EXPLICIT_SOURCE_ID_RE = re.compile(r"(?:数据源|编号|(?<![A-Za-z])id(?![A-Za-z]))\s*[:：]?\s*(\d+)", re.I)
 _CANVAS_BASELINE_TTL = 12 * 60 * 60
 _SQL_MARK_RE = re.compile(r"select\s+.+?\sfrom\s", re.I)
+_ORIGIN_LOCATION_RE = re.compile(
+    r"https?://|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?<![\w])[\w.-]+:\d{2,5}(?![\w])|[A-Za-z][\w.-]*/[A-Za-z0-9_][\w./-]*",
+    re.I,
+)
 _BARE_PICK_RE = re.compile(r"^(?:[1-9]\d?|第[1-9]\d?个|第[一二三四五六七八九十]个|第一个|第二个|第三个)$")
 _ORDINAL_INDEX = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "七": 6, "八": 7, "九": 8, "十": 9}
 
@@ -3582,6 +3586,12 @@ def _names_in_text(rows: list[dict], utterance: str) -> list[dict]:
         for row in named
         if not any(row is not other and str(row.get("name")) in str(other.get("name")) and str(other.get("name")) in utterance for other in named)
     ]
+
+
+def utterance_supplies_origin(text: str) -> bool:
+    """原话里有地址、SQL 或接口时，才够判断系统里有没有这条数据源。"""
+    raw = str(text or "")
+    return bool(_SQL_MARK_RE.search(raw) or _ORIGIN_LOCATION_RE.search(raw))
 
 
 def specified_origin_matches(text: str, briefs: list[dict]) -> list[dict] | None:

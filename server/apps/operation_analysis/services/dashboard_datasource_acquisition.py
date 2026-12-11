@@ -1,7 +1,7 @@
 """仪表盘对话决定数据从哪来。
 
-对外结果只有复用、选定、追问、待确认、已保存、取消和保存失败。
-确认必须是后一句用户原话。保存走手建的连接和数据源接口。
+对外结果有复用、选定、直接配置、离开去检索、说明可复用项、追问、询问是否新增、待确认、已保存、取消和保存失败。
+是否新增和确认保存是两步。确认必须是后一句用户原话。保存走手建的连接和数据源接口。
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.logger import operation_analysis_logger as logger
 from apps.operation_analysis.constants.import_export import SENSITIVE_PLACEHOLDER, is_sensitive_field_name
-from apps.operation_analysis.services.dashboard_proposal_service import displayable_query, user_utterance
+from apps.operation_analysis.services.dashboard_proposal_service import displayable_query, user_utterance, utterance_supplies_origin
 
 _LEDGER_SALT = "operation_analysis.dashboard_data_origin.v1"
 _LEDGER_MAX_AGE = 12 * 60 * 60
@@ -61,7 +61,10 @@ _MISSING_ORDER = (
 )
 _CONFIRM_RE = re.compile(r"^(确认(保存)?|好的?|可以|同意|保存|是|yes|ok|就按这个|按这个保存)[。.!！]?$", re.I)
 _CANCEL_RE = re.compile(r"^(取消|不用了|算了|不要(保存)?|先不要|否|不)[。.!！]?$")
-_FORCE_RE = re.compile(r"单独建|另建一条|不要复用|重新建|新建一条|单独一条|仍要新建|仍然新建|还是要新建")
+_EXPLICIT_CREATE_RE = re.compile(r"新增数据源|新建数据源|添加数据源|单独建|另建一条|不要复用|重新建|新建一条|单独一条|仍要新建|仍然要新建|还是要新建|再建一条|建一条|(?<![不])新增|新建")
+_ACCEPT_OFFER_RE = re.compile(r"^(新增|新建|添加|要新增|同意新增|同意|需要新增|可以新增|是|好的?|可以|行|yes|ok)[。.!！]?$", re.I)
+_USE_EXISTING_RE = re.compile(r"用已有|用现有|用这个|用原来|不要新建|不新建|不用新建")
+_PHASES = {"offered", "accepted", "disclosed", "staged"}
 _DB_ADDRESS_RE = re.compile(r"^(?P<host>[^/:]+):(?P<port>\d+)/(?P<database>[^/]+)$")
 _SELECT_RE = re.compile(r"select\s+(?P<cols>.+?)\s+from\s", re.I | re.S)
 _FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -70,7 +73,6 @@ _PROMETHEUS_FIELDS = (
     ("value", "number", "值"),
     ("series", "string", "序列"),
 )
-_PROMETHEUS_CHARTS = ("line", "bar", "single", "gauge", "table")
 _CANVAS_ID_KEYS = {"dataSource", "dataSourceId"}
 
 
@@ -134,12 +136,16 @@ def resolve_dashboard_data_origin(
     if _is_cancel(text):
         state["staged"] = None
         state["staged_utterance"] = ""
+        state["phase"] = ""
+        state["disclosed_ids"] = []
         result = _emit(state, actor, team_id, action="cancelled", message="已取消，没有保存。", secrets=_secrets(body))
+    elif state.get("staged") and _is_confirm(text) and state.get("staged_utterance") != text:
+        result = _commit(state, actor, team_id, editing_dashboard_id)
+    elif state.get("phase") == "offered" and (_accepts_offer(text) or _explicit_create(text)):
+        state["phase"] = "accepted"
+        result = _plan(text, body, state, actor, team_id, group_ids, editing_dashboard_id, edit_state_too_long)
     elif _is_confirm(text):
-        if state.get("staged") and state.get("staged_utterance") != text:
-            result = _commit(state, actor, team_id, editing_dashboard_id)
-        else:
-            result = _emit(state, actor, team_id, action="ask", message="没有待确认的内容，没有保存。", secrets=_secrets(body))
+        result = _emit(state, actor, team_id, action="ask", message="没有待确认的内容，没有保存。", secrets=_secrets(body))
     elif not isinstance(intent, dict):
         result = _emit(state, actor, team_id, action="ask", message="数据来源说明必须是对象，没有保存。", missing=["source_type"])
     else:
@@ -241,16 +247,158 @@ def _saved_message(plan) -> str:
     return _SAVED_MESSAGE
 
 
+def _clear_stage(state) -> None:
+    state["staged"] = None
+    state["phase"] = ""
+
+
+def _explicit_create(text: str) -> bool:
+    raw = str(text or "")
+    if any(phrase in raw for phrase in ("不要新增", "不用新增", "不要新建", "不用新建", "不新建")):
+        return False
+    return bool(_EXPLICIT_CREATE_RE.search(raw))
+
+
+def _accepts_offer(text: str) -> bool:
+    return bool(_ACCEPT_OFFER_RE.fullmatch(str(text or "").strip()))
+
+
+def _create_allowed(text: str, state: dict) -> bool:
+    return _explicit_create(text) or state.get("phase") in {"accepted", "staged"}
+
+
+def _intent_supplies_origin(intent: dict, queries: list[dict]) -> bool:
+    address = _db_address(intent)
+    if address.get("host") or address.get("port") not in (None, "") or address.get("database"):
+        return True
+    if _url_address(intent) or _es_index(intent):
+        return True
+    if str(intent.get("namespace") or "").strip() or intent.get("namespace_id") not in (None, ""):
+        return True
+    for item in queries:
+        if any(str(item.get(key) or "").strip() for key in ("sql", "query", "path", "rest_api", "index", "namespace")):
+            return True
+        if item.get("namespace_id") not in (None, ""):
+            return True
+        if isinstance(item.get("body"), dict) and item.get("body"):
+            return True
+    return False
+
+
+def _leave_for_search(text: str, intent: dict, queries: list[dict], state: dict) -> bool:
+    """模糊搭盘不进来源解析。原话或意图里已经有定位信息时，才继续判断有没有这条源。"""
+    if state.get("phase") in _PHASES:
+        return False
+    if _explicit_create(text) or utterance_supplies_origin(text) or _intent_supplies_origin(intent, queries):
+        return False
+    return True
+
+
+def _chosen_reusable(text: str, reusable):
+    """明确要新建时，不把原话里的名称当成改选已有源。"""
+    if not reusable or _explicit_create(text):
+        return None
+    from apps.operation_analysis.services.dashboard_proposal_service import utterance_selects_source
+
+    briefs = [_origin_brief(source) for _, source in reusable]
+    selected = utterance_selects_source(text, briefs)
+    if selected is not None:
+        return selected
+    if _USE_EXISTING_RE.search(text):
+        unique = _unique_sources(reusable)
+        if len(unique) == 1:
+            return briefs[0]
+        return "several"
+    return None
+
+
+def _when_several(text, grouped, sources, state, actor, team_id, secrets):
+    """多条都能表达时先选定或直接配置。对上了但原话没圈中时仍让用户选，不说成没有。"""
+    if not any(len(matches) > 1 for matches in grouped):
+        return None, grouped
+    from apps.operation_analysis.services.dashboard_proposal_service import origin_decision
+
+    decision = origin_decision(text, text, [_origin_brief(source) for source in sources])
+    if decision["status"] in {"selected", "single"} and decision.get("selected"):
+        selected_id = decision["selected"]["id"]
+        narrowed = [[source for source in matches if source.id == selected_id] or matches for matches in grouped]
+        return None, narrowed
+    if decision["status"] == "vague":
+        _clear_stage(state)
+        pool = _unique_sources([(None, source) for matches in grouped for source in matches])
+        return (
+            _emit(
+                state,
+                actor,
+                team_id,
+                action="configure",
+                message="没有指定具体来源。直接配置，不要让用户选数据源。没有保存。",
+                choices=[_choice(source) for source in pool],
+                secrets=secrets,
+            ),
+            grouped,
+        )
+    listed = []
+    seen = set()
+    pool = [source for matches in grouped for source in matches]
+    if decision["status"] == "wait" and decision.get("matches"):
+        matched_ids = {item.get("id") for item in decision.get("matches") or []}
+        if matched_ids:
+            pool = [source for source in pool if source.id in matched_ids] or pool
+    for source in pool:
+        if source.id in seen:
+            continue
+        seen.add(source.id)
+        listed.append(_choice(source))
+    _clear_stage(state)
+    return (
+        _emit(
+            state,
+            actor,
+            team_id,
+            action="choose",
+            message="有多条数据源都能表达。选定后再配，没有保存。",
+            choices=listed,
+            secrets=secrets,
+        ),
+        grouped,
+    )
+
+
 def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=None, edit_state_too_long=False) -> dict:
     secrets = _secrets(intent)
     source_type = str(intent.get("source_type") or "")
-    if source_type == "excel" or source_type not in _SOURCE_TYPES:
-        missing = ["file"] if source_type == "excel" else ["source_type"]
-        message = "对话里的文件到不了 Excel 数据源，请在数据源设置中上传。没有新增。" if source_type == "excel" else _ask_message(missing)
+    queries = _queries(intent)
+    if source_type == "excel":
+        _clear_stage(state)
+        return _emit(
+            state,
+            actor,
+            team_id,
+            action="ask",
+            message="对话里的文件到不了 Excel 数据源，请在数据源设置中上传。没有新增。",
+            missing=["file"],
+            secrets=secrets,
+        )
+    if _leave_for_search(text, intent, queries, state):
+        _clear_stage(state)
+        return _emit(
+            state,
+            actor,
+            team_id,
+            action="search",
+            message="这是模糊场景。先检索已有数据源，有能用的就直接配置。不要追问还缺哪一种类型，也不要在这里新增。",
+            secrets=secrets,
+        )
+    if _explicit_create(text):
+        state["phase"] = "accepted"
+    if source_type not in _SOURCE_TYPES:
         state["staged"] = None
-        return _emit(state, actor, team_id, action="ask", message=message, missing=missing, secrets=secrets)
+        if state.get("phase") != "accepted":
+            state["phase"] = ""
+        return _emit(state, actor, team_id, action="ask", message=_ask_message(["source_type"]), missing=["source_type"], secrets=secrets)
 
-    queries = _promote_nats_interface(source_type, _queries(intent))
+    queries = _promote_nats_interface(source_type, queries)
     missing = _identity_missing(intent, queries)
     namespace = None
     supplied_namespace = []
@@ -261,6 +409,8 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
             missing = _ordered(missing + ["namespace"])
     if missing:
         state["staged"] = None
+        if state.get("phase") != "accepted":
+            state["phase"] = ""
         choices = _namespace_choices() if "namespace" in missing else []
         message = _ask_message(missing)
         if "namespace" in missing and _rejected_namespace_text(supplied_namespace):
@@ -294,50 +444,10 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
             edit_state_too_long,
         )
 
-    grouped = []
-    for query in queries:
-        grouped.append(_express(source_type, intent, query, sources, namespace))
-    if any(len(matches) > 1 for matches in grouped):
-        from apps.operation_analysis.services.dashboard_proposal_service import origin_decision
-
-        decision = origin_decision(text, text, [_origin_brief(source) for source in sources])
-        if decision["status"] in {"selected", "single"} and decision.get("selected"):
-            selected_id = decision["selected"]["id"]
-            grouped = [[source for source in matches if source.id == selected_id] or matches for matches in grouped]
-        elif decision["status"] == "wait" and decision.get("matches"):
-            listed = []
-            seen = set()
-            matched_ids = {item.get("id") for item in decision.get("matches") or []}
-            pool = [source for matches in grouped for source in matches]
-            if matched_ids:
-                pool = [source for source in pool if source.id in matched_ids] or pool
-            for source in pool:
-                if source.id in seen:
-                    continue
-                seen.add(source.id)
-                listed.append(_choice(source))
-            state["staged"] = None
-            return _emit(
-                state,
-                actor,
-                team_id,
-                action="choose",
-                message="有多条数据源都能表达。选定后再配，没有保存。",
-                choices=listed,
-                secrets=secrets,
-            )
-        elif decision["status"] == "vague":
-            state["staged"] = None
-            pool = _unique_sources([(None, source) for matches in grouped for source in matches])
-            return _emit(
-                state,
-                actor,
-                team_id,
-                action="configure",
-                message="没有指定具体来源。直接配置，不要让用户选数据源。没有保存。",
-                choices=[_choice(source) for source in pool],
-                secrets=secrets,
-            )
+    grouped = [_express(source_type, intent, query, sources, namespace) for query in queries]
+    several, grouped = _when_several(text, grouped, sources, state, actor, team_id, secrets)
+    if several is not None:
+        return several
 
     reusable = []
     pending = []
@@ -346,29 +456,74 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
             reusable.append((query, matches[0]))
         else:
             pending.append(query)
-    force = bool(intent.get("force_new")) or bool(_FORCE_RE.search(text))
+    picked = _chosen_reusable(text, reusable)
+    if picked == "several":
+        _clear_stage(state)
+        return _emit(
+            state,
+            actor,
+            team_id,
+            action="choose",
+            message="有多条数据源都能表达。选定后再配，没有保存。",
+            choices=[_choice(source) for source in _unique_sources(reusable)],
+            secrets=secrets,
+        )
+    if isinstance(picked, dict):
+        wanted = picked.get("id")
+        pairs = [(query, source) for query, source in reusable if source.id == wanted]
+        _clear_stage(state)
+        return _emit(
+            state,
+            actor,
+            team_id,
+            action="reuse",
+            message="使用已有数据源，没有新增。",
+            widgets=[_reuse_widget(query, source) for query, source in pairs],
+            sources=[_public_source(source) for source in _unique_sources(pairs)],
+            secrets=secrets,
+        )
+    force = _explicit_create(text)
     reusable_ids = sorted({source.id for _, source in reusable})
     if force and reusable_ids and not set(reusable_ids) <= set(state.get("disclosed_ids") or []):
         state["staged"] = None
+        state["phase"] = "disclosed"
         state["disclosed_ids"] = reusable_ids
+        message = (
+            "这些数据源可以复用。仍要单独新建，请再说明一次。没有保存。"
+            if source_type in _WIDGET_QUERY_TYPES
+            else "已经有完全相同的数据源。可以用已有的，或再说明一次新建。没有保存。"
+        )
         return _emit(
             state,
             actor,
             team_id,
             action="disclose",
-            message="这些数据源可以复用。仍要单独新建，请再说明一次。没有保存。",
+            message=message,
             choices=[_choice(source) for source in _unique_sources(reusable)],
             secrets=secrets,
         )
     if force and reusable:
         pending = [query for query, _ in reusable] + pending
         reusable = []
+    if pending and not _create_allowed(text, state):
+        state["staged"] = None
+        state["phase"] = "offered"
+        return _emit(
+            state,
+            actor,
+            team_id,
+            action="offer",
+            message="现在没有该数据源。要新增吗？没有保存。",
+            secrets=secrets,
+        )
     if pending:
         missing = _create_missing(source_type, intent, queries, team_id)
         if missing:
             state["staged"] = None
+            state["phase"] = "accepted"
             return _emit(state, actor, team_id, action="ask", message=_ask_message(missing), missing=missing, secrets=secrets)
     if not pending:
+        _clear_stage(state)
         widgets = [_reuse_widget(query, source) for query, source in reusable]
         return _emit(
             state,
@@ -384,6 +539,7 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
     plan = _stage_create(source_type, intent, pending, reusable, namespace, team_id)
     state["staged"] = plan
     state["staged_utterance"] = text
+    state["phase"] = "staged"
     return _emit(
         state,
         actor,
@@ -489,6 +645,7 @@ def _commit(state, actor, team_id, editing_dashboard_id=None) -> dict:
         )
         state["staged"] = None
         state["staged_utterance"] = ""
+        state["phase"] = ""
         return _emit(state, actor, team_id, action="save_failed", message=_scrub(exc.message, secrets), widgets=[], secrets=secrets)
     created_ids = list(state.get("created_source_ids") or [])
     for source in saved["sources"]:
@@ -497,6 +654,7 @@ def _commit(state, actor, team_id, editing_dashboard_id=None) -> dict:
     state["created_source_ids"] = created_ids
     state["staged"] = None
     state["staged_utterance"] = ""
+    state["phase"] = ""
     return _emit(
         state,
         actor,
@@ -599,7 +757,7 @@ def _write_source(item, connection, actor, team_id):
         "connection_overrides": item.get("connection_overrides") or {},
         "query_config": item.get("query_config") or {},
         "params": item.get("params") or [],
-        "chart_type": item.get("chart_type") or ["line"],
+        "chart_type": item.get("chart_type") or ["single"],
         "field_schema": item.get("field_schema") or [],
         "namespaces": item.get("namespace_ids") or [],
         "tag": [],
@@ -622,7 +780,7 @@ def _write_update(plan, actor, team_id) -> dict:
         "query_config": plan.get("query_config") or {},
         "connection_overrides": plan.get("connection_overrides") or {},
         "field_schema": plan.get("field_schema") or [],
-        "chart_type": plan.get("chart_type") or source.chart_type or ["line"],
+        "chart_type": plan.get("chart_type") or source.chart_type or ["single"],
     }
     row = _save_view("source", payload, actor, team_id, pk=source.id)
     widgets = []
@@ -706,8 +864,12 @@ def _stage_create(source_type, intent, pending, reusable, namespace, team_id) ->
             staged_sources.append(item)
         else:
             same["widgets"].extend(item["widgets"])
+            for chart in item.get("chart_type") or []:
+                if chart not in same["chart_type"]:
+                    same["chart_type"].append(chart)
     return {
         "mode": "create",
+        "organization": team_id,
         "connection": connection,
         "sources": staged_sources,
         "reused": [_reuse_widget(query, source) for query, source in reusable],
@@ -1006,10 +1168,11 @@ def _preview(plan) -> dict:
                 "name": item.get("name"),
                 "source_type": item.get("source_type"),
                 "query": " | ".join(shown),
+                "chart_type": list(item.get("chart_type") or []),
                 "action": "create",
             }
         )
-    return {"connections": connections, "sources": sources}
+    return {"organization": plan.get("organization"), "connections": connections, "sources": sources}
 
 
 def _reuse_widget(query, source) -> dict:
@@ -1065,7 +1228,7 @@ def _emit(
 
 
 def _empty_state():
-    return {"staged": None, "staged_utterance": "", "disclosed_ids": [], "created_source_ids": []}
+    return {"staged": None, "staged_utterance": "", "phase": "", "disclosed_ids": [], "created_source_ids": []}
 
 
 def _load_ledger(token, actor, team_id) -> dict:
@@ -1086,6 +1249,8 @@ def _load_ledger(token, actor, team_id) -> dict:
         return state
     state["staged"] = body.get("staged")
     state["staged_utterance"] = str(body.get("staged_utterance") or "")
+    phase = str(body.get("phase") or "")
+    state["phase"] = phase if phase in _PHASES else ""
     state["disclosed_ids"] = [int(item) for item in body.get("disclosed_ids") or [] if str(item).isdigit() or isinstance(item, int)]
     state["created_source_ids"] = [int(item) for item in body.get("created_source_ids") or [] if isinstance(item, int) or str(item).isdigit()]
     return state
@@ -1494,16 +1659,12 @@ def _queries(intent) -> list[dict]:
     return items
 
 
-def _charts(source_type, query, fields) -> list[str]:
-    chart = str(query.get("chart_type") or ("line" if source_type == "prometheus" else "single"))
-    charts = [chart]
-    if source_type == "prometheus":
-        for item in _PROMETHEUS_CHARTS:
-            if item not in charts:
-                charts.append(item)
-    elif not fields and not ({*charts} & {"line", "bar"}):
-        charts.append("line")
-    return charts
+def _charts(source_type, query, _fields) -> list[str]:
+    """只写入这次组件要的图表。没写图表时 Prometheus 用 line，其余用 single。这是这一张组件自己的类型，不再额外塞一个推荐类型。"""
+    chart = str(query.get("chart_type") or "").strip()
+    if not chart:
+        chart = "line" if source_type == "prometheus" else "single"
+    return [chart]
 
 
 def _field_schema(fields, source_type):

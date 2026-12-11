@@ -2209,3 +2209,47 @@ def test_empty_chart_search_does_not_hand_over_option_lists(monkeypatch):
     assert result["data"] == {"candidates": []}
     assert "可出图" in result["_next_step_hint"]
     assert "17" not in result["_next_step_hint"]
+
+
+def test_empty_vague_search_asks_whether_to_add_and_does_not_enter_origin(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
+
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {"candidates": []},
+    )
+    config = _config()
+    config["configurable"]["user_message"] = "搭建一个监控主机实例、状态、告警的仪表盘"
+    result = search_data_sources.func([{"text": "监控主机"}], config)
+
+    hint = result["_next_step_hint"]
+    assert "没有适配" in hint
+    assert "新增" in hint
+    assert "不要调用 resolve_dashboard_data_origin" in hint
+    assert "数据源类型" not in hint
+
+
+def test_empty_search_with_a_located_origin_still_checks_existing_sources(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
+
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {"candidates": []},
+    )
+    config = _config()
+    config["configurable"]["user_message"] = "用 10.1.1.1:3306 的 ops 库，SQL 是 SELECT cpu FROM host"
+    result = search_data_sources.func([{"text": "10.1.1.1"}], config)
+
+    hint = result["_next_step_hint"]
+    assert "resolve_dashboard_data_origin" in hint
+    assert "不要调用 resolve_dashboard_data_origin" not in hint
+
+
+def test_origin_and_search_descriptions_keep_the_add_gate_and_vague_scene_apart():
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import resolve_dashboard_data_origin, search_data_sources
+
+    assert "是否新增" in resolve_dashboard_data_origin.description
+    assert "确认" in resolve_dashboard_data_origin.description
+    assert "模糊" in search_data_sources.description
+    assert "不要调用 resolve_dashboard_data_origin" in search_data_sources.description
+    assert "resolve_dashboard_data_origin" in search_data_sources.description

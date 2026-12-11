@@ -33,6 +33,8 @@ def _resolve(actor, utterance, intent, ledger="", team_id=TEAM, **extra):
 
 def _confirm(actor, utterance, intent):
     staged = _resolve(actor, utterance, intent)
+    if staged["action"] == "offer":
+        staged = _resolve(actor, "新增", intent, staged["ledger"])
     assert staged["action"] == "confirm", staged
     assert staged["widgets"] == []
     saved = _resolve(actor, "确认", intent, staged["ledger"])
@@ -304,9 +306,13 @@ def test_confirmed_mysql_source_binds_even_when_fields_were_not_declared(actor, 
         "queries": [{"widget_key": "amount_card", "sql": sql, "chart_type": "single"}],
     }
     asked = _resolve(actor, utterance, incomplete)
-    assert asked["action"] == "ask", asked
-    assert asked["missing"] == ["password"]
+    assert asked["action"] == "offer", asked
+    assert "没有该数据源" in asked["message"]
+    assert asked["widgets"] == []
     assert DataSourceAPIModel.objects.count() == 0
+    agreed = _resolve(actor, "新增", incomplete, asked["ledger"])
+    assert agreed["action"] == "ask", agreed
+    assert agreed["missing"] == ["password"]
     _staged, saved = _confirm(actor, utterance, {**incomplete, "password": SECRET})
     assert saved["action"] == "saved", saved
     source_id = saved["widgets"][0]["dataSource"]
@@ -337,7 +343,9 @@ def test_source_outside_the_current_org_cannot_be_bound(actor, monkeypatch):
         "queries": [{"widget_key": "amount_card", "sql": _AMOUNT_SQL, "chart_type": "single"}],
     }
     planned = _resolve(actor, utterance, intent)
-    assert planned["action"] == "confirm", planned
+    assert planned["action"] == "offer", planned
+    assert planned["widgets"] == []
+    assert "没有该数据源" in planned["message"]
     assert source.id not in [item["id"] for item in list_visible_briefs(TEAM)]
     prepared = prepare_dashboard_proposal(_metric_proposal(source.id), list_visible_briefs(TEAM), utterance=utterance)
     assert prepared["ok"] is False
@@ -469,9 +477,17 @@ def test_nothing_usable_is_saved_only_after_confirmation(actor):
         "address": "http://10.11.73.15:9090",
         "queries": [{"widget_key": "load", "query": "node_load1", "chart_type": "line"}],
     }
-    staged = _resolve(actor, "用这台 Prometheus 画负载", intent)
-    assert staged["action"] == "confirm"
+    offered = _resolve(actor, "用这台 Prometheus 画负载", intent)
+    assert offered["action"] == "offer"
+    assert offered["preview"] is None
+    assert offered["widgets"] == []
     assert DataSourceAPIModel.objects.count() == 0
+    declined = _resolve(actor, "确认", intent, offered["ledger"])
+    assert declined["action"] != "saved"
+    assert DataSourceAPIModel.objects.count() == 0
+    staged = _resolve(actor, "新增", intent, offered["ledger"])
+    assert staged["action"] == "confirm"
+    assert staged["widgets"] == []
 
     saved = _resolve(actor, "确认", intent, staged["ledger"])
     assert saved["action"] == "saved"
@@ -898,7 +914,7 @@ def test_later_confirmation_uses_this_conversation_when_the_ledger_is_omitted(ac
         assert "将修改本轮新建" in revised["message"]
 
         disk = _mysql_intent([_sql("disk", "SELECT disk FROM host")])
-        without_key = _resolve(actor, "再准备一条", disk)
+        without_key = _resolve(actor, "再新建一条", disk)
         dropped = _resolve(actor, "确认", disk, ledger="")
         assert dropped["action"] == "ask"
         assert DataSourceAPIModel.objects.count() == 1
@@ -906,7 +922,7 @@ def test_later_confirmation_uses_this_conversation_when_the_ledger_is_omitted(ac
         assert kept["action"] == "saved"
 
         third = _mysql_intent([_sql("net", "SELECT net FROM host")])
-        cancelled_plan = _resolve(actor, "准备第三条", third, conversation_key="conv-c")
+        cancelled_plan = _resolve(actor, "准备新建第三条", third, conversation_key="conv-c")
         assert cancelled_plan["action"] == "confirm"
         cancelled = _resolve(actor, "取消", third, ledger="", conversation_key="conv-c")
         assert cancelled["action"] == "cancelled"
@@ -915,7 +931,7 @@ def test_later_confirmation_uses_this_conversation_when_the_ledger_is_omitted(ac
         assert DataSourceAPIModel.objects.count() == 2
 
         fourth = _mysql_intent([_sql("io", "SELECT io FROM host")])
-        staged_bad = _resolve(actor, "准备第四条", fourth, conversation_key="conv-d")
+        staged_bad = _resolve(actor, "准备新建第四条", fourth, conversation_key="conv-d")
         assert staged_bad["action"] == "confirm"
         saved_bad = _resolve(actor, "确认", fourth, ledger="not-a-ledger", conversation_key="conv-d")
         assert saved_bad["action"] == "saved"
@@ -932,9 +948,9 @@ def test_conversation_state_wins_over_an_older_valid_ledger(actor):
     newer_intent = _mysql_intent([_sql("mem", "SELECT mem FROM host", ["mem"])])
     with override_settings(CACHES=_LOCMEM):
         cache.clear()
-        older = _resolve(actor, "先准备旧计划", older_intent, conversation_key="conv-a")
+        older = _resolve(actor, "先准备新建旧计划", older_intent, conversation_key="conv-a")
         assert older["action"] == "confirm"
-        newer = _resolve(actor, "换成较新的计划", newer_intent, conversation_key="conv-a")
+        newer = _resolve(actor, "换成新建的较新计划", newer_intent, conversation_key="conv-a")
         assert newer["action"] == "confirm"
 
         saved = _resolve(actor, "确认", newer_intent, ledger=older["ledger"], conversation_key="conv-a")
@@ -943,20 +959,20 @@ def test_conversation_state_wins_over_an_older_valid_ledger(actor):
         assert SECRET not in saved["message"]
 
         cancel_intent = _mysql_intent([_sql("disk", "SELECT disk FROM host")])
-        staged = _resolve(actor, "准备一条待取消", cancel_intent, conversation_key="conv-b")
+        staged = _resolve(actor, "准备新建一条待取消", cancel_intent, conversation_key="conv-b")
         cancelled = _resolve(actor, "取消", cancel_intent, conversation_key="conv-b")
         assert cancelled["action"] == "cancelled"
         replay = _resolve(actor, "确认", cancel_intent, ledger=staged["ledger"], conversation_key="conv-b")
         assert replay["action"] != "saved"
         assert DataSourceAPIModel.objects.count() == 1
 
-        solo = _resolve(actor, "没有会话键", cancel_intent)
+        solo = _resolve(actor, "没有会话键也要新建", cancel_intent)
         assert solo["action"] == "confirm"
         kept = _resolve(actor, "确认", cancel_intent, solo["ledger"])
         assert kept["action"] == "saved"
         assert DataSourceAPIModel.objects.get(pk=kept["widgets"][0]["dataSource"]).query_config["sql"] == "SELECT disk FROM host"
 
-        expired = _resolve(actor, "缓存清空后的计划", older_intent, conversation_key="conv-e")
+        expired = _resolve(actor, "缓存清空后仍要新建", older_intent, conversation_key="conv-e")
         assert expired["action"] == "confirm"
         cache.clear()
         missed = _resolve(actor, "确认", older_intent, ledger=expired["ledger"], conversation_key="conv-e")
@@ -978,7 +994,7 @@ def test_cancel_or_save_failure_does_not_bind_the_widget(actor):
 
     actor.is_superuser = False
     actor.permission = {}
-    denied_stage = _resolve(actor, "再准备一次", intent)
+    denied_stage = _resolve(actor, "再新建一次", intent)
     denied = _resolve(actor, "确认", intent, denied_stage["ledger"])
     assert denied["action"] == "save_failed"
     assert denied["widgets"] == []
@@ -1161,6 +1177,25 @@ def test_several_sources_list_name_and_query_until_one_is_chosen(actor):
 
 
 @pytest.mark.django_db
+def test_several_express_matches_wait_even_when_the_wording_misses_the_stored_query(actor):
+    connection = _connection(
+        "orders",
+        "mysql",
+        {"host": "10.1.1.1", "port": 3306, "database": "ops", "username": "reader", "password": "stored"},
+    )
+    first = _source(name="订单甲", source_type="mysql", connection=connection, query_config={"sql": "SELECT cpu FROM host"})
+    second = _source(name="订单乙", source_type="mysql", connection=connection, query_config={"sql": "SELECT cpu FROM host"})
+    intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
+    found = _resolve(actor, "SELECT memory FROM host 放到 10.9.9.9", intent)
+    assert found["action"] == "choose", found
+    assert found["widgets"] == []
+    assert "没有该数据源" not in found["message"]
+    assert "要新增" not in found["message"]
+    assert {item["id"] for item in found["choices"]} == {first.id, second.id}
+    assert DataSourceAPIModel.objects.count() == 2
+
+
+@pytest.mark.django_db
 def test_explicit_new_source_discloses_reusable_ones_first(actor):
     connection = _connection(
         "orders",
@@ -1189,9 +1224,13 @@ def test_explicit_new_source_discloses_reusable_ones_first(actor):
 def test_missing_pieces_are_asked_without_guessing(actor):
     no_password = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")], password="")
     asked = _resolve(actor, "连这台库", no_password)
-    assert asked["action"] == "ask"
-    assert asked["missing"] == ["password"]
+    assert asked["action"] == "offer", asked
+    assert asked["missing"] == []
+    assert "没有该数据源" in asked["message"]
     assert DataSourceAPIModel.objects.count() == 0
+    agreed = _resolve(actor, "新增", no_password, asked["ledger"])
+    assert agreed["action"] == "ask", agreed
+    assert agreed["missing"] == ["password"]
 
     no_sql = _mysql_intent([{"widget_key": "cpu", "chart_type": "single", "fields": ["cpu"]}])
     asked = _resolve(actor, "连这台库但没说 SQL", no_sql)
@@ -1305,6 +1344,157 @@ def test_bound_origin_facts_describe_the_source_without_secrets(actor):
     assert SECRET not in rendered
     assert "hidden" not in rendered
     assert "up" not in rendered
+
+
+@pytest.mark.django_db
+def test_agreeing_after_the_offer_previews_the_save_and_confirmation_saves(actor):
+    intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
+    offered = _resolve(actor, "按这个地址和查询搭盘", intent)
+    assert offered["action"] == "offer"
+    blocked = _resolve(actor, "确认", intent, offered["ledger"])
+    assert blocked["action"] == "ask", blocked
+    assert "没有待确认" in blocked["message"]
+    assert DataSourceAPIModel.objects.count() == 0
+    agreed = _resolve(actor, "同意", intent, offered["ledger"])
+    assert agreed["action"] == "confirm", agreed
+    assert agreed["widgets"] == []
+    assert agreed["preview"]["organization"] == TEAM
+    assert agreed["preview"]["sources"][0]["name"]
+    assert "name" not in agreed["missing"]
+    assert DataSourceAPIModel.objects.count() == 0
+    saved = _resolve(actor, "确认", intent, agreed["ledger"])
+    assert saved["action"] == "saved"
+    row = DataSourceAPIModel.objects.get(pk=saved["widgets"][0]["dataSource"])
+    assert row.groups == [TEAM]
+    assert list(row.tag.all()) == []
+
+
+@pytest.mark.django_db
+def test_exact_same_source_can_be_kept_when_the_user_still_says_use_existing(actor):
+    connection = _connection(
+        "orders",
+        "mysql",
+        {"host": "10.1.1.1", "port": 3306, "database": "ops", "username": "reader", "password": "stored"},
+    )
+    existing = _source(name="可复用订单", source_type="mysql", connection=connection, query_config={"sql": "SELECT cpu FROM host"})
+    intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")], force_new=True)
+    disclosed = _resolve(actor, "单独建一条", intent)
+    assert disclosed["action"] == "disclose", disclosed
+    assert disclosed["choices"][0]["id"] == existing.id
+    assert "完全相同" in disclosed["message"]
+    kept = _resolve(actor, "用已有的", intent, disclosed["ledger"])
+    assert kept["action"] == "reuse", kept
+    assert kept["widgets"][0]["dataSource"] == existing.id
+    assert DataSourceAPIModel.objects.count() == 1
+    assert DataConnection.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_missing_port_is_asked_before_claiming_the_source_is_absent(actor):
+    intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
+    intent["address"] = {"host": "10.1.1.1", "database": "ops"}
+    asked = _resolve(actor, "用 10.1.1.1 的 ops 库，SQL 是 SELECT cpu FROM host", intent)
+    assert asked["action"] == "ask", asked
+    assert asked["missing"] == ["port"]
+    assert "没有该数据源" not in asked["message"]
+    assert "要新增" not in asked["message"]
+    assert "3306" not in json.dumps(asked, ensure_ascii=False)
+    assert asked["preview"] is None
+    assert DataConnection.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_add_without_source_facts_keeps_asking_until_the_facts_arrive(actor):
+    asked = _resolve(actor, "新增", {})
+    assert asked["action"] == "ask", asked
+    assert asked["missing"] == ["source_type"]
+    assert "没有该数据源" not in asked["message"]
+    partial = {
+        "source_type": "mysql",
+        "address": {"host": "10.1.1.1", "database": "ops"},
+        "username": "reader",
+        "password": SECRET,
+        "queries": [{"widget_key": "cpu", "sql": "SELECT cpu FROM host", "chart_type": "single"}],
+    }
+    later = _resolve(actor, "主机 10.1.1.1，库 ops，SQL 是 SELECT cpu FROM host", partial, asked["ledger"])
+    assert later["action"] == "ask", later
+    assert later["missing"] == ["port"]
+    assert "没有该数据源" not in later["message"]
+    complete = {
+        **partial,
+        "address": {"host": "10.1.1.1", "port": 3306, "database": "ops"},
+    }
+    ready = _resolve(actor, "端口 3306", complete, later["ledger"])
+    assert ready["action"] == "confirm", ready
+    assert ready["preview"]["organization"] == TEAM
+    assert DataSourceAPIModel.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_vague_dashboard_does_not_ask_for_a_source_type(actor):
+    utterance = "搭建一个监控主机实例、状态、告警的仪表盘"
+    first = _resolve(actor, utterance, {})
+    assert first["action"] == "search", first
+    assert first["missing"] == []
+    assert first["widgets"] == []
+    assert "数据源类型" not in first["message"]
+    again = _resolve(actor, utterance, {"source_type": "mysql"}, first["ledger"])
+    assert again["action"] == "search", again
+    assert again["missing"] == []
+    typed = _resolve(actor, "用 PostgreSQL 的数据加一个表格", {"source_type": "postgresql"})
+    assert typed["action"] == "search", typed
+    assert DataSourceAPIModel.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_new_source_keeps_the_requested_chart_sql_fields_and_skips_unspecified_options(actor):
+    from apps.system_mgmt.models.network_white_list import NetworkWhiteList
+    from apps.system_mgmt.utils.network_whitelist_cache import invalidate_network_whitelist_cache
+
+    star = _mysql_intent([{"widget_key": "all", "sql": "SELECT * FROM host", "chart_type": "single"}])
+    _staged, saved_star = _confirm(actor, "新建一条", star)
+    star_row = DataSourceAPIModel.objects.get(pk=saved_star["widgets"][0]["dataSource"])
+    assert star_row.chart_type == ["single"]
+    assert star_row.field_schema == []
+    assert list(star_row.tag.all()) == []
+    star_config = decrypt_connection_config(star_row.connection.config)
+    assert star_config["port"] == 3306
+    assert set(star_config) == {"host", "port", "database", "username", "password"}
+
+    named = _mysql_intent([{"widget_key": "cpu", "sql": "SELECT cpu, mem FROM host", "chart_type": "single"}])
+    preview, saved_named = _confirm(actor, "再建一条", named)
+    named_row = DataSourceAPIModel.objects.get(pk=saved_named["widgets"][0]["dataSource"])
+    assert named_row.chart_type == ["single"]
+    assert [item["key"] for item in named_row.field_schema] == ["cpu", "mem"]
+    assert preview["preview"]["organization"] == TEAM
+    assert preview["preview"]["sources"][0]["chart_type"] == ["single"]
+    assert "line" not in named_row.chart_type
+
+    rest = {
+        "source_type": "rest_api",
+        "address": {"base_url": "http://10.2.2.2"},
+        "queries": [{"widget_key": "orders", "path": "/orders", "chart_type": "single"}],
+    }
+    _rest_preview, saved_rest = _confirm(actor, "新建一条", rest)
+    rest_row = DataSourceAPIModel.objects.get(pk=saved_rest["widgets"][0]["dataSource"])
+    assert rest_row.chart_type == ["single"]
+    assert rest_row.connection_overrides == {"path": "/orders"}
+    rest_config = decrypt_connection_config(rest_row.connection.config)
+    assert "method" not in rest_config
+    assert "timeout" not in rest_config
+
+    NetworkWhiteList.objects.create(network="10.11.73.0/24", enabled=True)
+    invalidate_network_whitelist_cache()
+    prometheus = {
+        "source_type": "prometheus",
+        "address": "http://10.11.73.15:9090",
+        "queries": [{"widget_key": "load", "query": "node_load1", "chart_type": "gauge"}],
+    }
+    _prom_preview, saved_prom = _confirm(actor, "新建一条", prometheus)
+    prom_row = DataSourceAPIModel.objects.get(pk=saved_prom["widgets"][0]["dataSource"])
+    assert prom_row.chart_type == ["gauge"]
+    _assert_prometheus_params_match_manual_defaults(prom_row.params)
+    assert prom_row.query_config in ({}, None)
 
 
 def pytest_generate_tests(metafunc):
