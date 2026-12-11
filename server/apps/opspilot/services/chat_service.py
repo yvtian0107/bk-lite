@@ -685,6 +685,8 @@ class ChatService:
         editing_dashboard_id = kwargs.get("editing_dashboard_id")
         if isinstance(editing_dashboard_id, int) and editing_dashboard_id > 0:
             extra_config["editing_dashboard_id"] = editing_dashboard_id
+        if kwargs.get("edit_state_too_long") is True:
+            extra_config["edit_state_too_long"] = True
 
         chat_kwargs.update({"tools_servers": tools})
         chat_kwargs.update({"extra_config": extra_config})

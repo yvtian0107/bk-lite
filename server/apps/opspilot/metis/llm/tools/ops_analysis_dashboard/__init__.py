@@ -584,6 +584,19 @@ def _editing_dashboard_id(config: RunnableConfig | None) -> int | None:
     return None
 
 
+def _edit_state_too_long(config: RunnableConfig | None) -> bool:
+    configurable = _configurable(config)
+    raw = configurable.get("edit_state_too_long")
+    if raw is None:
+        request = configurable.get("graph_request")
+        extra = getattr(request, "extra_config", None) if request is not None else None
+        if not isinstance(extra, dict):
+            extra = configurable.get("extra_config")
+        if isinstance(extra, dict):
+            raw = extra.get("edit_state_too_long")
+    return raw is True
+
+
 def _dashboard_instruction(config: RunnableConfig | None) -> str:
     from apps.operation_analysis.services.dashboard_proposal_service import classify_dashboard_request
     from apps.opspilot.metis.llm.tools.search_terms import user_message_from_config
@@ -1057,6 +1070,23 @@ _ORIGIN_HINTS = {
 }
 
 
+def _origin_hint(result: dict) -> str:
+    message = str(result.get("message") or "")
+    action = str(result.get("action") or "")
+    if action == "confirm" and "不会修改原来的数据源" in message:
+        return (
+            "把 message 原样告诉用户：这次不会修改原来的数据源，确认后另建一条。"
+            "不要说已经改好或将修改原来的数据源。不要把 ledger 读给用户。"
+            "可以调用 request_user_choice，question_type 用 confirm。用户没确认不要说已经保存。"
+        )
+    if action == "saved" and "原来的数据源没有修改" in message:
+        return (
+            "回复说明新数据源已保存，原来的数据源没有修改。不要说已经改好了原来那条，也不要只说操作成功。"
+            "用返回的 dataSource 调用 prepare_dashboard_proposal。页面取消只恢复画布，不会撤销这条新数据源。"
+        )
+    return _ORIGIN_HINTS.get(action) or ""
+
+
 @tool(
     description=(
         "决定仪表盘组件的数据从哪来。能用已有数据源就复用；查询写在组件参数上时只改组件。"
@@ -1068,7 +1098,7 @@ _ORIGIN_HINTS = {
         "不要修改内置数据源。地址被该类型现有保存校验拒绝时不要保存。凭据不要回显明文，也不要把 ledger 读给用户。"
         "intent 带 source_type、address、queries。queries 里写 widget_key 和 sql、body、path、query、time_range、step、rest_api、fields。"
         "用户选定后带 selected_source_id。仍要新建带 force_new。取不到数带 fetch_failed_source_id。"
-        "ledger 原样传回上一轮返回的 ledger。没有上一轮 ledger 时传空字符串，服务端按本会话保留待确认计划。"
+        "有会话时以服务端保存的本会话状态为准，传入的 ledger 不会覆盖它。没有会话键时 ledger 原样传回。"
         "不要把 ledger 读给用户。"
         "action 为 saved、reuse 或 revise_widget 后才用返回的 dataSource 调用 prepare_dashboard_proposal。"
         "cancelled 或 save_failed 时不要配上依赖这条数据源的组件。"
@@ -1091,13 +1121,14 @@ def resolve_dashboard_data_origin(intent: dict, ledger: str, config: RunnableCon
             user_info=caller,
             conversation_key=_conversation_key(config),
             editing_dashboard_id=_editing_dashboard_id(config),
+            edit_state_too_long=_edit_state_too_long(config),
         )
     except Exception as exc:
         _log_rpc_failure("resolve_dashboard_data_origin", exc)
         return _fail("数据来源没有决定，没有保存。")
     if not isinstance(result, dict):
         return _fail("数据来源没有决定，没有保存。")
-    hint = _ORIGIN_HINTS.get(str(result.get("action") or ""))
+    hint = _origin_hint(result)
     if result.get("action") in {"saved", "reuse", "revise_widget"}:
         return {"_next_step_hint": hint, **_ok(result)} if hint else _ok(result)
     notice = hint or "没有保存。"

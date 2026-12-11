@@ -1007,6 +1007,7 @@ def test_origin_tool_forwards_conversation_and_current_dashboard(monkeypatch):
     config = _config()
     config["configurable"]["conversation_key"] = "skill:session-1"
     config["configurable"]["editing_dashboard_id"] = 7
+    config["configurable"]["edit_state_too_long"] = True
     config["configurable"]["user_message"] = "确认"
     resolve_dashboard_data_origin.func({}, "", config)
 
@@ -1014,6 +1015,25 @@ def test_origin_tool_forwards_conversation_and_current_dashboard(monkeypatch):
     assert captured["kwargs"]["editing_dashboard_id"] == 7
     assert captured["kwargs"]["ledger"] == ""
     assert captured["kwargs"]["utterance"] == "确认"
+    assert captured["kwargs"]["edit_state_too_long"] is True
+
+
+def test_origin_hint_does_not_call_an_uncertain_fork_a_change_to_the_original(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import resolve_dashboard_data_origin
+
+    def fake(method, **kwargs):
+        return {
+            "action": "saved",
+            "message": "新数据源已保存，原来的数据源没有修改。当前仪表盘的编辑状态过长。",
+            "widgets": [{"dataSource": 9}],
+            "ledger": "signed",
+        }
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake)
+    result = resolve_dashboard_data_origin.func({}, "", _config())
+
+    assert "原来的数据源没有修改" in result["_next_step_hint"]
+    assert "不要说已经改好了原来那条" in result["_next_step_hint"]
 
 
 def test_tool_metadata_and_translations_are_registered():

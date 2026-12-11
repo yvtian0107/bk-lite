@@ -459,12 +459,68 @@ def test_another_saved_canvas_still_forks_beside_the_current_dashboard(actor, ca
     intent = _mysql_intent([_sql("mem", "SELECT mem FROM host", ["mem"])], fetch_failed_source_id=original.id)
     revised = _resolve(actor, "这条查不到，换成内存", intent, saved["ledger"], editing_dashboard_id=current.id)
     assert revised["action"] == "confirm"
-    assert "将修改本轮新建" not in revised["message"]
+    assert revised["message"] == "这条数据源不能原地修改。确认后在同一连接上另建一条，只配到这次的组件。"
+    assert "编辑状态过长" not in revised["message"]
     forked = _resolve(actor, "确认", intent, revised["ledger"], editing_dashboard_id=current.id)
     original.refresh_from_db()
     assert original.query_config["sql"] == "SELECT cpu FROM host"
     assert forked["action"] == "saved"
+    assert forked["message"] == "已保存。页面取消只恢复画布，不会撤销这些数据源。"
     assert forked["widgets"][0]["dataSource"] != original.id
+
+
+def _fork_after_fetch_failure(actor, *, edit_state_too_long=False):
+    _staged, saved = _confirm(actor, "先建一条", _mysql_intent([_sql("cpu", "SELECT cpu FROM host")]))
+    original = DataSourceAPIModel.objects.get(pk=saved["widgets"][0]["dataSource"])
+    Dashboard.objects.create(
+        name="可能是当前盘",
+        groups=[TEAM],
+        created_by="testuser",
+        view_sets=[{"valueConfig": {"dataSource": original.id}}],
+    )
+    intent = _mysql_intent([_sql("mem", "SELECT mem FROM host", ["mem"])], fetch_failed_source_id=original.id)
+    extra = {"edit_state_too_long": True} if edit_state_too_long else {}
+    revised = _resolve(actor, "这条查不到，换成内存", intent, saved["ledger"], **extra)
+    saved_again = _resolve(actor, "确认", intent, revised["ledger"])
+    return original, revised, saved_again
+
+
+@pytest.mark.django_db
+def test_too_long_edit_state_explains_why_a_new_source_is_forked(actor):
+    original, revised, saved = _fork_after_fetch_failure(actor, edit_state_too_long=True)
+
+    assert revised["action"] == "confirm"
+    assert "编辑状态过长" in revised["message"]
+    assert "无法确认是不是只有当前" in revised["message"]
+    assert "不会修改原来的数据源" in revised["message"]
+    assert "另建一条" in revised["message"]
+    assert saved["action"] == "saved"
+    assert saved["widgets"][0]["dataSource"] != original.id
+    assert "新数据源已保存" in saved["message"]
+    assert "原来的数据源没有修改" in saved["message"]
+    assert "编辑状态过长" in saved["message"]
+    assert "已经改好" not in saved["message"]
+    assert saved["message"] != "已保存。页面取消只恢复画布，不会撤销这些数据源。"
+    original.refresh_from_db()
+    assert original.query_config["sql"] == "SELECT cpu FROM host"
+
+
+@pytest.mark.django_db
+def test_missing_dashboard_id_without_too_long_does_not_claim_the_snapshot_is_too_long(actor):
+    original, revised, saved = _fork_after_fetch_failure(actor)
+
+    assert revised["action"] == "confirm"
+    assert "编辑状态过长" not in revised["message"]
+    assert "无法确认是不是只有当前" in revised["message"]
+    assert "不会修改原来的数据源" in revised["message"]
+    assert "另建一条" in revised["message"]
+    assert saved["action"] == "saved"
+    assert "新数据源已保存" in saved["message"]
+    assert "原来的数据源没有修改" in saved["message"]
+    assert "编辑状态过长" not in saved["message"]
+    assert "已经改好" not in saved["message"]
+    original.refresh_from_db()
+    assert original.query_config["sql"] == "SELECT cpu FROM host"
 
 
 @pytest.mark.django_db
@@ -613,6 +669,47 @@ def test_later_confirmation_uses_this_conversation_when_the_ledger_is_omitted(ac
         saved_bad = _resolve(actor, "确认", fourth, ledger="not-a-ledger", conversation_key="conv-d")
         assert saved_bad["action"] == "saved"
         assert DataSourceAPIModel.objects.count() == 3
+        cache.clear()
+
+
+@pytest.mark.django_db
+def test_conversation_state_wins_over_an_older_valid_ledger(actor):
+    from django.core.cache import cache
+    from django.test import override_settings
+
+    older_intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
+    newer_intent = _mysql_intent([_sql("mem", "SELECT mem FROM host", ["mem"])])
+    with override_settings(CACHES=_LOCMEM):
+        cache.clear()
+        older = _resolve(actor, "先准备旧计划", older_intent, conversation_key="conv-a")
+        assert older["action"] == "confirm"
+        newer = _resolve(actor, "换成较新的计划", newer_intent, conversation_key="conv-a")
+        assert newer["action"] == "confirm"
+
+        saved = _resolve(actor, "确认", newer_intent, ledger=older["ledger"], conversation_key="conv-a")
+        assert saved["action"] == "saved"
+        assert DataSourceAPIModel.objects.get(pk=saved["widgets"][0]["dataSource"]).query_config["sql"] == "SELECT mem FROM host"
+        assert SECRET not in saved["message"]
+
+        cancel_intent = _mysql_intent([_sql("disk", "SELECT disk FROM host")])
+        staged = _resolve(actor, "准备一条待取消", cancel_intent, conversation_key="conv-b")
+        cancelled = _resolve(actor, "取消", cancel_intent, conversation_key="conv-b")
+        assert cancelled["action"] == "cancelled"
+        replay = _resolve(actor, "确认", cancel_intent, ledger=staged["ledger"], conversation_key="conv-b")
+        assert replay["action"] != "saved"
+        assert DataSourceAPIModel.objects.count() == 1
+
+        solo = _resolve(actor, "没有会话键", cancel_intent)
+        assert solo["action"] == "confirm"
+        kept = _resolve(actor, "确认", cancel_intent, solo["ledger"])
+        assert kept["action"] == "saved"
+        assert DataSourceAPIModel.objects.get(pk=kept["widgets"][0]["dataSource"]).query_config["sql"] == "SELECT disk FROM host"
+
+        expired = _resolve(actor, "缓存清空后的计划", older_intent, conversation_key="conv-e")
+        assert expired["action"] == "confirm"
+        cache.clear()
+        missed = _resolve(actor, "确认", older_intent, ledger=expired["ledger"], conversation_key="conv-e")
+        assert missed["action"] != "saved"
         cache.clear()
 
 

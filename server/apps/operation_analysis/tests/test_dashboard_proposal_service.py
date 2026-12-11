@@ -2404,6 +2404,19 @@ def test_editing_dashboard_id_comes_only_from_the_edit_snapshot():
     unsaved = {"sections": [{"id": "dashboard-edit-state", "content": json.dumps({"dashboardId": "current", "layout": []})}]}
     assert editing_dashboard_id_from_page_context(unsaved) is None
 
+    from apps.operation_analysis.services.dashboard_proposal_service import edit_state_too_long_from_page_context
+
+    too_long = "仪表盘编辑配置过长，本轮无法安全搭盘。请先减少组件后再描述调整。"
+    assert edit_state_too_long_from_page_context({"sections": [{"id": "dashboard-edit-state", "content": too_long}]}) is True
+    assert edit_state_too_long_from_page_context(overflow) is False
+    assert edit_state_too_long_from_page_context(unsaved) is False
+    assert edit_state_too_long_from_page_context(short_list) is False
+    remembered = {}
+    _remember_dashboard_canvas(remembered, {"sections": [{"id": "dashboard-edit-state", "content": too_long}]})
+    assert remembered.get("edit_state_too_long") is True
+    assert "editing_dashboard_id" not in remembered
+    assert "dashboardId" not in remembered.get("dashboard_canvas", {})
+
 
 def test_canvas_targets_come_from_the_page_snapshot():
     from apps.operation_analysis.services.dashboard_proposal_service import dashboard_canvas_targets

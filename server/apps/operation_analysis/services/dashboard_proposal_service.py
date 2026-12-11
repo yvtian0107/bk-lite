@@ -3102,6 +3102,21 @@ def _targets_from_layout(layout) -> dict:
     return {"widgets": widgets, "groups": groups}
 
 
+_EDIT_STATE_TOO_LARGE = "仪表盘编辑配置过长，本轮无法安全搭盘。请先减少组件后再描述调整。"
+
+
+def edit_state_too_long_from_page_context(page_context) -> bool:
+    """快照被换成这条固定提示句时为真。缺编号、current 和短名单都不是过长。"""
+    if not isinstance(page_context, dict):
+        return False
+    for section in page_context.get("sections") or []:
+        if not isinstance(section, dict) or section.get("id") != "dashboard-edit-state":
+            continue
+        content = section.get("content")
+        return isinstance(content, str) and content.strip() == _EDIT_STATE_TOO_LARGE
+    return False
+
+
 def editing_dashboard_id_from_page_context(page_context) -> int | None:
     """当前已保存盘的编号。只读 dashboard-edit-state。短名单和过长提示句没有这个编号。"""
     snapshot = _canvas_from_section(page_context, "dashboard-edit-state")

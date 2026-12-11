@@ -119,16 +119,17 @@ def resolve_dashboard_data_origin(
     group_ids=None,
     conversation_key: str = "",
     editing_dashboard_id=None,
+    edit_state_too_long: bool = False,
 ) -> dict:
     text = user_utterance(utterance or "").strip()
     body = intent if isinstance(intent, dict) else {}
     conversation_key = str(conversation_key or "").strip()
     editing_dashboard_id = _positive_id(editing_dashboard_id)
-    token = str(ledger or "")
-    if conversation_key and not _ledger_binds(token, actor, team_id):
-        recalled = _recall_origin_state(conversation_key, actor, team_id)
-        if recalled:
-            token = recalled
+    edit_state_too_long = edit_state_too_long is True
+    if conversation_key:
+        token = _recall_origin_state(conversation_key, actor, team_id)
+    else:
+        token = str(ledger or "")
     state = _load_ledger(token, actor, team_id)
     if _is_cancel(text):
         state["staged"] = None
@@ -142,7 +143,7 @@ def resolve_dashboard_data_origin(
     elif not isinstance(intent, dict):
         result = _emit(state, actor, team_id, action="ask", message="数据来源说明必须是对象，没有保存。", missing=["source_type"])
     else:
-        result = _plan(text, body, state, actor, team_id, group_ids, editing_dashboard_id)
+        result = _plan(text, body, state, actor, team_id, group_ids, editing_dashboard_id, edit_state_too_long)
     return _finish_origin_state(result, conversation_key, actor, team_id)
 
 
@@ -151,23 +152,6 @@ def _origin_state_key(conversation_key: str, actor, team_id: int) -> str:
     domain = getattr(actor, "domain", "") or ""
     material = "\0".join((conversation_key, username, domain, str(int(team_id))))
     return f"{_ORIGIN_STATE_PREFIX}:{hashlib.sha256(material.encode()).hexdigest()}"
-
-
-def _ledger_binds(token: str, actor, team_id: int) -> bool:
-    if not token:
-        return False
-    try:
-        payload = signing.loads(str(token), salt=_LEDGER_SALT, max_age=_LEDGER_MAX_AGE)
-    except Exception as exc:
-        logger.warning("event=dashboard_origin_ledger_rejected failed_stage=ledger error_type=%s", type(exc).__name__)
-        return False
-    if not isinstance(payload, dict):
-        return False
-    return (
-        payload.get("user") == getattr(actor, "username", None)
-        and payload.get("domain") == getattr(actor, "domain", None)
-        and payload.get("team_id") == team_id
-    )
 
 
 def _remember_origin_state(conversation_key: str, actor, team_id: int, token: str) -> None:
@@ -228,7 +212,36 @@ def saved_canvas_uses_datasource(source_id: int, *, exclude_dashboard_id=None) -
     return False
 
 
-def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=None) -> dict:
+_FORK_MESSAGE = "这条数据源不能原地修改。确认后在同一连接上另建一条，只配到这次的组件。"
+_UNKNOWN_CURRENT_FORK_MESSAGE = "无法确认是不是只有当前这张盘在用这条数据源。这次不会修改原来的数据源，确认后会在同一连接上另建一条，配到这次的组件。"
+_TOO_LONG_FORK_MESSAGE = (
+    "当前仪表盘的编辑状态过长，无法确认是不是只有当前这张盘在用这条数据源。这次不会修改原来的数据源，确认后会在同一连接上另建一条，配到这次的组件。"
+)
+_SAVED_MESSAGE = "已保存。页面取消只恢复画布，不会撤销这些数据源。"
+_UNKNOWN_CURRENT_SAVED_MESSAGE = (
+    "新数据源已保存，原来的数据源没有修改。无法确认是不是只有当前这张盘在用原来的数据源。页面取消只恢复画布，不会撤销这条新数据源。"
+)
+_TOO_LONG_SAVED_MESSAGE = "新数据源已保存，原来的数据源没有修改。当前仪表盘的编辑状态过长，无法确认是不是只有当前这张盘在用原来的数据源。页面取消只恢复画布，不会撤销这条新数据源。"
+
+
+def _fork_message(reason) -> str:
+    if reason == "edit_state_too_long":
+        return _TOO_LONG_FORK_MESSAGE
+    if reason == "unknown_current_dashboard":
+        return _UNKNOWN_CURRENT_FORK_MESSAGE
+    return _FORK_MESSAGE
+
+
+def _saved_message(plan) -> str:
+    reason = plan.get("fork_reason") if isinstance(plan, dict) else None
+    if reason == "edit_state_too_long":
+        return _TOO_LONG_SAVED_MESSAGE
+    if reason == "unknown_current_dashboard":
+        return _UNKNOWN_CURRENT_SAVED_MESSAGE
+    return _SAVED_MESSAGE
+
+
+def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=None, edit_state_too_long=False) -> dict:
     secrets = _secrets(intent)
     source_type = str(intent.get("source_type") or "")
     if source_type == "excel" or source_type not in _SOURCE_TYPES:
@@ -276,6 +289,7 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
             secrets,
             failed_id,
             editing_dashboard_id,
+            edit_state_too_long,
         )
 
     grouped = []
@@ -363,7 +377,19 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
     )
 
 
-def _plan_revision(text, intent, queries, sources, state, actor, team_id, namespace, secrets, failed_id, editing_dashboard_id=None) -> dict:
+def _saved_screen_or_report_uses(source_id: int) -> bool:
+    from apps.operation_analysis.models.models import Report, Screen
+
+    for model in (Screen, Report):
+        for view_sets in model.objects.values_list("view_sets", flat=True).iterator():
+            if source_id in _collect_datasource_ids(view_sets):
+                return True
+    return False
+
+
+def _plan_revision(
+    text, intent, queries, sources, state, actor, team_id, namespace, secrets, failed_id, editing_dashboard_id=None, edit_state_too_long=False
+) -> dict:
     try:
         failed_id = int(failed_id)
     except (TypeError, ValueError):
@@ -386,7 +412,8 @@ def _plan_revision(text, intent, queries, sources, state, actor, team_id, namesp
         )
     created_here = source.id in set(state.get("created_source_ids") or [])
     exclusion = _positive_id(editing_dashboard_id)
-    if created_here and not source.is_build_in and not saved_canvas_uses_datasource(source.id, exclude_dashboard_id=exclusion):
+    referenced = saved_canvas_uses_datasource(source.id, exclude_dashboard_id=exclusion)
+    if created_here and not source.is_build_in and not referenced:
         plan = _stage_update(source, query)
         if exclusion is not None:
             plan["exclude_dashboard_id"] = exclusion
@@ -409,6 +436,10 @@ def _plan_revision(text, intent, queries, sources, state, actor, team_id, namesp
         namespace or _first_namespace(source),
         team_id,
     )
+    reason = None
+    if created_here and not source.is_build_in and exclusion is None and referenced and not _saved_screen_or_report_uses(source.id):
+        reason = "edit_state_too_long" if edit_state_too_long else "unknown_current_dashboard"
+        plan["fork_reason"] = reason
     state["staged"] = plan
     state["staged_utterance"] = text
     return _emit(
@@ -416,7 +447,7 @@ def _plan_revision(text, intent, queries, sources, state, actor, team_id, namesp
         actor,
         team_id,
         action="confirm",
-        message="这条数据源不能原地修改。确认后在同一连接上另建一条，只配到这次的组件。",
+        message=_fork_message(reason),
         preview=_preview(plan),
         secrets=secrets + _secrets(plan),
     )
@@ -453,7 +484,7 @@ def _commit(state, actor, team_id, editing_dashboard_id=None) -> dict:
         actor,
         team_id,
         action="saved",
-        message="已保存。页面取消只恢复画布，不会撤销这些数据源。",
+        message=_saved_message(plan),
         widgets=saved["widgets"],
         connections=saved["connections"],
         sources=saved["sources"],
