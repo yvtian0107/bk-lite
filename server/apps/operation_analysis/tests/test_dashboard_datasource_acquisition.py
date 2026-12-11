@@ -1686,6 +1686,120 @@ def test_empty_search_records_the_add_question(actor):
         cache.clear()
 
 
+_MYSQL_SPOKEN = (
+    "新增一个 MySQL 数据源，地址 127.0.0.1:3306，数据库 oa_accept，用户名 accept，SQL：" + _AMOUNT_SQL
+)
+
+
+def _amount_query(**extra):
+    return {"widget_key": "amount", "sql": _AMOUNT_SQL, "chart_type": "single", **extra}
+
+
+@pytest.mark.django_db
+def test_mysql_address_shapes_keep_a_stated_port(actor):
+    source = _empty_metric_source("MySQL测试", "mysql", 3306)
+    shapes = [
+        {"source_type": "mysql", "address": "127.0.0.1:3306", "database": "oa_accept", "username": "accept", "queries": [_amount_query()]},
+        {"source_type": "mysql", "address": "127.0.0.1", "port": "3306", "database": "oa_accept", "username": "accept", "queries": [_amount_query()]},
+        {
+            "source_type": "mysql",
+            "address": "127.0.0.1:3306",
+            "port": 3306,
+            "database": "oa_accept",
+            "username": "accept",
+            "queries": [_amount_query()],
+        },
+        {
+            "source_type": "mysql",
+            "host": "127.0.0.1",
+            "port": 3306,
+            "queries": [_amount_query(database="oa_accept", user="accept")],
+        },
+        {
+            "source_type": "mysql",
+            "address": {"host": "127.0.0.1", "port": 3306, "database": "oa_accept"},
+            "username": "accept",
+            "queries": [_amount_query()],
+        },
+        {
+            "source_type": "mysql",
+            "address": "127.0.0.1:3306/oa_accept",
+            "username": "accept",
+            "queries": [_amount_query()],
+        },
+    ]
+    for intent in shapes:
+        found = _resolve(actor, _MYSQL_SPOKEN, intent)
+        assert found["action"] == "disclose", found
+        assert found["missing"] == []
+        assert found["choices"][0]["id"] == source.id
+        assert found["choices"][0]["name"] == "MySQL测试"
+        assert "port" not in found["missing"]
+
+    postgres = _empty_metric_source("PostgreSQL测试", "postgresql", 5432)
+    spoken_pg = "新增一个 PostgreSQL 数据源，地址 127.0.0.1:5432，数据库 oa_accept，用户名 accept，SQL：" + _AMOUNT_SQL
+    found_pg = _resolve(
+        actor,
+        spoken_pg,
+        {"source_type": "postgresql", "address": "127.0.0.1:5432", "database": "oa_accept", "username": "accept", "queries": [_amount_query()]},
+    )
+    assert found_pg["action"] == "disclose", found_pg
+    assert found_pg["missing"] == []
+    assert found_pg["choices"][0]["id"] == postgres.id
+    assert found_pg["choices"][0]["name"] == "PostgreSQL测试"
+
+
+@pytest.mark.django_db
+def test_string_host_port_reaches_confirm_and_a_missing_port_is_still_asked(actor):
+    spoken = "新增一个 MySQL 数据源，地址 10.2.2.2:3306，数据库 app，用户名 reader，SQL：SELECT cpu FROM host"
+    intent = {
+        "source_type": "mysql",
+        "address": "10.2.2.2:3306",
+        "database": "app",
+        "username": "reader",
+        "password": SECRET,
+        "queries": [_sql("cpu", "SELECT cpu FROM host")],
+    }
+    staged = _resolve(actor, spoken, intent)
+    assert staged["action"] == "confirm", staged
+    assert staged["preview"]["connections"][0]["address"] == "10.2.2.2:3306/app"
+    assert staged["preview"]["connections"][0]["username"] == "reader"
+    other_user = _sql("cpu", "SELECT cpu FROM host")
+    other_user["user"] = "other"
+    preferred = _resolve(actor, spoken, {**intent, "queries": [other_user]})
+    assert preferred["action"] == "confirm", preferred
+    assert preferred["preview"]["connections"][0]["username"] == "reader"
+    query = _sql("cpu", "SELECT id FROM events")
+    query["user"] = "accept"
+    query["database"] = "events"
+    from_query = _resolve(
+        actor,
+        "新增一个 MySQL 数据源，地址 10.4.4.4:3306，数据库 events，用户名 accept，SQL：SELECT id FROM events",
+        {"source_type": "mysql", "address": "10.4.4.4:3306", "password": SECRET, "queries": [query]},
+    )
+    assert from_query["action"] == "confirm", from_query
+    assert from_query["preview"]["connections"][0]["address"] == "10.4.4.4:3306/events"
+    assert from_query["preview"]["connections"][0]["username"] == "accept"
+    assert DataSourceAPIModel.objects.count() == 0
+
+    missing_port = _resolve(
+        actor,
+        "用 10.1.1.1 的 ops 库，SQL 是 SELECT cpu FROM host",
+        {
+            "source_type": "mysql",
+            "address": "10.1.1.1",
+            "database": "ops",
+            "username": "reader",
+            "password": SECRET,
+            "queries": [_sql("cpu", "SELECT cpu FROM host")],
+        },
+    )
+    assert missing_port["action"] == "ask", missing_port
+    assert missing_port["missing"] == ["port"]
+    assert "3306" not in missing_port["message"]
+    assert "5432" not in missing_port["message"]
+
+
 def pytest_generate_tests(metafunc):
     if "canvas_model" in metafunc.fixturenames:
         metafunc.parametrize("canvas_model", [Dashboard, Screen, Report])

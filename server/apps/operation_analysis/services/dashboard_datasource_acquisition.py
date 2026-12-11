@@ -71,6 +71,7 @@ _OTHER_ADD_OBJECT_RE = re.compile(r"(?:新增|新建|添加)一[个条](?!数据
 _USE_EXISTING_RE = re.compile(r"用已有|用现有|用这个|用原来|不要新建|不新建|不用新建")
 _PHASES = {"offered", "accepted", "disclosed", "staged"}
 _DB_ADDRESS_RE = re.compile(r"^(?P<host>[^/:]+):(?P<port>\d+)/(?P<database>[^/]+)$")
+_HOST_PORT_RE = re.compile(r"^(?P<host>[^/:]+):(?P<port>\d+)$")
 _SELECT_RE = re.compile(r"select\s+(?P<cols>.+?)\s+from\s", re.I | re.S)
 _FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PROMETHEUS_FIELDS = (
@@ -1147,9 +1148,9 @@ def _create_missing(source_type, intent, queries, team_id) -> list[str]:
         existing = _find_connection(source_type, _intent_address_key(source_type, intent), team_id)
         address = _db_address(intent)
         if existing is None:
-            if not address.get("database") and not any(str(item.get("database") or "").strip() for item in queries):
+            if not address.get("database"):
                 missing.append("database")
-            if not str(intent.get("username") or "").strip():
+            if not _relational_username(intent):
                 missing.append("username")
             if not str(intent.get("password") or "").strip():
                 missing.append("password")
@@ -1485,7 +1486,7 @@ def _connection_config(source_type, intent, pending) -> dict:
             "host": address["host"],
             "port": int(address["port"]),
             "database": address["database"] or str(pending[0].get("database") or ""),
-            "username": intent.get("username"),
+            "username": _relational_username(intent),
             "password": intent.get("password"),
         }
     if source_type == "rest_api":
@@ -1843,6 +1844,26 @@ def _schema_names(source) -> list[str]:
     return names
 
 
+def _query_field(intent, key) -> str:
+    raw = intent.get("queries")
+    if not isinstance(raw, list):
+        return ""
+    for item in raw:
+        if isinstance(item, dict):
+            value = str(item.get(key) or "").strip()
+            if value:
+                return value
+    return ""
+
+
+def _relational_username(intent) -> str:
+    """用户名优先用意图顶层。顶层为空时，查询项里的 user 才算用户名。"""
+    named = str(intent.get("username") or "").strip()
+    if named:
+        return named
+    return _query_field(intent, "user")
+
+
 def _db_address(intent) -> dict:
     raw = intent.get("address")
     host = ""
@@ -1853,13 +1874,25 @@ def _db_address(intent) -> dict:
         port = raw.get("port")
         database = str(raw.get("database") or "").strip()
     elif isinstance(raw, str):
-        match = _DB_ADDRESS_RE.fullmatch(raw.strip())
+        text = raw.strip()
+        match = _DB_ADDRESS_RE.fullmatch(text)
         if match:
             host = match.group("host")
             port = int(match.group("port"))
             database = match.group("database")
         else:
-            host = raw.strip()
+            host_port = _HOST_PORT_RE.fullmatch(text)
+            if host_port:
+                host = host_port.group("host")
+                port = int(host_port.group("port"))
+            else:
+                host = text
+    if not host:
+        host = str(intent.get("host") or "").strip()
+    if port in (None, ""):
+        port = intent.get("port")
+    if not database:
+        database = str(intent.get("database") or "").strip() or _query_field(intent, "database")
     if port not in (None, ""):
         try:
             port = int(port)
