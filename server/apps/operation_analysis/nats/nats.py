@@ -135,7 +135,7 @@ def prepare_dashboard_proposal(proposal, team_id, user_info=None, utterance="", 
     def option_rows(source_id, source_ref, query):
         return load_declared_option_rows(source_id, source_ref, query, team_id=verified_team, user_info=identity)
 
-    return prepare(
+    prepared = prepare(
         body,
         list_visible_briefs(verified_team, group_ids),
         option_rows=option_rows,
@@ -143,6 +143,13 @@ def prepare_dashboard_proposal(proposal, team_id, user_info=None, utterance="", 
         canvas=canvas if isinstance(canvas, dict) else None,
         user_info=identity,
     )
+    if isinstance(prepared, dict) and prepared.get("ok") is True and isinstance(prepared.get("proposal"), dict):
+        from apps.operation_analysis.services.dashboard_datasource_acquisition import bound_origin_facts, proposal_source_ids
+
+        source_ids = proposal_source_ids(prepared["proposal"])
+        if source_ids:
+            prepared = {**prepared, "origins": bound_origin_facts(source_ids, group_ids)}
+    return prepared
 
 
 @nats_client.register

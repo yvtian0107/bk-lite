@@ -860,6 +860,81 @@ def test_catalog_includes_the_displayable_query(actor):
     assert SECRET not in json.dumps(brief, ensure_ascii=False)
 
 
+def test_bound_origin_facts_describe_the_source_without_secrets(actor):
+    from apps.operation_analysis.services.dashboard_datasource_acquisition import bound_origin_facts
+    from apps.operation_analysis.services.data_connection.config_crypto import encrypt_connection_config
+
+    postgres = _connection(
+        "pg-origin",
+        "postgresql",
+        encrypt_connection_config({"host": "localhost", "port": 5432, "database": "bk_lite", "username": "reader", "password": SECRET}),
+    )
+    source = _source(
+        name="叠加图验收",
+        source_type="postgresql",
+        connection=postgres,
+        connection_overrides={"database": "other_db"},
+        query_config={"sql": "SELECT month FROM oa_accept_overlay_chart"},
+    )
+    hidden = _source(name="别的组织", source_type="postgresql", connection=postgres, groups=[99], query_config={"sql": "SELECT secret FROM hidden"})
+    prometheus = _source(
+        name="prom-origin",
+        source_type="prometheus",
+        connection_config={"url": "http://127.0.0.1:9090", "password": SECRET},
+        params=[{"name": "query", "value": "up"}],
+    )
+    rest = _connection(
+        "rest-origin",
+        "rest_api",
+        encrypt_connection_config({"base_url": "https://api.example.com", "password": SECRET}),
+    )
+    rest_source = _source(
+        name="rest-origin",
+        source_type="rest_api",
+        connection=rest,
+        connection_overrides={"path": "/orders"},
+    )
+    elastic = _connection(
+        "es-origin",
+        "elasticsearch",
+        encrypt_connection_config({"url": "http://es.internal:9200", "password": SECRET}),
+    )
+    elastic_source = _source(
+        name="es-origin",
+        source_type="elasticsearch",
+        connection=elastic,
+        connection_overrides={"index": "logs"},
+        query_config={"body": {"query": {"match_all": {}}}},
+    )
+    namespace = NameSpace.objects.create(name="订单空间", namespace="orders", account="reader", password=SECRET, domain="nats.example")
+    nats = _source(name="nats-origin", source_type="nats", rest_api="orders.list")
+    nats.namespaces.add(namespace)
+    facts = bound_origin_facts([source.id, hidden.id, prometheus.id, rest_source.id, elastic_source.id, nats.id], [TEAM])
+
+    assert facts == [
+        {
+            "id": source.id,
+            "source_type": "postgresql",
+            "address": "localhost:5432/other_db",
+            "sql": "SELECT month FROM oa_accept_overlay_chart",
+        },
+        {"id": prometheus.id, "source_type": "prometheus", "address": "http://127.0.0.1:9090"},
+        {"id": rest_source.id, "source_type": "rest_api", "address": "https://api.example.com", "path": "/orders"},
+        {
+            "id": elastic_source.id,
+            "source_type": "elasticsearch",
+            "address": "http://es.internal:9200",
+            "index": "logs",
+            "body": '{"query":{"match_all":{}}}',
+        },
+        {"id": nats.id, "source_type": "nats", "rest_api": "orders.list", "namespaces": ["订单空间", "orders"]},
+    ]
+    rendered = json.dumps(facts, ensure_ascii=False)
+    assert SECRET not in rendered
+    assert "hidden" not in rendered
+    assert "up" not in rendered
+
+
 def pytest_generate_tests(metafunc):
     if "canvas_model" in metafunc.fixturenames:
         metafunc.parametrize("canvas_model", [Dashboard, Screen, Report])

@@ -1136,6 +1136,97 @@ def _visible_sources(group_ids):
     return DataSourceAPIModel.objects.filter(visible).select_related("connection").prefetch_related("namespaces").order_by("id")
 
 
+def proposal_source_ids(proposal) -> list[int]:
+    """方案里已经绑上的数据源编号。来源核对只用这些编号。"""
+    ids = []
+    if not isinstance(proposal, dict):
+        return ids
+    for item in proposal.get("layout") or []:
+        if not isinstance(item, dict):
+            continue
+        config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
+        candidates = [config.get("dataSource")]
+        for source in config.get("sources") or []:
+            if isinstance(source, dict):
+                candidates.append(source.get("dataSource"))
+        for raw in candidates:
+            number = _positive_id(raw)
+            if number is not None and number not in ids:
+                ids.append(number)
+    return ids
+
+
+def bound_origin_facts(source_ids, group_ids) -> list[dict]:
+    """给原话核对用的类型、地址和定义查询。不含凭据。"""
+    ids = []
+    for raw in source_ids or []:
+        number = _positive_id(raw)
+        if number is not None and number not in ids:
+            ids.append(number)
+    if not ids:
+        return []
+    return [_public_origin(source) for source in _visible_sources(group_ids).filter(id__in=ids)]
+
+
+def _stored_connection_config(source) -> dict:
+    if getattr(source, "connection_id", None) and getattr(source, "connection", None) is not None:
+        return _decrypt(source.connection.config or {})
+    return _decrypt(source.connection_config or {})
+
+
+def _public_origin(source) -> dict:
+    source_type = str(source.source_type or "")
+    overrides = source.connection_overrides if isinstance(source.connection_overrides, dict) else {}
+    query_config = source.query_config if isinstance(source.query_config, dict) else {}
+    fact = {"id": source.id, "source_type": source_type}
+    if source_type in {"mysql", "postgresql"}:
+        config = _stored_connection_config(source)
+        host = str(config.get("host") or "").strip()
+        port = config.get("port")
+        database = str(overrides.get("database") or config.get("database") or "").strip()
+        if host and port not in (None, ""):
+            fact["address"] = f"{host}:{port}/{database}" if database else f"{host}:{port}"
+        sql = str(query_config.get("sql") or "").strip()
+        if sql:
+            fact["sql"] = sql
+    elif source_type == "prometheus":
+        url = str((source.connection_config or {}).get("url") or "").strip()
+        if url:
+            fact["address"] = url
+    elif source_type == "rest_api":
+        config = _stored_connection_config(source)
+        url = str(config.get("base_url") or config.get("url") or "").strip()
+        if url:
+            fact["address"] = url
+        path = str(overrides.get("path") or "").strip()
+        if path:
+            fact["path"] = path
+    elif source_type == "elasticsearch":
+        config = _stored_connection_config(source)
+        url = str(config.get("url") or "").strip()
+        if url:
+            fact["address"] = url
+        index = str(overrides.get("index") or config.get("index") or "").strip()
+        if index:
+            fact["index"] = index
+        body = query_config.get("body")
+        if isinstance(body, (dict, list)) and body:
+            fact["body"] = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    elif source_type == "nats":
+        rest_api = str(source.rest_api or "").strip()
+        if rest_api:
+            fact["rest_api"] = rest_api
+        names = []
+        for item in source.namespaces.all():
+            for value in (item.name, item.namespace):
+                text = str(value or "").strip()
+                if text and text not in names:
+                    names.append(text)
+        if names:
+            fact["namespaces"] = names
+    return fact
+
+
 def _find_connection(source_type, key, team_id):
     from apps.core.utils.viewset_utils import build_json_membership_query
     from apps.operation_analysis.models.datasource_models import DataConnection

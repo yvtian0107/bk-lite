@@ -684,9 +684,238 @@ def _expected_in_view(expected, field: str | None, proposal: dict) -> bool:
     return any(_same_value(expected, item) for item in pool)
 
 
-def _complaint_blocks(item: dict, proposal: dict) -> bool:
+_TYPE_RE = re.compile(
+    r"postgresql|postgres|mysql|rest[_\s-]?api|(?<![A-Za-z])rest(?![A-Za-z])|elasticsearch|elastic|prometheus|(?<![A-Za-z])nats(?![A-Za-z])",
+    re.I,
+)
+_WIDGET_DEMAND_RE = re.compile(r"高度|宽度|个单位|占满|分组|标题|右轴|柱状|折线|饼图|表格|雷达|排行|单值|字段|图表类型")
+_PROM_PARAM_RE = re.compile(r"查询|时间范围|步长|time_range|(?<![A-Za-z])step(?![A-Za-z])", re.I)
+_SQL_RE = re.compile(r"select\b[\s\S]+", re.I)
+_DB_ADDR_RE = re.compile(r"(?P<host>[A-Za-z0-9_.-]+):(?P<port>\d+)/(?P<database>[A-Za-z0-9_.-]+)")
+_URL_RE = re.compile(r"https?://[^\s，,。；;]+", re.I)
+
+
+def _canonical_type(token: str) -> str:
+    compact = re.sub(r"[\s_-]+", "", token.casefold())
+    if compact in {"rest", "restapi"}:
+        return "rest_api"
+    if compact == "postgres":
+        return "postgresql"
+    if compact == "elastic":
+        return "elasticsearch"
+    return compact
+
+
+def _named_types(quote: str) -> set[str]:
+    return {_canonical_type(match.group(0)) for match in _TYPE_RE.finditer(quote)}
+
+
+def _norm_origin_sql(sql: str) -> str:
+    return re.sub(r"\s+", " ", str(sql or "").strip()).casefold()
+
+
+def _extracted_sql(quote: str) -> str:
+    match = _SQL_RE.search(quote)
+    if not match:
+        return ""
+    return match.group(0).strip().rstrip("。；;")
+
+
+def _db_address_facts(text: str) -> list[tuple[str, int, str]]:
+    facts = []
+    for match in _DB_ADDR_RE.finditer(str(text or "")):
+        facts.append((match.group("host").casefold(), int(match.group("port")), match.group("database").casefold()))
+    return facts
+
+
+def _has_widget_demand(quote: str, origins: list[dict]) -> bool:
+    if _WIDGET_DEMAND_RE.search(quote):
+        return True
+    named = _named_types(quote)
+    prometheus = "prometheus" in named or (not named and origins and all(item.get("source_type") == "prometheus" for item in origins))
+    return bool(prometheus and _PROM_PARAM_RE.search(quote))
+
+
+def _has_origin_signal(quote: str) -> bool:
+    if _named_types(quote) or _extracted_sql(quote) or _db_address_facts(quote) or _URL_RE.search(quote):
+        return True
+    if "查询" in quote and _extracted_json(quote):
+        return True
+    return bool(re.search(r"地址|路径|索引|接口|命名空间", quote))
+
+
+def _origin_matches(quote: str, origin: dict) -> bool:
+    source_type = str(origin.get("source_type") or "")
+    named = _named_types(quote)
+    if named and source_type not in named:
+        return False
+    saw = bool(named)
+    if source_type in {"mysql", "postgresql"}:
+        addresses = _db_address_facts(quote)
+        if addresses:
+            saw = True
+            own = _db_address_facts(str(origin.get("address") or ""))
+            if not own or any(item != own[0] for item in addresses):
+                return False
+        sql = _extracted_sql(quote)
+        if sql:
+            saw = True
+            quoted = _norm_origin_sql(sql)
+            owned = _norm_origin_sql(origin.get("sql") or "")
+            # 核对只保留原话前 80 字。被截断的定义 SQL 仍算同一条，短片段必须整句相同。
+            if quoted != owned and not (len(quote) >= 80 and owned.startswith(quoted)):
+                return False
+        return saw
+    if source_type == "prometheus":
+        return _address_matches(quote, str(origin.get("address") or ""))
+    if source_type == "rest_api":
+        return _service_origin_matches(quote, origin, path_label="路径", path_key="path")
+    if source_type == "elasticsearch":
+        return _search_origin_matches(quote, origin)
+    if source_type == "nats":
+        return _nats_origin_matches(quote, origin)
+    return False
+
+
+def _endpoint(value: str):
+    from urllib.parse import urlsplit
+
+    raw = str(value or "").strip().rstrip("。；;,，")
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    parts = urlsplit(raw)
+    host = (parts.hostname or "").lower()
+    if not host:
+        return None
+    port = parts.port
+    if port is None:
+        port = 443 if parts.scheme.lower() == "https" else 80
+    return host, port
+
+
+def _quote_endpoints(quote: str) -> list[tuple[str, int]]:
+    found = []
+    for match in _URL_RE.finditer(quote):
+        item = _endpoint(match.group(0))
+        if item:
+            found.append(item)
+    return found
+
+
+def _address_matches(quote: str, address: str) -> bool:
+    own = _endpoint(address)
+    endpoints = _quote_endpoints(quote)
+    if own is None or not endpoints:
+        return False
+    return any(item == own for item in endpoints)
+
+
+def _labeled_value(quote: str, label: str) -> str:
+    match = re.search(rf"{label}\s*(\S+)", quote)
+    if not match:
+        return ""
+    return match.group(1).rstrip("，,。；;")
+
+
+def _norm_path(value: str) -> str:
+    text = str(value or "").strip()
+    if text and not text.startswith("/"):
+        text = f"/{text}"
+    return text.rstrip("/") or "/"
+
+
+def _service_origin_matches(quote: str, origin: dict, *, path_label: str, path_key: str) -> bool:
+    named = _named_types(quote)
+    saw = bool(named)
+    if _URL_RE.search(quote):
+        if not _address_matches(quote, str(origin.get("address") or "")):
+            return False
+        saw = True
+    path = _labeled_value(quote, path_label)
+    if path:
+        if _norm_path(path) != _norm_path(origin.get(path_key) or ""):
+            return False
+        saw = True
+    return saw
+
+
+def _compact_json(value) -> str:
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return re.sub(r"\s+", "", text)
+    return json.dumps(parsed, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _extracted_json(quote: str) -> str:
+    start = quote.find("{")
+    end = quote.rfind("}")
+    if start < 0 or end <= start:
+        return ""
+    return quote[start : end + 1]
+
+
+def _search_origin_matches(quote: str, origin: dict) -> bool:
+    saw = bool(_named_types(quote))
+    if _URL_RE.search(quote):
+        if not _address_matches(quote, str(origin.get("address") or "")):
+            return False
+        saw = True
+    index = _labeled_value(quote, "索引")
+    if index:
+        if index != str(origin.get("index") or ""):
+            return False
+        saw = True
+    body = _extracted_json(quote)
+    if body:
+        owned = _compact_json(origin.get("body") or "")
+        if not owned or _compact_json(body) != owned:
+            return False
+        saw = True
+    return saw
+
+
+def _nats_origin_matches(quote: str, origin: dict) -> bool:
+    saw = bool(_named_types(quote))
+    interface = _labeled_value(quote, "接口")
+    if interface:
+        if interface != str(origin.get("rest_api") or ""):
+            return False
+        saw = True
+    namespace = _labeled_value(quote, "命名空间")
+    if namespace:
+        names = {str(item) for item in origin.get("namespaces") or [] if item not in (None, "")}
+        if namespace not in names:
+            return False
+        saw = True
+    return saw
+
+
+def _origin_quote_status(quote: str, origins: list) -> str:
+    """match 表示这句只说来源，且和所绑数据源一致。conflict 是来源对不上。其余交给组件核对。"""
+    usable = [item for item in origins or [] if isinstance(item, dict)]
+    if not usable or _has_widget_demand(quote, usable) or not _has_origin_signal(quote):
+        return "ignore"
+    if any(_origin_matches(quote, item) for item in usable):
+        return "match"
+    return "conflict"
+
+
+def _complaint_blocks(item: dict, proposal: dict, origins=None) -> bool:
     """说不清缺哪个值时不拦截。数字对不上，或点名的值确实不在方案里，才拦截。"""
     quote = str(item.get("quote") or "")
+    origin_status = _origin_quote_status(quote, origins or [])
+    if origin_status == "match":
+        return False
+    if origin_status == "conflict":
+        return True
     if _size_quote_status(quote, proposal) == "match" or _full_width_quote_status(quote, proposal) == "match":
         return False
     expected = item.get("expected")
@@ -695,16 +924,16 @@ def _complaint_blocks(item: dict, proposal: dict) -> bool:
     return _size_quote_status(quote, proposal) == "conflict" or _full_width_quote_status(quote, proposal) == "conflict"
 
 
-def _drop_satisfied_quotes(parsed: dict, proposal: dict) -> dict:
+def _drop_satisfied_quotes(parsed: dict, proposal: dict, origins=None) -> dict:
     if parsed.get("covered") is True:
         return parsed
-    missing = [item["quote"] for item in parsed.get("missing") or [] if _complaint_blocks(item, proposal)]
+    missing = [item["quote"] for item in parsed.get("missing") or [] if _complaint_blocks(item, proposal, origins)]
     if not missing:
         return {"covered": True, "missing": [], "ask_user": False}
     return {**parsed, "missing": missing}
 
 
-def _instruction_coverage(message: str, proposal: dict, config: RunnableConfig | None) -> dict | None:
+def _instruction_coverage(message: str, proposal: dict, config: RunnableConfig | None, origins=None) -> dict | None:
     """原话里的要求有没有写进方案。没有模型时无法对照，返回 None，调用方沿用合法性结果。"""
     text = str(message or "").strip()
     configurable = config.get("configurable") if isinstance(config, dict) else {}
@@ -721,7 +950,12 @@ def _instruction_coverage(message: str, proposal: dict, config: RunnableConfig |
         "missing 里每一项是对象。quote 必须是用户原话里的连续片段。expected 是方案里应该出现的数字、true/false 或字段名，不要把原话再写进 expected。\n"
         "方案里已经有 expected，就不要放进 missing。说不清方案里缺哪个值时，不要放进 missing。能写进方案的不要问用户，ask_user 为 false。\n"
         "只有原话本身有多种解法、方案和原话都无法选定某一项时，ask_user 才为 true。\n"
+        "所绑数据源的类型、地址，以及定义上的 SQL、路径、索引、接口、命名空间列在来源里。"
+        "这些和来源对得上时不要放进 missing。对不上仍要放进 missing。"
+        "图表类型、字段、尺寸，以及 Prometheus 写在组件参数上的查询、时间范围、步长，仍按方案核对。"
+        "同一句里还有组件配置时，不要因为来源对得上就当成整句已经满足。\n"
         '只输出 JSON：{"covered": true} 或 {"covered": false, "missing": [{"quote": "原话片段", "expected": 40}], "ask_user": false}\n\n'
+        f"来源：\n{json.dumps(origins or [], ensure_ascii=False, default=str)}\n\n"
         f"用户原话：\n{text}\n\n方案：\n{view}"
     )
     try:
@@ -738,7 +972,7 @@ def _instruction_coverage(message: str, proposal: dict, config: RunnableConfig |
     parsed = _parse_coverage(raw, text)
     if parsed is None:
         return None
-    return _drop_satisfied_quotes(parsed, proposal)
+    return _drop_satisfied_quotes(parsed, proposal, origins)
 
 
 def _instruction_gap_hint(result: dict) -> str:
@@ -1023,12 +1257,15 @@ def prepare_dashboard_proposal(
         return _fail("运营分析返回了无效的校验结果")
 
     prepared = result.get("proposal")
+    origins = result.get("origins") if isinstance(result.get("origins"), list) else []
     if result.get("ok") is True and isinstance(prepared, dict):
-        coverage = _instruction_coverage(_dashboard_instruction(config), prepared, config)
+        coverage = _instruction_coverage(_dashboard_instruction(config), prepared, config, origins)
         if coverage and coverage.get("covered") is False:
             reason = "instruction_unclear" if coverage.get("ask_user") else "instruction_gap"
             result = {"ok": False, "reason": reason, "pending": [{"missing": coverage["missing"]}]}
             prepared = None
+    if isinstance(result, dict):
+        result.pop("origins", None)
     if result.get("ok") is True and isinstance(prepared, dict):
         value = {"dashboardId": target_dashboard_id, "proposal": prepared}
         if result.get("skipped"):

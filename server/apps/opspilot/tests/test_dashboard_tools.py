@@ -376,6 +376,268 @@ def test_named_missing_value_still_blocks(monkeypatch):
     assert "pageAction" not in result["data"]
 
 
+_OVERLAY_SQL = (
+    'SELECT month AS "月份", month_label AS "月份名称", new_tickets AS "新建工单数", '
+    'service_desk AS "服务台处理", product_bugs AS "产品缺陷", dev_fixes AS "开发修复" '
+    "FROM oa_accept_overlay_chart ORDER BY month"
+)
+_POSTGRES_ORIGIN_SENTENCE = f"加一个柱状图，用 PostgreSQL，地址 localhost:5432/bk_lite，SQL 用：{_OVERLAY_SQL}"
+
+
+def _bar_on_source(source_id):
+    proposal = _legal_line()
+    proposal["layout"][0]["valueConfig"]["chartType"] = "bar"
+    proposal["layout"][0]["valueConfig"]["dataSource"] = source_id
+    return proposal
+
+
+def _postgres_origin(source_id, *, address="localhost:5432/bk_lite", sql=None):
+    return {"id": source_id, "source_type": "postgresql", "address": address, "sql": _OVERLAY_SQL if sql is None else sql}
+
+
+def test_matching_postgres_origin_is_not_a_widget_gap(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = _bar_on_source(224)
+    config = _instruction_config()
+    config["configurable"]["user_message"] = _POSTGRES_ORIGIN_SENTENCE
+    request = _JudgeRequest()
+    request.user_message = _POSTGRES_ORIGIN_SENTENCE
+    request.graph_user_message = _POSTGRES_ORIGIN_SENTENCE
+    config["configurable"]["graph_request"] = request
+
+    def fake_judge(judge_request, prompt):
+        return json.dumps(
+            {
+                "covered": False,
+                "missing": [
+                    {"quote": "用 PostgreSQL，地址 localhost:5432/bk_lite", "expected": "localhost:5432/bk_lite"},
+                    {"quote": _OVERLAY_SQL, "expected": _OVERLAY_SQL},
+                ],
+                "ask_user": False,
+            },
+            ensure_ascii=False,
+        )
+
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {"ok": True, "proposal": proposal, "origins": [_postgres_origin(224)]},
+    )
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage", fake_judge)
+    result = prepare_dashboard_proposal.func(proposal, "current", config)
+
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"].get("reason") != "instruction_gap"
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        _postgres_origin(224, address="localhost:5432/other_db"),
+        _postgres_origin(224, sql="SELECT id FROM other_table"),
+    ],
+)
+def test_different_sql_or_address_still_blocks(monkeypatch, origin):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = _bar_on_source(224)
+    config = _instruction_config()
+    config["configurable"]["user_message"] = _POSTGRES_ORIGIN_SENTENCE
+    request = _JudgeRequest()
+    request.user_message = _POSTGRES_ORIGIN_SENTENCE
+    request.graph_user_message = _POSTGRES_ORIGIN_SENTENCE
+    config["configurable"]["graph_request"] = request
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {"ok": True, "proposal": proposal, "origins": [origin]},
+    )
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage",
+        lambda judge_request, prompt: json.dumps(
+            {
+                "covered": False,
+                "missing": [
+                    {"quote": "用 PostgreSQL，地址 localhost:5432/bk_lite", "expected": "localhost:5432/bk_lite"},
+                    {"quote": _OVERLAY_SQL, "expected": _OVERLAY_SQL},
+                ],
+                "ask_user": False,
+            },
+            ensure_ascii=False,
+        ),
+    )
+    result = prepare_dashboard_proposal.func(proposal, "current", config)
+
+    assert result["data"]["reason"] == "instruction_gap"
+    assert "pageAction" not in result["data"]
+
+
+def test_named_height_or_chart_type_still_blocks_when_origin_matches(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = _bar_on_source(224)
+    proposal["layout"][0]["valueConfig"]["chartType"] = "line"
+    sentence = "加一个柱状图，用 PostgreSQL，地址 localhost:5432/bk_lite，高度用 8"
+    config = _instruction_config()
+    config["configurable"]["user_message"] = sentence
+    request = _JudgeRequest()
+    request.user_message = sentence
+    request.graph_user_message = sentence
+    config["configurable"]["graph_request"] = request
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {"ok": True, "proposal": proposal, "origins": [_postgres_origin(224)]},
+    )
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage",
+        lambda judge_request, prompt: json.dumps(
+            {
+                "covered": False,
+                "missing": [
+                    {"quote": "柱状图", "expected": "bar"},
+                    {"quote": "高度用 8", "expected": 8},
+                    {"quote": "用 PostgreSQL，地址 localhost:5432/bk_lite，高度用 8", "expected": 8},
+                ],
+                "ask_user": False,
+            },
+            ensure_ascii=False,
+        ),
+    )
+    result = prepare_dashboard_proposal.func(proposal, "current", config)
+
+    assert result["data"]["reason"] == "instruction_gap"
+    missing = result["data"]["pending"][0]["missing"]
+    assert "柱状图" in missing
+    assert "高度用 8" in missing
+    assert "用 PostgreSQL，地址 localhost:5432/bk_lite，高度用 8" in missing
+
+
+def _coverage_result(monkeypatch, proposal, sentence, origins, missing, *, current=None, history=None):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    spoken = current if current is not None else sentence
+    config = _instruction_config()
+    config["configurable"]["user_message"] = spoken
+    request = _JudgeRequest()
+    request.user_message = spoken
+    request.graph_user_message = spoken
+    if history is not None:
+        request.chat_history = history
+    config["configurable"]["graph_request"] = request
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {"ok": True, "proposal": proposal, "origins": origins},
+    )
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage",
+        lambda judge_request, prompt: json.dumps({"covered": False, "missing": missing, "ask_user": False}, ensure_ascii=False),
+    )
+    return prepare_dashboard_proposal.func(proposal, "current", config)
+
+
+@pytest.mark.parametrize("current", ["确认", "1", "第一个"])
+def test_earlier_origin_sentence_is_satisfied_on_a_later_turn(monkeypatch, current):
+    result = _coverage_result(
+        monkeypatch,
+        _bar_on_source(224),
+        _POSTGRES_ORIGIN_SENTENCE,
+        [_postgres_origin(224)],
+        [
+            {"quote": "用 PostgreSQL，地址 localhost:5432/bk_lite", "expected": "localhost:5432/bk_lite"},
+            {"quote": _OVERLAY_SQL, "expected": _OVERLAY_SQL},
+        ],
+        current=current,
+        history=[{"event": "user", "message": _POSTGRES_ORIGIN_SENTENCE}],
+    )
+
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+
+
+def test_prometheus_address_does_not_block_but_a_missing_query_does(monkeypatch):
+    proposal = _bar_on_source(9)
+    sentence = "用 Prometheus，地址 http://127.0.0.1:9090，查询 rate(node_cpu)"
+    result = _coverage_result(
+        monkeypatch,
+        proposal,
+        sentence,
+        [{"id": 9, "source_type": "prometheus", "address": "http://127.0.0.1:9090"}],
+        [
+            {"quote": "地址 http://127.0.0.1:9090", "expected": "http://127.0.0.1:9090"},
+            {"quote": "查询 rate(node_cpu)", "expected": "rate(node_cpu)"},
+        ],
+    )
+
+    assert result["data"]["reason"] == "instruction_gap"
+    missing = result["data"]["pending"][0]["missing"]
+    assert missing == ["查询 rate(node_cpu)"]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "origin", "quotes"),
+    [
+        (
+            "用 MySQL，地址 10.0.0.8:3306/app，SQL 用：SELECT id FROM tickets",
+            {"id": 2, "source_type": "mysql", "address": "10.0.0.8:3306/app", "sql": "SELECT id FROM tickets"},
+            [
+                {"quote": "用 MySQL，地址 10.0.0.8:3306/app", "expected": "10.0.0.8:3306/app"},
+                {"quote": "SELECT id FROM tickets", "expected": "SELECT id FROM tickets"},
+            ],
+        ),
+        (
+            "用 REST，地址 https://api.example.com，路径 /orders",
+            {"id": 3, "source_type": "rest_api", "address": "https://api.example.com", "path": "/orders"},
+            [
+                {"quote": "用 REST，地址 https://api.example.com", "expected": "https://api.example.com"},
+                {"quote": "路径 /orders", "expected": "/orders"},
+            ],
+        ),
+        (
+            '用 Elasticsearch，地址 http://es.internal:9200，索引 logs，查询内容 {"query":{"match_all":{}}}',
+            {
+                "id": 4,
+                "source_type": "elasticsearch",
+                "address": "http://es.internal:9200",
+                "index": "logs",
+                "body": '{"query":{"match_all":{}}}',
+            },
+            [
+                {"quote": "地址 http://es.internal:9200", "expected": "http://es.internal:9200"},
+                {"quote": "索引 logs", "expected": "logs"},
+                {"quote": '查询内容 {"query":{"match_all":{}}}', "expected": '{"query":{"match_all":{}}}'},
+            ],
+        ),
+        (
+            "接 NATS，接口 orders.list，命名空间 订单空间",
+            {"id": 5, "source_type": "nats", "rest_api": "orders.list", "namespaces": ["订单空间", "orders"]},
+            [
+                {"quote": "接口 orders.list", "expected": "orders.list"},
+                {"quote": "命名空间 订单空间", "expected": "订单空间"},
+            ],
+        ),
+    ],
+)
+def test_matching_origin_facts_are_not_widget_gaps(monkeypatch, sentence, origin, quotes):
+    result = _coverage_result(monkeypatch, _bar_on_source(origin["id"]), sentence, [origin], quotes)
+
+    assert result["data"]["ok"] is True
+    assert "origins" not in result["data"]
+
+
+def test_mismatched_rest_path_namespace_or_index_still_blocks(monkeypatch):
+    sentence = "用 REST，地址 https://api.example.com，路径 /orders"
+    result = _coverage_result(
+        monkeypatch,
+        _bar_on_source(3),
+        sentence,
+        [{"id": 3, "source_type": "rest_api", "address": "https://api.example.com", "path": "/other"}],
+        [{"quote": "路径 /orders", "expected": "/orders"}],
+    )
+
+    assert result["data"]["reason"] == "instruction_gap"
+    assert result["data"]["pending"][0]["missing"] == ["路径 /orders"]
+
+
 def test_choice_reply_is_checked_against_the_original_dashboard_sentence(monkeypatch):
     from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
 
