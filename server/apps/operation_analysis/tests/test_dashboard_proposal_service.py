@@ -160,6 +160,57 @@ def test_prepare_keeps_organization_control_and_declared_option_source():
     assert prepared["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"][0]["inputConfig"]["optionsSource"]["sourceRef"]["type"] == "rest_api"
 
 
+def test_named_nats_interface_is_not_crowded_out():
+    others = [
+        {
+            "id": 100 + index,
+            "name": f"NATS告警{index}",
+            "chart_type": ["line"],
+            "tags": ["告警"],
+            "fields": [{"name": "count", "title": "数量"}],
+            "rest_api": f"alert/other_{index}",
+            "namespaces": ["默认命名空间"],
+        }
+        for index in range(6)
+    ]
+    same_api = [
+        {
+            "id": 10,
+            "name": "近7日告警等级趋势",
+            "chart_type": ["line"],
+            "fields": [{"name": "level", "title": "等级"}],
+            "rest_api": "alert/get_alert_level_trend",
+            "namespaces": ["默认命名空间", "bklite"],
+        },
+        {
+            "id": 39,
+            "name": "告警等级趋势",
+            "chart_type": ["line"],
+            "fields": [{"name": "level", "title": "等级"}],
+            "rest_api": "alert/get_alert_level_trend",
+            "namespaces": ["默认命名空间", "bklite"],
+        },
+    ]
+    other_namespace = {
+        "id": 40,
+        "name": "别的空间趋势",
+        "chart_type": ["line"],
+        "fields": [{"name": "level", "title": "等级"}],
+        "rest_api": "alert/get_alert_level_trend",
+        "namespaces": ["订单空间"],
+    }
+    found = search_briefs(
+        [{"keyword": "NATS", "purpose": "visualization"}],
+        others + [other_namespace, *same_api],
+        utterance="加一个折线图，用 NATS，默认命名空间，接口 alert/get_alert_level_trend",
+    )
+    ids = [item["id"] for item in found]
+
+    assert 10 in ids
+    assert 39 in ids
+    assert 40 not in ids
+
+
 def test_search_returns_matching_visualization_candidates():
     briefs = [
         brief_from_source(

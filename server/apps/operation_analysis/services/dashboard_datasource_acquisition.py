@@ -250,18 +250,20 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
         state["staged"] = None
         return _emit(state, actor, team_id, action="ask", message=message, missing=missing, secrets=secrets)
 
-    queries = _queries(intent)
+    queries = _promote_nats_interface(source_type, _queries(intent))
     missing = _identity_missing(intent, queries)
     namespace = None
-    if source_type == "nats" and "namespace" not in missing:
-        namespace, namespace_missing = _namespace(intent)
+    supplied_namespace = []
+    if source_type == "nats":
+        missing = [item for item in missing if item != "namespace"]
+        namespace, namespace_missing, supplied_namespace = _resolve_nats_namespace(intent, queries, text)
         if namespace_missing:
             missing = _ordered(missing + ["namespace"])
     if missing:
         state["staged"] = None
         choices = _namespace_choices() if "namespace" in missing else []
         message = _ask_message(missing)
-        if "namespace" in missing and intent.get("namespace") not in (None, ""):
+        if "namespace" in missing and _rejected_namespace_text(supplied_namespace):
             message = "没有这个已有命名空间，不能新建命名空间。请从已有命名空间里选。没有保存。"
         return _emit(
             state,
@@ -1376,15 +1378,82 @@ def _intent_from_source(source, intent, query):
     return copied
 
 
-def _namespace(intent):
+def _promote_nats_interface(source_type, queries):
+    """NATS 接口写在 query 上时，按接口识别。其他类型的 query 仍是组件参数。"""
+    if source_type != "nats":
+        return queries
+    for item in queries:
+        if str(item.get("rest_api") or "").strip():
+            continue
+        text = str(item.get("query") or "").strip()
+        if text:
+            item["rest_api"] = text
+    return queries
+
+
+def _namespace_values(intent, queries):
+    values = []
+    for raw in (intent.get("namespace_id"), intent.get("namespace")):
+        if raw not in (None, ""):
+            values.append(raw)
+    for item in queries:
+        for raw in (item.get("namespace_id"), item.get("namespace")):
+            if raw not in (None, ""):
+                values.append(raw)
+    return values
+
+
+def _lookup_namespace(raw):
     from apps.operation_analysis.models.datasource_models import NameSpace
 
-    raw = intent.get("namespace")
+    if isinstance(raw, bool) or raw in (None, ""):
+        return None
     if isinstance(raw, int) or (isinstance(raw, str) and raw.strip().isdigit()):
-        found = NameSpace.objects.filter(pk=int(raw)).first()
-    else:
+        return NameSpace.objects.filter(pk=int(raw)).first()
+    text = str(raw).strip()
+    if not text:
+        return None
+    return NameSpace.objects.filter(name=text).first() or NameSpace.objects.filter(namespace=text).first()
+
+
+def _namespace_named_in_utterance(utterance):
+    """原话里唯一对上的命名空间名称。不把 default 当成「默认命名空间」。"""
+    from apps.operation_analysis.models.datasource_models import NameSpace
+
+    text = str(utterance or "")
+    names = [name for name in NameSpace.objects.order_by("id").values_list("name", flat=True) if name]
+    mentioned = [name for name in names if name in text]
+    unique = [name for name in mentioned if not any(name != other and name in other for other in mentioned)]
+    if len(unique) != 1:
+        return None
+    return NameSpace.objects.filter(name=unique[0]).order_by("id").first()
+
+
+def _resolve_nats_namespace(intent, queries, utterance):
+    supplied = _namespace_values(intent, queries)
+    for raw in supplied:
+        found = _lookup_namespace(raw)
+        if found is not None:
+            return found, False, supplied
+    named = _namespace_named_in_utterance(utterance)
+    if named is not None:
+        return named, False, supplied
+    return None, True, supplied
+
+
+def _rejected_namespace_text(supplied) -> bool:
+    """用户写出的名称对不上已有空间。default 本身不是名称。"""
+    for raw in supplied:
+        if isinstance(raw, bool) or isinstance(raw, int) or (isinstance(raw, str) and raw.strip().isdigit()):
+            continue
         text = str(raw or "").strip()
-        found = NameSpace.objects.filter(name=text).first() or NameSpace.objects.filter(namespace=text).first()
+        if text and text.casefold() != "default":
+            return True
+    return False
+
+
+def _namespace(intent):
+    found = _lookup_namespace(intent.get("namespace"))
     if found is None:
         return None, True
     return found, False

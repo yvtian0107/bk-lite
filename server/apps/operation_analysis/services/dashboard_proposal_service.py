@@ -182,6 +182,7 @@ def brief_from_source(source: dict) -> dict | None:
         "fields": fields,
         "option_ready": option_ready,
         **({"rest_api": str(source.get("rest_api")).strip()} if str(source.get("rest_api") or "").strip() else {}),
+        **({"namespaces": list(source.get("namespaces"))} if source.get("namespaces") else {}),
     }
     query = displayable_query(source)
     if query:
@@ -301,11 +302,59 @@ def _brief_search_text(brief: dict) -> tuple[str, str, str, str]:
     body = " ".join(
         [
             str(brief.get("desc") or ""),
+            str(brief.get("rest_api") or ""),
+            str(brief.get("query") or ""),
             " ".join(f"{item.get('alias_name') or ''} {item.get('desc') or ''}" for item in (brief.get("params") or []) if isinstance(item, dict)),
             " ".join(str(item) for item in (brief.get("chart_type") or [])),
         ]
     ).casefold()
     return name, tags, field_names, body
+
+
+def _mentioned_namespace_labels(utterance: str, briefs: list[dict]) -> set[str]:
+    """原话里出现的命名空间名称或编码。较短的名称被更长的名称盖住，避免「命名空间」误中「默认命名空间」。"""
+    text = str(utterance or "")
+    found = set()
+    for brief in briefs:
+        if not isinstance(brief, dict):
+            continue
+        for label in brief.get("namespaces") or []:
+            name = str(label or "").strip()
+            if name and name in text:
+                found.add(name)
+    return {name for name in found if not any(name != other and name in other for other in found)}
+
+
+def _interface_pins(briefs: list[dict], utterance: str, chart_types: set[str] | None) -> list[dict]:
+    """用户点名的接口必须留下，不能被每项 5 条上限挤掉。原话点了命名空间时只留这个空间。"""
+    text = str(utterance or "")
+    if not text.strip():
+        return []
+    labels = _mentioned_namespace_labels(text, briefs)
+    named = {str(brief.get("rest_api") or "").strip() for brief in briefs if isinstance(brief, dict)}
+    named = {api for api in named if api and api in text}
+    named = {api for api in named if not any(api != other and api in other for other in named)}
+    pins = []
+    seen = set()
+    for brief in briefs:
+        if not isinstance(brief, dict):
+            continue
+        api = str(brief.get("rest_api") or "").strip()
+        if api not in named:
+            continue
+        if chart_types and not chart_types.intersection(brief.get("chart_type") or []):
+            continue
+        if labels:
+            own = {str(item or "").strip() for item in (brief.get("namespaces") or [])}
+            if not own & labels:
+                continue
+        source_id = brief.get("id")
+        if source_id in seen:
+            continue
+        seen.add(source_id)
+        pins.append(brief)
+    pins.sort(key=lambda item: item.get("id") or 0)
+    return pins
 
 
 def _requested_subject_tokens(requirement: dict, requested_domains: set[str]) -> set[str]:
@@ -394,7 +443,14 @@ def _accepted_chart_types(raw) -> set[str] | None:
     return accepted or None
 
 
-def search_briefs(requirements: list[dict], briefs: list[dict], *, limit_per_requirement: int = 5, total_limit: int = 20) -> list[dict]:
+def search_briefs(
+    requirements: list[dict],
+    briefs: list[dict],
+    *,
+    limit_per_requirement: int = 5,
+    total_limit: int = 20,
+    utterance: str = "",
+) -> list[dict]:
     """按语义领域和数据契约检索 brief。指定图表时每项最多 5 个，概览会补齐不同图表。"""
     chosen: list[dict] = []
     seen: set[int] = set()
@@ -453,11 +509,15 @@ def search_briefs(requirements: list[dict], briefs: list[dict], *, limit_per_req
         if catalog and not ranked and not requested_domains:
             ranked = [(1, brief) for brief in briefs if isinstance(brief, dict)]
         ranked.sort(key=lambda item: (-item[0], item[1].get("id") or 0))
+        pins = [] if catalog or purpose != "visualization" else _interface_pins(briefs, utterance, chart_types)
         if overview and not chart_types and not catalog:
             picked = _prefer_chart_families(ranked, min(8, max(limit_per_requirement, 8)))
         else:
             cap = total_limit if catalog else limit_per_requirement
             picked = [brief for _, brief in ranked[:cap]]
+        if pins:
+            pinned_ids = {item.get("id") for item in pins}
+            picked = pins + [item for item in picked if item.get("id") not in pinned_ids]
         for brief in picked:
             source_id = brief.get("id")
             if source_id in seen:
@@ -3639,6 +3699,20 @@ def static_param_choices(declared: dict) -> list[dict]:
 VISIBLE_BRIEF_LIMIT = 500
 
 
+def _namespace_labels(source) -> list[str]:
+    """检索只用命名空间的名称和编码，不带账号或密码。"""
+    relation = getattr(source, "namespaces", None)
+    if relation is None:
+        return []
+    labels = []
+    for item in relation.all():
+        for value in (getattr(item, "name", ""), getattr(item, "namespace", "")):
+            text = str(value or "").strip()
+            if text and text not in labels:
+                labels.append(text)
+    return labels
+
+
 def list_visible_briefs(team_id: int, group_ids: list[int] | None = None) -> list[dict]:
     from django.db.models import Q
 
@@ -3673,7 +3747,7 @@ def list_visible_briefs(team_id: int, group_ids: list[int] | None = None) -> lis
             "query_config",
             "connection_overrides",
         )
-        .prefetch_related("tag")
+        .prefetch_related("tag", "namespaces")
         .order_by("id")[:VISIBLE_BRIEF_LIMIT]
     )
     for source in queryset:
@@ -3690,6 +3764,7 @@ def list_visible_briefs(team_id: int, group_ids: list[int] | None = None) -> lis
                 "source_type": getattr(source, "source_type", "") or "",
                 "query_config": getattr(source, "query_config", None) or {},
                 "connection_overrides": getattr(source, "connection_overrides", None) or {},
+                "namespaces": _namespace_labels(source),
             }
         )
         if brief:
@@ -3795,6 +3870,7 @@ _BUILD_RE = re.compile(r"搭盘|搭一个|搭建|搞一个|帮我.*仪表盘|加
 _DASHBOARD_CREATE_ACTION_RE = re.compile(r"搭建|创建|新建|新增|增加|生成|制作|配置|搞一个|做一个")
 _DASHBOARD_NOUN_RE = re.compile(r"仪表盘|看板|大屏")
 _EXTEND_ACTION_RE = re.compile(r"新增|增加|添加|加上|再加|补充")
+_ADD_ONE_RE = re.compile(r"加一个")
 _WIDGET_NOUN_RE = re.compile(r"图表|组件|卡片")
 _IMPLICIT_WIDGET_GOAL_RE = re.compile(
     r"top\s*\d*|趋势|变化|走势|时间序列|分布|占比|比例|构成|明细|列表|清单|详情|" r"排行|排名|榜单|统计|计数|总数|数量|总量|概览|总览|概况|关系|依赖|拓扑",
@@ -3867,7 +3943,8 @@ def classify_dashboard_request(message: str) -> str:
     if _creates_new_dashboard(utterance):
         return "build"
     implicit_widget = _WIDGET_NOUN_RE.search(utterance) or _IMPLICIT_WIDGET_GOAL_RE.search(utterance)
-    if _EXTEND_ACTION_RE.search(utterance) and implicit_widget:
+    chart_request = bool(_chart_type_from_text(utterance))
+    if (_EXTEND_ACTION_RE.search(utterance) or _ADD_ONE_RE.search(utterance)) and (implicit_widget or chart_request):
         return "extend"
     editing = bool(_EDIT_RE.search(compact) or _REMOVE_RE.search(compact))
     if _REMOVE_RE.search(compact) and _SPLIT_RE.search(utterance):

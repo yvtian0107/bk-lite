@@ -126,6 +126,7 @@ def test_search_uses_explicit_requirements_and_operation_analysis_rpc(monkeypatc
                 "requirements": requirements,
                 "team_id": 7,
                 "user_info": {"user": "alice", "domain": "default", "team": 7, "include_children": False},
+                "utterance": "",
             },
         )
     ]
@@ -533,6 +534,86 @@ def _coverage_result(monkeypatch, proposal, sentence, origins, missing, *, curre
         lambda judge_request, prompt: json.dumps({"covered": False, "missing": missing, "ask_user": False}, ensure_ascii=False),
     )
     return prepare_dashboard_proposal.func(proposal, "current", config)
+
+
+_NATS_LINE_SENTENCE = "加一个折线图，用 NATS，默认命名空间，接口 alert/get_alert_level_trend"
+
+
+def _nats_then_postgres_history():
+    return [
+        {"event": "user", "message": _POSTGRES_ORIGIN_SENTENCE},
+        {"event": "user", "message": _NATS_LINE_SENTENCE},
+        {"event": "user", "message": "默认命名空间"},
+    ]
+
+
+def test_later_nats_selection_does_not_recheck_the_finished_postgres_sentence(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = _bar_on_source(39)
+    proposal["layout"][0]["valueConfig"]["chartType"] = "line"
+    seen = {}
+
+    def fake_judge(judge_request, prompt):
+        seen["prompt"] = prompt
+        return json.dumps(
+            {
+                "covered": False,
+                "missing": [
+                    {"quote": "用 PostgreSQL，地址 localhost:5432/bk_lite", "expected": "localhost:5432/bk_lite"},
+                    {"quote": _OVERLAY_SQL, "expected": _OVERLAY_SQL},
+                ],
+                "ask_user": False,
+            },
+            ensure_ascii=False,
+        )
+
+    config = _instruction_config()
+    config["configurable"]["user_message"] = "39"
+    request = _JudgeRequest()
+    request.user_message = "39"
+    request.graph_user_message = "39"
+    request.chat_history = _nats_then_postgres_history()
+    config["configurable"]["graph_request"] = request
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {
+            "ok": True,
+            "proposal": proposal,
+            "origins": [{"id": 39, "source_type": "nats", "query": "alert/get_alert_level_trend", "namespace": "默认命名空间"}],
+        },
+    )
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage", fake_judge)
+    result = prepare_dashboard_proposal.func(proposal, "current", config)
+
+    spoken = seen["prompt"].split("用户原话：", 1)[1].split("方案：", 1)[0]
+    assert "加一个折线图" in spoken
+    assert "alert/get_alert_level_trend" in spoken
+    assert "PostgreSQL" not in spoken
+    assert "oa_accept_overlay_chart" not in spoken
+    assert result["data"]["ok"] is True
+    assert result["data"].get("reason") != "instruction_gap"
+
+
+def test_unmet_nats_chart_still_blocks_after_an_earlier_postgres_request(monkeypatch):
+    proposal = _bar_on_source(39)
+    result = _coverage_result(
+        monkeypatch,
+        proposal,
+        _NATS_LINE_SENTENCE,
+        [{"id": 39, "source_type": "nats", "query": "alert/get_alert_level_trend", "namespace": "默认命名空间"}],
+        [
+            {"quote": "用 PostgreSQL，地址 localhost:5432/bk_lite", "expected": "localhost:5432/bk_lite"},
+            {"quote": "折线图", "expected": "line"},
+        ],
+        current="默认命名空间",
+        history=_nats_then_postgres_history(),
+    )
+
+    assert result["data"]["reason"] == "instruction_gap"
+    missing = result["data"]["pending"][0]["missing"]
+    assert "折线图" in missing
+    assert all("PostgreSQL" not in item for item in missing)
 
 
 @pytest.mark.parametrize("current", ["确认", "1", "第一个"])
@@ -1207,6 +1288,29 @@ def test_dashboard_tools_require_caller_team(tool_name):
 
     assert result["success"] is False
     assert "caller_identity" in result["error"]
+
+
+def test_search_forwards_the_user_sentence_and_says_the_list_is_incomplete(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import search_data_sources
+
+    sentence = "加一个折线图，用 NATS，默认命名空间，接口 alert/get_alert_level_trend"
+    captured = {}
+
+    def fake(method, **kwargs):
+        captured["method"] = method
+        captured["kwargs"] = kwargs
+        return {"candidates": []}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake)
+    config = _config()
+    config["configurable"]["user_message"] = sentence
+    search_data_sources.func([{"keyword": "NATS"}], config)
+
+    assert captured["method"] == "search_dashboard_data_sources"
+    assert captured["kwargs"]["requirements"] == [{"keyword": "NATS"}]
+    assert captured["kwargs"]["utterance"] == sentence
+    assert "不是完整目录" in search_data_sources.description
+    assert "resolve_dashboard_data_origin" in search_data_sources.description
 
 
 def test_search_exposes_displayable_query(monkeypatch):

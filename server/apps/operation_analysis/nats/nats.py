@@ -104,7 +104,7 @@ def _bounded_dashboard_proposal(proposal):
 
 
 @nats_client.register
-def search_dashboard_data_sources(requirements, team_id, user_info=None, _internal_auth=None):
+def search_dashboard_data_sources(requirements, team_id, user_info=None, utterance="", _internal_auth=None):
     from apps.operation_analysis.services.dashboard_proposal_service import list_visible_briefs, option_list_briefs, search_briefs
 
     verified_team = verify_dashboard_request(_internal_auth, team_id, "search_dashboard_data_sources", user_info)
@@ -112,7 +112,7 @@ def search_dashboard_data_sources(requirements, team_id, user_info=None, _intern
     group_ids = _dashboard_group_ids(verified_team, user_info)
     briefs = list_visible_briefs(verified_team, group_ids)
     catalog = bool(items) and all(isinstance(item, dict) and item.get("purpose") == "catalog" for item in items)
-    payload = {"candidates": search_briefs(items, briefs)}
+    payload = {"candidates": search_briefs(items, briefs, utterance=str(utterance or ""))}
     if not catalog:
         option_sources = option_list_briefs(briefs)
         if option_sources:

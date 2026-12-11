@@ -272,9 +272,10 @@ def test_dashboard_handlers_require_a_token_bound_to_team_and_action(monkeypatch
         seen["option_rows"] = option_rows
         return {"ok": True}
 
-    def fake_search(requirements, briefs):
+    def fake_search(requirements, briefs, utterance=""):
         seen["requirements"] = requirements
         seen["search_briefs"] = briefs
+        seen["utterance"] = utterance
         return [{"id": 2}]
 
     monkeypatch.setattr(

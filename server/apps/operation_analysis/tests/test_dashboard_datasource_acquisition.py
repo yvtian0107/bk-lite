@@ -377,6 +377,93 @@ def test_rejected_address_is_not_saved(actor):
     assert DataSourceAPIModel.objects.count() == 0
 
 
+def _nats_trend_sources():
+    namespace = NameSpace.objects.create(name="默认命名空间", namespace="bklite", account="reader", password="ns-secret", domain="nats.example")
+    other = NameSpace.objects.create(name="订单空间", namespace="orders", account="reader", password="ns-secret", domain="nats.example")
+    recent = _source(name="近7日告警等级趋势", rest_api="alert/get_alert_level_trend", source_type="nats", is_build_in=False)
+    recent.namespaces.add(namespace)
+    builtin = _source(name="告警等级趋势", rest_api="alert/get_alert_level_trend", source_type="nats", is_build_in=True)
+    builtin.namespaces.add(namespace)
+    other_space = _source(name="别的空间趋势", rest_api="alert/get_alert_level_trend", source_type="nats")
+    other_space.namespaces.add(other)
+    return namespace, recent, builtin
+
+
+@pytest.mark.django_db
+def test_nats_interface_in_query_and_named_namespace_lists_existing_sources(actor):
+    namespace, recent, builtin = _nats_trend_sources()
+    utterance = "加一个折线图，用 NATS，默认命名空间，接口 alert/get_alert_level_trend"
+    placements = [
+        {"queries": [{"widget_key": "trend", "query": "alert/get_alert_level_trend", "namespace": "default", "chart_type": "line"}]},
+        {"namespace_id": namespace.id, "queries": [{"widget_key": "trend", "query": "alert/get_alert_level_trend", "chart_type": "line"}]},
+        {"queries": [{"widget_key": "trend", "query": "alert/get_alert_level_trend", "namespace_id": namespace.id, "chart_type": "line"}]},
+        {"queries": [{"widget_key": "trend", "query": "alert/get_alert_level_trend", "namespace": "默认命名空间", "chart_type": "line"}]},
+        {"queries": [{"widget_key": "trend", "query": "alert/get_alert_level_trend", "namespace": "bklite", "chart_type": "line"}]},
+    ]
+    for extra in placements:
+        found = _resolve(actor, utterance, {"source_type": "nats", **extra})
+        assert found["action"] == "choose", found
+        assert {item["id"] for item in found["choices"]} == {recent.id, builtin.id}
+        assert {item["name"] for item in found["choices"]} == {"近7日告警等级趋势", "告警等级趋势"}
+        assert {item["query"] for item in found["choices"]} == {"alert/get_alert_level_trend"}
+        assert DataSourceAPIModel.objects.count() == 3
+    without_the_name = "加一个折线图，用 NATS，接口 alert/get_alert_level_trend"
+    for namespace_value in ("默认命名空间", "bklite"):
+        named_on_query = _resolve(
+            actor,
+            without_the_name,
+            {
+                "source_type": "nats",
+                "queries": [{"widget_key": "trend", "query": "alert/get_alert_level_trend", "namespace": namespace_value, "chart_type": "line"}],
+            },
+        )
+        assert named_on_query["action"] == "choose", named_on_query
+        assert {item["id"] for item in named_on_query["choices"]} == {recent.id, builtin.id}
+
+
+@pytest.mark.django_db
+def test_keyword_search_keeps_the_named_interface_on_real_briefs(actor, monkeypatch):
+    namespace, recent, builtin = _nats_trend_sources()
+    other_id = DataSourceAPIModel.objects.get(name="别的空间趋势").id
+    for index in range(6):
+        extra = _source(name=f"NATS告警{index}", rest_api=f"alert/other_{index}", source_type="nats")
+        extra.namespaces.add(namespace)
+    from django.db.models import Q
+
+    from apps.operation_analysis.services.dashboard_proposal_service import list_visible_briefs, search_briefs
+
+    monkeypatch.setattr(
+        "apps.operation_analysis.common.datasource_visibility.expand_datasource_org_query",
+        lambda membership, include_all_builtins=False: Q(pk__gt=0),
+    )
+    briefs = list_visible_briefs(TEAM)
+    assert "ns-secret" not in json.dumps(briefs, ensure_ascii=False)
+    assert any(item["id"] == recent.id and "默认命名空间" in item["namespaces"] and "bklite" in item["namespaces"] for item in briefs)
+    found = search_briefs(
+        [{"keyword": "NATS", "purpose": "visualization"}],
+        briefs,
+        utterance="加一个折线图，用 NATS，默认命名空间，接口 alert/get_alert_level_trend",
+    )
+    ids = [item["id"] for item in found]
+    assert recent.id in ids
+    assert builtin.id in ids
+    assert other_id not in ids
+
+
+@pytest.mark.django_db
+def test_model_default_is_not_the_default_namespace_without_the_user_name(actor):
+    _nats_trend_sources()
+    found = _resolve(
+        actor,
+        "加一个折线图，用 NATS，接口 alert/get_alert_level_trend",
+        {"source_type": "nats", "queries": [{"widget_key": "trend", "query": "alert/get_alert_level_trend", "namespace": "default"}]},
+    )
+    assert found["action"] == "ask", found
+    assert "namespace" in found["missing"]
+    assert {item["name"] for item in found["choices"]} >= {"默认命名空间", "订单空间"}
+    assert DataSourceAPIModel.objects.count() == 3
+
+
 @pytest.mark.django_db
 def test_nats_attaches_only_an_existing_namespace(actor):
     namespace = NameSpace.objects.create(name="订单空间", namespace="orders", account="reader", password="ns-secret", domain="nats.example")

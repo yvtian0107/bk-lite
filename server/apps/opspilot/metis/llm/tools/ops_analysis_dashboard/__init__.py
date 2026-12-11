@@ -42,6 +42,7 @@ _SEARCH_HINT = (
     "一行 N 个时 w 为 24//N，不能整除时把余数分给靠前的组件。没写坐标的新组件按一行三个、每个宽 8 排列。用户说几列就按几列排。"
     "没有特别要求时，single 和 gauge 的 h 用 3，line、bar、pie、topN、table 的 h 用 4。用户指定某个组件高度时，按该数字写 h。"
     "candidates[].query 是这条数据源可展示的查询。多条都能用时先列出名称和 query，等用户选定。"
+    "这次返回的不是完整目录。用户已经给出接口时，必须再调用 resolve_dashboard_data_origin 按接口核对已有源，不能因为这几条里没有该接口就问要不要新增。"
     "已有源不能表达，或用户给出了新地址、新查询时，调用 resolve_dashboard_data_origin。用户没确认不要说已经新增。"
     "按这份目录调用一次 prepare_dashboard_proposal，页面会写入画布。"
     "不要反复检索，不要只写文字，不要让用户手工添加。"
@@ -1003,6 +1004,8 @@ def _instruction_gap_hint(result: dict) -> str:
         "timeRange 的 value 是分钟数。dateRange 的 value 是 {rangeType}。不要编 7d、168h，也不要把 0 当成可写入的值。"
         "询问时可以把「自定义」告诉用户，但必须给出起止时间，不要把 0 写成参数值。"
         '时间范围的自定义存盘是长度为 2 的毫秒时间戳数组。日期范围的自定义存盘是 {rangeType:"custom", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。'
+        "返回的不是完整目录。用户已经给出接口时，必须再调用 resolve_dashboard_data_origin 按接口核对已有源。"
+        "不能因为这几条里没有该接口就问要不要新增。"
         "用户要求搭建或修改仪表盘时，检索后的下一步才调用 prepare_dashboard_proposal，不要只回复文字，也不要让用户手工添加。"
     )
 )
@@ -1027,6 +1030,7 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
             requirements=requirements,
             team_id=caller["team"],
             user_info=caller,
+            utterance=utterance,
         )
     except OrganizationChoiceRequired:
         raise
