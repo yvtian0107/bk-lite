@@ -151,15 +151,20 @@ def displayable_query(source: dict) -> str:
     return text
 
 
-def brief_from_source(source: dict) -> dict | None:
-    """声明不足的数据源不进入推荐。选项数据源可以没有图表类型。"""
+def _is_ai_chart_type(value) -> bool:
+    return isinstance(value, str) and value in AI_CHART_TYPES
+
+
+def brief_from_source(source: dict, *, bindable: bool = False) -> dict | None:
+    """声明不足的数据源不进入推荐。bindable 时仍可按编号绑定，选项数据源可以没有图表类型。"""
     fields = _fields(source)
     chart_types = [item for item in (source.get("chart_type") or []) if item in AI_CHART_TYPES]
     field_names = {item["name"] for item in fields}
     option_ready = len(field_names) >= 2
     if not chart_types and not option_ready:
         return None
-    if chart_types and not fields and not set(chart_types) & {"line", "bar"}:
+    undeclared = bool(chart_types) and not fields and not set(chart_types) & {"line", "bar"}
+    if undeclared and not bindable:
         return None
     brief = {
         "id": source.get("id"),
@@ -194,6 +199,8 @@ def brief_from_source(source: dict) -> dict | None:
     index = _brief_index(source)
     if index:
         brief["index"] = index
+    if undeclared:
+        brief["recommendable"] = False
     return brief
 
 
@@ -478,6 +485,7 @@ def search_briefs(
     utterance: str = "",
 ) -> list[dict]:
     """按语义领域和数据契约检索 brief。指定图表时每项最多 5 个，概览会补齐不同图表。"""
+    briefs = [brief for brief in briefs if isinstance(brief, dict) and brief.get("recommendable") is not False]
     chosen: list[dict] = []
     seen: set[int] = set()
     for requirement in requirements:
@@ -1216,7 +1224,7 @@ def _coerce_widget_item(item: dict) -> dict:
         if found not in (None, "", []):
             config[key] = found
     if not config.get("chartType"):
-        kind = item.get("type")
+        kind = config.get("type") if _is_ai_chart_type(config.get("type")) else item.get("type")
         if isinstance(kind, str) and kind not in {"row", "group", "container"}:
             config["chartType"] = kind
     if "valueFields" not in config and isinstance(item.get("valueFields"), list):
@@ -2839,10 +2847,11 @@ def _take_datasource_widget(
     config["dataSource"] = source.get("id")
     if chart_type not in (source.get("chart_type") or []):
         return _chart_type_mismatch(index, chart_type, source)
-    known_fields = {field["name"] for field in source.get("fields") or []}
-    unknown = sorted(name for name in _widget_fields(config) if name not in known_fields)
-    if unknown:
-        return {"ok": False, "reason": "unknown_field", "pending": [{"index": index, "fields": unknown, "allowedFields": sorted(known_fields)}]}
+    known_fields = {field["name"] for field in source.get("fields") or [] if isinstance(field, dict)}
+    if known_fields:
+        unknown = sorted(name for name in _widget_fields(config) if name not in known_fields)
+        if unknown:
+            return {"ok": False, "reason": "unknown_field", "pending": [{"index": index, "fields": unknown, "allowedFields": sorted(known_fields)}]}
     _fill_missing_role_fields(config, chart_type, source)
     _apply_display_format(config, source)
     provided = {param.get("name"): param for param in _params_on(config) if param.get("name")}
@@ -3345,9 +3354,12 @@ def _assign_ids(entries: list[dict], pool: list[dict], utterance: str, taken: se
 
 
 def _has_chart_type(entry: dict) -> bool:
+    """新组件可以把图表类型写在 type。已有组件编号的校验不看这个字段。"""
     config = entry.get("valueConfig") if isinstance(entry.get("valueConfig"), dict) else {}
     chart = config.get("chartType") or entry.get("chartType")
-    return isinstance(chart, str) and bool(chart)
+    if isinstance(chart, str) and chart:
+        return True
+    return _is_ai_chart_type(config.get("type")) or _is_ai_chart_type(entry.get("type"))
 
 
 def _canvas_miss(widgets: list[dict], groups: list[dict]) -> dict:
@@ -4124,7 +4136,8 @@ def list_visible_briefs(team_id: int, group_ids: list[int] | None = None) -> lis
                 "connection_config": getattr(source, "connection_config", None) or {},
                 "namespaces": _namespace_labels(source),
                 "address": _stored_source_address(source),
-            }
+            },
+            bindable=True,
         )
         if brief:
             briefs.append(brief)

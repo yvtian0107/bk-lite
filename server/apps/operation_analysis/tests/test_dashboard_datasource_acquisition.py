@@ -182,6 +182,170 @@ def test_existing_source_builds_the_same_dashboard(actor):
     assert after["ok"] is True
 
 
+_AMOUNT_SQL = "SELECT SUM(amount) AS amount FROM orders WHERE city = :city AND created_at >= :window_start AND created_at < :window_end"
+
+
+def _amount_utterance(kind, port):
+    return f"用 {kind} 127.0.0.1:{port} 的 oa_accept 库，SQL 用 {_AMOUNT_SQL}，加一个指标卡"
+
+
+def _empty_metric_source(name, source_type, port):
+    connection = _connection(
+        name,
+        source_type,
+        {"host": "127.0.0.1", "port": port, "database": "oa_accept", "username": "reader", "password": "stored"},
+    )
+    return _source(
+        name=name,
+        source_type=source_type,
+        connection=connection,
+        query_config={"sql": _AMOUNT_SQL},
+        chart_type=["single"],
+        field_schema=[],
+    )
+
+
+def _metric_proposal(source_id):
+    return {
+        "schemaVersion": "1.0",
+        "layout": [
+            {
+                "i": "amount_card",
+                "name": "订单金额",
+                "valueConfig": {"chartType": "single", "dataSource": source_id, "selectedFields": ["amount"]},
+            }
+        ],
+    }
+
+
+def _stub_sqlite_org_visibility(monkeypatch, team_id):
+    """sqlite 不能做 JSON contains。可见性仍按组织编号在查询前收成主键条件。"""
+    from django.db.models import Q
+
+    def expand(membership, include_all_builtins=False):
+        del membership
+        ids = []
+        for row in DataSourceAPIModel.objects.all():
+            groups = row.groups or []
+            if team_id in groups or (row.is_build_in and (include_all_builtins or not groups)):
+                ids.append(row.id)
+        return Q(pk__in=ids or [-1])
+
+    monkeypatch.setattr(
+        "apps.operation_analysis.common.datasource_visibility.expand_datasource_org_query",
+        expand,
+    )
+
+
+@pytest.mark.django_db
+def test_visible_mysql_without_fields_can_be_reused_on_a_metric_card(actor, monkeypatch):
+    from apps.operation_analysis.services.dashboard_proposal_service import list_visible_briefs, search_briefs
+
+    _stub_sqlite_org_visibility(monkeypatch, TEAM)
+
+    source = _empty_metric_source("MySQL测试", "mysql", 3306)
+    utterance = _amount_utterance("MySQL", 3306)
+    intent = {
+        "source_type": "mysql",
+        "address": {"host": "127.0.0.1", "port": 3306, "database": "oa_accept"},
+        "username": "reader",
+        "password": "",
+        "queries": [{"widget_key": "amount_card", "sql": _AMOUNT_SQL, "chart_type": "single"}],
+    }
+    reused = _resolve(actor, utterance, intent)
+    assert reused["action"] == "reuse", reused
+    assert reused["widgets"][0]["dataSource"] == source.id
+    briefs = list_visible_briefs(TEAM)
+    found = search_briefs([{"keyword": "MySQL测试", "purpose": "visualization", "chartType": "single"}], briefs)
+    assert source.id not in [item["id"] for item in found]
+    prepared = prepare_dashboard_proposal(_metric_proposal(source.id), briefs, utterance=utterance)
+    assert prepared["ok"] is True, prepared
+    widget = prepared["proposal"]["layout"][0]
+    assert widget["i"] == "amount_card"
+    assert widget["valueConfig"]["chartType"] == "single"
+    assert widget["valueConfig"]["dataSource"] == source.id
+    assert widget["valueConfig"]["selectedFields"] == ["amount"]
+
+
+@pytest.mark.django_db
+def test_visible_postgresql_without_fields_can_be_reused_on_a_metric_card(actor, monkeypatch):
+    from apps.operation_analysis.services.dashboard_proposal_service import list_visible_briefs
+
+    _stub_sqlite_org_visibility(monkeypatch, TEAM)
+    source = _empty_metric_source("PostgreSQL测试", "postgresql", 5432)
+    utterance = _amount_utterance("PostgreSQL", 5432)
+    intent = {
+        "source_type": "postgresql",
+        "address": {"host": "127.0.0.1", "port": 5432, "database": "oa_accept"},
+        "username": "reader",
+        "password": "",
+        "queries": [{"widget_key": "amount_card", "sql": _AMOUNT_SQL, "chart_type": "single"}],
+    }
+    reused = _resolve(actor, utterance, intent)
+    assert reused["action"] == "reuse", reused
+    assert reused["widgets"][0]["dataSource"] == source.id
+    prepared = prepare_dashboard_proposal(_metric_proposal(source.id), list_visible_briefs(TEAM), utterance=utterance)
+    assert prepared["ok"] is True, prepared
+    assert prepared["proposal"]["layout"][0]["valueConfig"]["dataSource"] == source.id
+
+
+@pytest.mark.django_db
+def test_confirmed_mysql_source_binds_even_when_fields_were_not_declared(actor, monkeypatch):
+    from apps.operation_analysis.services.dashboard_proposal_service import list_visible_briefs
+
+    _stub_sqlite_org_visibility(monkeypatch, TEAM)
+    sql = "SELECT * FROM orders"
+    utterance = f"用 MySQL 10.9.9.9:3306 的 ops 库，SQL 用 {sql}，加一个指标卡"
+    incomplete = {
+        "source_type": "mysql",
+        "address": {"host": "10.9.9.9", "port": 3306, "database": "ops"},
+        "username": "reader",
+        "password": "",
+        "queries": [{"widget_key": "amount_card", "sql": sql, "chart_type": "single"}],
+    }
+    asked = _resolve(actor, utterance, incomplete)
+    assert asked["action"] == "ask", asked
+    assert asked["missing"] == ["password"]
+    assert DataSourceAPIModel.objects.count() == 0
+    _staged, saved = _confirm(actor, utterance, {**incomplete, "password": SECRET})
+    assert saved["action"] == "saved", saved
+    source_id = saved["widgets"][0]["dataSource"]
+    row = DataSourceAPIModel.objects.get(pk=source_id)
+    assert row.field_schema == []
+    assert "single" in (row.chart_type or [])
+    prepared = prepare_dashboard_proposal(_metric_proposal(source_id), list_visible_briefs(TEAM), utterance=utterance)
+    assert prepared["ok"] is True, prepared
+    widget = prepared["proposal"]["layout"][0]
+    assert widget["valueConfig"]["dataSource"] == source_id
+    assert widget["valueConfig"]["selectedFields"] == ["amount"]
+
+
+@pytest.mark.django_db
+def test_source_outside_the_current_org_cannot_be_bound(actor, monkeypatch):
+    from apps.operation_analysis.services.dashboard_proposal_service import list_visible_briefs
+
+    _stub_sqlite_org_visibility(monkeypatch, TEAM)
+    source = _empty_metric_source("别的组织", "mysql", 3306)
+    source.groups = [9]
+    source.save(update_fields=["groups"])
+    utterance = _amount_utterance("MySQL", 3306)
+    intent = {
+        "source_type": "mysql",
+        "address": {"host": "127.0.0.1", "port": 3306, "database": "oa_accept"},
+        "username": "reader",
+        "password": SECRET,
+        "queries": [{"widget_key": "amount_card", "sql": _AMOUNT_SQL, "chart_type": "single"}],
+    }
+    planned = _resolve(actor, utterance, intent)
+    assert planned["action"] == "confirm", planned
+    assert source.id not in [item["id"] for item in list_visible_briefs(TEAM)]
+    prepared = prepare_dashboard_proposal(_metric_proposal(source.id), list_visible_briefs(TEAM), utterance=utterance)
+    assert prepared["ok"] is False
+    assert prepared["pending"][0]["reason"] == "datasource_not_found"
+    assert prepared["pending"][0]["dataSource"] == source.id
+    assert DataSourceAPIModel.objects.filter(pk=source.id).exists()
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("source_type", "address", "queries", "later"),

@@ -944,6 +944,49 @@ def test_prepare_labels_widget_with_field_title_and_keeps_unsupported_chart():
     assert rejected["reason"] == "chart_type_mismatch"
 
 
+def test_new_widget_accepts_chart_type_written_as_type():
+    briefs = [
+        brief_from_source(
+            {
+                "id": 217,
+                "name": "MySQL测试",
+                "chart_type": ["single"],
+                "field_schema": [{"key": "amount", "title": "金额", "value_type": "number"}],
+            }
+        )
+    ]
+    canvas = {"widgets": [{"i": "old", "name": "原有趋势", "dataSource": 3}], "groups": []}
+    prepared = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [{"i": "amount_card", "type": "single", "dataSource": 217, "selectedFields": ["amount"]}],
+        },
+        briefs,
+        utterance="加一个指标卡",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True, prepared
+    widget = prepared["proposal"]["layout"][0]
+    assert widget["i"] == "amount_card"
+    assert widget["valueConfig"]["chartType"] == "single"
+    assert widget["valueConfig"]["dataSource"] == 217
+    assert "old" not in {item.get("i") for item in prepared["proposal"]["layout"]}
+    blocked = prepare_dashboard_proposal(
+        {"schemaVersion": "1.0", "layout": [{"i": "amount_card", "dataSource": 217, "selectedFields": ["amount"]}]},
+        briefs,
+        utterance="加一个指标卡",
+        canvas=canvas,
+    )
+    assert blocked["reason"] == "canvas_target"
+    missed = prepare_dashboard_proposal(
+        {"schemaVersion": "1.0", "layout": [{"i": "not-on-canvas", "removed": True}]},
+        briefs,
+        utterance="删掉不存在的图",
+        canvas=canvas,
+    )
+    assert missed["reason"] == "canvas_target"
+
+
 def test_prepare_accepts_root_level_chart_fields():
     briefs = [
         brief_from_source(
