@@ -72,6 +72,25 @@ describe('filter rows split by datasource and merge only when the view config ma
     expect(filterSourceColumn(rows[3], rows, sources, { room: '3D机房', topology: '应用拓扑' }).label).toBe('3D机房');
   });
 
+  it('does not add the path when one datasource contributes two filters', () => {
+    const sources = [
+      { name: '监控主机列表', rest_api: 'monitor/list', portable_key: 'solo', is_build_in: false },
+    ];
+    const labels = { room: '3D机房', topology: '应用拓扑' };
+    const rows = [
+      definition(datasourceFilterId('portable::solo', 'room_id', 'string')),
+      definition(datasourceFilterId('portable::solo', 'site_id', 'string'), { key: 'site_id', name: '站点' }),
+      definition('server_room_id__string', { key: 'server_room_id' }),
+      definition('application_system_id__string', { key: 'application_system_id', name: '应用系统' }),
+      definition('application_topology_depth__string', { key: 'application_topology_depth', name: '展开层级' }),
+    ];
+    expect(filterSourceColumn(rows[0], rows, sources, labels)).toEqual({ label: '监控主机列表' });
+    expect(filterSourceColumn(rows[1], rows, sources, labels)).toEqual({ label: '监控主机列表' });
+    expect(filterSourceColumn(rows[2], rows, sources, labels)).toEqual({ label: '3D机房' });
+    expect(filterSourceColumn(rows[3], rows, sources, labels)).toEqual({ label: '应用拓扑' });
+    expect(filterSourceColumn(rows[4], rows, sources, labels)).toEqual({ label: '应用拓扑' });
+  });
+
   it('merges the view bar only when every listed setting matches, including the display name', () => {
     const shared = {
       inputConfig: selectConfig(),

@@ -207,14 +207,16 @@ export const filterSourceColumn = (
   const source = dataSources.find((item) => datasourceSourceHandle(item) === parsed.handle);
   const label = source?.name?.trim() || source?.rest_api?.trim() || '';
   const path = source?.rest_api?.trim() || '';
-  const sameName = definitions.filter((item) => {
+  const handlesWithName = new Set<string>();
+  definitions.forEach((item) => {
     const itemParsed = parseDatasourceFilterId(item.id);
-    if (!itemParsed) return false;
+    if (!itemParsed) return;
     const itemSource = dataSources.find((candidate) => datasourceSourceHandle(candidate) === itemParsed.handle);
-    return (itemSource?.name?.trim() || itemSource?.rest_api?.trim() || '') === label;
+    const itemLabel = itemSource?.name?.trim() || itemSource?.rest_api?.trim() || '';
+    if (itemLabel === label) handlesWithName.add(itemParsed.handle);
   });
   return {
     label,
-    path: sameName.length > 1 && path && path !== label ? path : undefined,
+    path: handlesWithName.size > 1 && path && path !== label ? path : undefined,
   };
 };
