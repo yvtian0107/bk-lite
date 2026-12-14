@@ -1,6 +1,5 @@
 import type {
   FilterBindings,
-  FilterValue,
   UnifiedFilterDefinition,
 } from '@/app/ops-analysis/types/dashBoard';
 import type { InputControlConfig } from '@/app/ops-analysis/types/dataSource';
