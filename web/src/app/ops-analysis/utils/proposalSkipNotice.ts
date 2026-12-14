@@ -7,6 +7,13 @@ export type ProposalSkipReason =
   | 'filter-remove-ignored'
   | 'filter-unmatched'
   | 'dashboard-no-auto-scroll'
+  | 'screen-chart-unsupported'
+  | 'screen-scroll-unsupported'
+  | 'screen-no-groups'
+  | 'screen-target-unknown'
+  | 'screen-viewport-invalid'
+  | 'screen-chrome-invalid'
+  | 'screen-widget-rejected'
   | 'overlay-series-conflict'
   | 'query-concat'
   | 'query-self'
@@ -66,6 +73,34 @@ const NOTICE_KEYS: Record<ProposalSkipReason, { added: string; kept: string }> =
   'dashboard-no-auto-scroll': {
     added: 'dashboard.aiSkipDashboardScroll',
     kept: 'dashboard.aiSkipDashboardScroll',
+  },
+  'screen-chart-unsupported': {
+    added: 'dashboard.aiSkipScreenChart',
+    kept: 'dashboard.aiSkipScreenChartKept',
+  },
+  'screen-scroll-unsupported': {
+    added: 'dashboard.aiSkipScreenScroll',
+    kept: 'dashboard.aiSkipScreenScroll',
+  },
+  'screen-no-groups': {
+    added: 'dashboard.aiSkipScreenGroups',
+    kept: 'dashboard.aiSkipScreenGroups',
+  },
+  'screen-target-unknown': {
+    added: 'dashboard.aiSkipScreenTarget',
+    kept: 'dashboard.aiSkipScreenTarget',
+  },
+  'screen-viewport-invalid': {
+    added: 'dashboard.aiSkipScreenViewport',
+    kept: 'dashboard.aiSkipScreenViewport',
+  },
+  'screen-chrome-invalid': {
+    added: 'dashboard.aiSkipScreenChrome',
+    kept: 'dashboard.aiSkipScreenChromeKept',
+  },
+  'screen-widget-rejected': {
+    added: 'dashboard.aiSkipScreenWidgetRejected',
+    kept: 'dashboard.aiSkipScreenWidgetRejectedKept',
   },
   'overlay-series-conflict': {
     added: 'dashboard.aiSkipOverlaySeriesConflict',
