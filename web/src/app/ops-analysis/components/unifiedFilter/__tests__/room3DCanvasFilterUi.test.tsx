@@ -268,4 +268,30 @@ describe('room3D canvas filter UI', () => {
     expect(await screen.findByText('暂未配置筛选项')).not.toBeNull();
     expect(screen.queryByDisplayValue('机房')).toBeNull();
   });
+
+  it('keeps the filter columns inside the dialog', async () => {
+    render(
+      <UnifiedFilterConfigModal
+        open
+        onCancel={vi.fn()}
+        onConfirm={vi.fn()}
+        definitions={[]}
+        layoutItems={[roomLayout()]}
+        dataSources={[]}
+      />,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    const modal = dialog.closest('.ant-modal') as HTMLElement;
+    const modalWidth = Number.parseInt(modal.style.width, 10);
+    const columns = [...dialog.querySelectorAll('col')];
+    const columnWidth = columns.reduce(
+      (total, column) => total + Number.parseInt((column as HTMLElement).style.width || '0', 10),
+      0,
+    );
+
+    expect(modalWidth).toBe(1040);
+    expect(columnWidth).toBeGreaterThan(0);
+    expect(columnWidth).toBeLessThanOrEqual(modalWidth - 48);
+  });
 });
