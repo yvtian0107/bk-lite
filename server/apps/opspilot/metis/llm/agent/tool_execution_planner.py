@@ -944,7 +944,9 @@ def enforce_k8s_namespace_lookup_first(
 
 _DASHBOARD_SEARCH_TOOL = "search_data_sources"
 _DASHBOARD_PREPARE_TOOL = "prepare_dashboard_proposal"
+_SCREEN_PREPARE_TOOL = "prepare_screen_proposal"
 _DASHBOARD_PREPARE_OBJECTIVE = "只改用户这句话点名的配置，调用 prepare_dashboard_proposal。" "点名的宽度写 w，高度写 h，分组写 groupId，其余配置写进对应字段。" "没点名的图表配置、位置、宽高和分组都不要写。"
+_SCREEN_PREPARE_OBJECTIVE = "只改用户这句话点名的大屏配置，调用 prepare_screen_proposal。位置用像素 x、y、w、h。不要写 groups 或 groupId。没点名的组件、位置、尺寸、背景和筛选都不要写。"
 
 
 def _without_dashboard_choice(plan: ToolExecutionPlan) -> list[ToolExecutionStep]:
@@ -963,7 +965,7 @@ def _without_dashboard_choice(plan: ToolExecutionPlan) -> list[ToolExecutionStep
 def _without_dashboard_prepare(plan: ToolExecutionPlan) -> list[ToolExecutionStep]:
     steps: list[ToolExecutionStep] = []
     for step in plan.steps:
-        tools = [tool for tool in step.tools if tool != _DASHBOARD_PREPARE_TOOL and tool != _REQUEST_USER_CHOICE]
+        tools = [tool for tool in step.tools if tool not in {_DASHBOARD_PREPARE_TOOL, _SCREEN_PREPARE_TOOL, _REQUEST_USER_CHOICE}]
         if not tools:
             continue
         if tools != list(step.tools):
@@ -973,12 +975,26 @@ def _without_dashboard_prepare(plan: ToolExecutionPlan) -> list[ToolExecutionSte
     return steps
 
 
+def _message_is_screen_canvas(user_message: str) -> bool:
+    """页面快照渲染进规划原文时的栏目标题。结构化画布优先看 extra_config.screen_canvas。"""
+    text = str(user_message or "")
+    return "大屏编辑状态" in text or "大屏组件编号" in text
+
+
+def _open_screen_canvas(extra) -> bool:
+    canvas = extra.get("screen_canvas") if isinstance(extra, dict) else None
+    if not isinstance(canvas, dict) or canvas.get("screenId") in (None, ""):
+        return False
+    return canvas.get("mode") not in {"share", "playback"}
+
+
 def ensure_dashboard_prepare_follows_search(
     plan: ToolExecutionPlan,
     available_names: set[str],
     *,
     max_steps: int,
     user_message: str = "",
+    screen_canvas: bool = False,
 ) -> ToolExecutionPlan:
     """搭盘检索之后必须套用方案。目录咨询只检索，不改画布。"""
     from apps.operation_analysis.services.dashboard_proposal_service import is_datasource_catalog_question
@@ -995,15 +1011,33 @@ def ensure_dashboard_prepare_follows_search(
         if len(steps) > max_steps:
             steps = steps[:max_steps]
         return ToolExecutionPlan(goal=plan.goal, steps=steps)
-    if _DASHBOARD_SEARCH_TOOL not in available_names or _DASHBOARD_PREPARE_TOOL not in available_names:
+    screen_canvas = (screen_canvas or _message_is_screen_canvas(user_message)) and _SCREEN_PREPARE_TOOL in available_names
+    prepare_tool = _SCREEN_PREPARE_TOOL if screen_canvas else _DASHBOARD_PREPARE_TOOL
+    prepare_objective = _SCREEN_PREPARE_OBJECTIVE if screen_canvas else _DASHBOARD_PREPARE_OBJECTIVE
+    if _DASHBOARD_SEARCH_TOOL not in available_names or prepare_tool not in available_names:
         return plan
-    planned = {tool for step in plan.steps for tool in (step.tools or [])}
-    if _DASHBOARD_SEARCH_TOOL in planned and _DASHBOARD_PREPARE_TOOL in planned:
-        return ToolExecutionPlan(goal=plan.goal, steps=_without_dashboard_choice(plan))
+    steps_in = list(plan.steps)
+    if screen_canvas:
+        swapped: list[ToolExecutionStep] = []
+        for step in plan.steps:
+            if _DASHBOARD_PREPARE_TOOL not in step.tools:
+                swapped.append(step)
+                continue
+            tools: list[str] = []
+            for tool in step.tools:
+                name = _SCREEN_PREPARE_TOOL if tool == _DASHBOARD_PREPARE_TOOL else tool
+                if name not in tools:
+                    tools.append(name)
+            objective = _SCREEN_PREPARE_OBJECTIVE if tools == [_SCREEN_PREPARE_TOOL] else step.objective
+            swapped.append(step.model_copy(update={"tools": tools, "objective": objective}))
+        steps_in = swapped
+    planned = {tool for step in steps_in for tool in (step.tools or [])}
+    if _DASHBOARD_SEARCH_TOOL in planned and prepare_tool in planned:
+        return ToolExecutionPlan(goal=plan.goal, steps=_without_dashboard_choice(ToolExecutionPlan(goal=plan.goal, steps=steps_in)))
     if _DASHBOARD_SEARCH_TOOL not in planned:
-        return plan
+        return ToolExecutionPlan(goal=plan.goal, steps=steps_in)
     steps: list[ToolExecutionStep] = []
-    for step in plan.steps:
+    for step in steps_in:
         tools = [tool for tool in step.tools if tool != _REQUEST_USER_CHOICE]
         if not tools:
             continue
@@ -1011,16 +1045,16 @@ def ensure_dashboard_prepare_follows_search(
             steps.append(step.model_copy(update={"tools": tools}))
         else:
             steps.append(step)
-    prepare_step = ToolExecutionStep(objective=_DASHBOARD_PREPARE_OBJECTIVE, tools=[_DASHBOARD_PREPARE_TOOL])
+    prepare_step = ToolExecutionStep(objective=prepare_objective, tools=[prepare_tool])
     steps.append(prepare_step)
     if len(steps) > max_steps:
         steps = steps[: max(max_steps, 1)]
-        if _DASHBOARD_PREPARE_TOOL not in {tool for step in steps for tool in step.tools}:
+        if prepare_tool not in {tool for step in steps for tool in step.tools}:
             steps[-1] = prepare_step
     logger.debug(
         "event=dashboard_prepare_step_appended search_tool=%s prepare_tool=%s",
         _DASHBOARD_SEARCH_TOOL,
-        _DASHBOARD_PREPARE_TOOL,
+        prepare_tool,
     )
     return ToolExecutionPlan(goal=plan.goal, steps=steps)
 
@@ -2208,6 +2242,7 @@ class ToolExecutionPlanner:
         agent_system_prompt: str = "",
         conversation_messages: Sequence[Any] | None = None,
         ppt_master_packages: Sequence[Any] | None = None,
+        screen_canvas: bool = False,
     ) -> ToolExecutionPlan:
         if not isinstance(payload, dict):
             raise ToolPlanningError("规划模型未返回 JSON 对象")
@@ -2257,6 +2292,7 @@ class ToolExecutionPlanner:
             available_names,
             max_steps=self._max_steps,
             user_message=user_message,
+            screen_canvas=screen_canvas,
         )
         plan = enforce_list_metrics_with_query(plan, available_names, max_tools_per_step=self._max_tools_per_step)
         plan = colocate_mlops_predict_with_monitor_query(plan, available_names, max_tools_per_step=self._max_tools_per_step)
@@ -2508,6 +2544,7 @@ class ToolExecutionPlanner:
         configurable = (config or {}).get("configurable") or {}
         graph_request = configurable.get("graph_request")
         request_extra = getattr(graph_request, "extra_config", None) or {}
+        open_screen = _open_screen_canvas(request_extra)
         unattended = isinstance(request_extra, dict) and request_extra.get("unattended") is True
         pending = request_extra.get("pending_question") or {}
         after_lookup = bool(completed_steps) and not failure
@@ -2625,6 +2662,7 @@ class ToolExecutionPlanner:
                     agent_system_prompt=agent_system_prompt,
                     conversation_messages=conversation_messages,
                     ppt_master_packages=ppt_master_packages,
+                    screen_canvas=open_screen,
                 )
 
             plan = normalize(payload, lookup_tools or tools)
