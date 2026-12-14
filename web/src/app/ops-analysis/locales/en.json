@@ -1219,6 +1219,8 @@
     "aiSkipComponentSwitchUnsupported": "{label} cannot use an in-component switch on this chart. The switch was not written.",
     "aiSkipComponentSwitchExtra": "{label} can have only one in-component switch. This parameter's switch was not written.",
     "aiSkipComponentSwitchControl": "{label} can turn on an in-component switch only for a dropdown or radio. The switch was not written.",
+    "aiSkipGroupUnmatchedAdded": "{label} did not join a group. The rest of its configuration was written.",
+    "aiSkipGroupUnmatchedKept": "{label} did not join the written group and stays in its previous group.",
     "undoAiApply": "Undo (Ctrl+Z)",
     "undoAiApplySuccess": "Undone",
     "redo": "Redo (Ctrl+Y)",
