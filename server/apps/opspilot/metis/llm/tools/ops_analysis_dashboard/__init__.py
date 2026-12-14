@@ -1101,6 +1101,7 @@ def _applied_with_skips_hint(skipped) -> str:
         "component-switch-unsupported",
         "component-switch-extra",
         "component-switch-control",
+        "group-unmatched",
     }
     parts = []
     if reasons - noted:
@@ -1113,7 +1114,32 @@ def _applied_with_skips_hint(skipped) -> str:
         parts.append("自定义选项为空、缺 label 或 value，或选项值重复。" "这次的 optionsSource 已去掉，其它 inputConfig 仍写入。不要再交这份选项。")
     if reasons & {"component-switch-unsupported", "component-switch-extra", "component-switch-control"}:
         parts.append("组件内切换没有写上。这种图不能用、控件不是下拉或单选，或筛选参数不能开。" "其它配置已写入。不写 componentSwitch 会保留画布上的开关，关掉要写 false。")
+    if "group-unmatched" in reasons:
+        parts.append("groupId 对不上分组编号，也不是这次新建分组的唯一名称。" "这项已去掉，组件没有进组，其余配置已写入。不要说这个组件已经分好组。")
     return "".join(parts)
+
+
+def _grouping_reply_hint(proposal) -> str:
+    """方案建了分组时，只把写了对应 groupId 的组件说成已经入组。"""
+    if not isinstance(proposal, dict):
+        return ""
+    groups = proposal.get("groups")
+    if not isinstance(groups, list):
+        return ""
+    ids = set()
+    for group in groups:
+        if not isinstance(group, dict) or group.get("removed") is True:
+            continue
+        ident = group.get("i") or group.get("id")
+        if isinstance(ident, str) and ident:
+            ids.add(ident)
+    if not ids:
+        return ""
+    layout = proposal.get("layout") if isinstance(proposal.get("layout"), list) else []
+    widgets = [item for item in layout if isinstance(item, dict) and item.get("removed") is not True]
+    if widgets and all(item.get("groupId") in ids for item in widgets):
+        return ""
+    return "方案里有分组。没有写上对应 groupId 的组件不要说已经分好组。"
 
 
 def _proposal_next_hint(result: dict):
@@ -1168,9 +1194,9 @@ def _proposal_next_hint(result: dict):
     if result.get("ok") is False:
         return "方案未应用。根据 reason 和 pending 修正对应组件后再调用，禁止原样重试，也不要换成未检索到的 id。"
     if result.get("ok") is True and isinstance(result.get("pageAction"), dict):
-        if result.get("skipped"):
-            return _applied_with_skips_hint(result.get("skipped"))
-        return _PROPOSAL_APPLIED_HINT
+        hint = _applied_with_skips_hint(result.get("skipped")) if result.get("skipped") else _PROPOSAL_APPLIED_HINT
+        extra = _grouping_reply_hint(result.get("proposal"))
+        return hint + extra if extra else hint
     return None
 
 
@@ -1183,7 +1209,8 @@ def _proposal_next_hint(result: dict):
         "选项依赖上游时，先把被引用的参数写成它自己的选项值。对不上就按返回的 choices 重写，不要用其它接口的 id，也不要让用户去下拉框里选。"
         "chartType 必须属于该数据源的 chart_type。composedLineBar 例外：它不要求数据源声明这个类型，sources 恰好两路，每路只能是 line 或 bar，并带上该路 dataSource 和完整字段映射，不能嵌套合成图。"
         "方案没写到的已有组件都留下，包括普通数据卡和合成图。拆开合成图时用原组件 i 写成一张折线或柱状，再写另一张。删除任何组件都写 removed:true，不能靠省略来删除。"
-        "删改已有组件或分组时，i 和 groupId 必须是当前画布上的编号。名称能对上时会改到那个编号；对不上则方案不写入，用返回的 widgets、groups 重写，不要新编编号。"
+        "删改已有组件或分组时，i 必须是当前画布上的编号。名称能对上时会改到那个编号。组件或分组的 i 对不上则方案不写入，用返回的 widgets、groups 重写，不要新编编号。"
+        "放入已有分组时，groupId 用该分组的编号。groupId 对不上分组编号，也不是这次新建分组的唯一名称时，只去掉这项，其余配置仍写入，组件没有进组。"
         "合成图任一路查询失败或两类目没有交集时，只跳过这一张并提示，其余照常写入。部分重叠和单位不同直接写入，不弹确认。"
         "single、gauge 没有 scalarCalc 时 selectedFields 必须有一个字段。scalarCalc.method 可以是 count、avg、max、min、sum、latest，latest 还要 timeField。"
         "除了 count，scalarCalc.field 用 selectedFields 里的数值字段。必填参数不要写空数组。"
@@ -1235,15 +1262,17 @@ def _proposal_next_hint(result: dict):
         "interaction、singleStyle、scalarCalc、filterBindings 写了就覆盖，不写就保留。名称和说明可写，标题可以插入筛选变量。"
         "图表类型和数据源都不变时，没写的键留在画布上，即使改了字段角色或 descriptionField。换图表类型或换数据源才整份替换。"
         "画布 24 列，同一行宽度之和不得超过 24。已有坐标能放进 24 列就原样保留。"
-        "只写用户这句话点名的配置。没点名的图表字段、位置、宽高和分组都不要写，省略的键留在画布上。"
-        "点名的宽度写 w，高度写 h，分组写 groupId。新组件没写坐标时不要填 0 或 8，页面会排到空位。"
+        "只写用户这句话点名的配置。没点名的图表字段、位置和宽高都不要写，省略的键留在画布上。"
+        "点名的宽度写 w，高度写 h。新组件没写坐标时不要填 0 或 8，页面会排到空位。"
+        "用户没提分组时，不要改已有组件原来属于哪一组。"
+        "如果方案里新建了分组，属于这些组的新组件必须写 groupId，值用这个分组的编号。"
         "filters 不写就保留定义，写 [] 也不清空。可改已有项的 enabled、name、defaultValue、order、inputConfig，没写到的定义留下。"
         "removed 不能删除筛选定义。新增定义的 key 必须是画布组件数据源上真实存在的参数，不能自造对不上的筛选项。"
         "filterValues 是当前选中的值，不写就保留。某条 id 写 null、空字符串或空数组才清空该条当前值，不要靠改 defaultValue 假装清空。"
         "filterBindings 写了就覆盖，不写就保留。组件是否跟随某条全局筛选看 filterBindings。"
         "groups 不写就保留分组和入组关系。新建或改名只写 groups 的 i 和 name，不要写 x、y、w、h。"
         "页面会按标题高度把新分组依次接在现有内容下面。不要把多个新分组都写成同一个 y，尤其不要都写 0。"
-        "解散一组写 removed:true。组件 groupId 写了才入组，null 才移出。"
+        "解散一组写 removed:true。组件 groupId 写了才入组，null 才移出。已有组件不写 groupId 则留在原来的组里。"
         "refreshInterval 只能是 0、60000、300000、600000，不写则保持原值。"
         "otherConfig.dataVariables 可写数据变量，字段是 id、name、dataSourceId、valueField、params、filterBindings、paramInputs。"
         "写了会替换整份变量列表。不写 otherConfig 则保留已有变量。不要写 timeSelector。"

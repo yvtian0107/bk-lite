@@ -1105,7 +1105,82 @@ def test_search_plan_without_prepare_gets_an_apply_step(caplog):
         )
         assert step.steps[-1].tools == ["prepare_dashboard_proposal"]
         assert step.steps[-1].objective == _DASHBOARD_PREPARE_OBJECTIVE
-    assert "没点名的图表配置、位置、宽高和分组都不要写" in _DASHBOARD_PREPARE_OBJECTIVE
+    assert "如果方案里新建了分组，属于这些组的新组件必须写 groupId，值用这个分组的编号" in _DASHBOARD_PREPARE_OBJECTIVE
+    assert "没点名的图表配置、位置、宽高和分组都不要写" not in _DASHBOARD_PREPARE_OBJECTIVE
+
+
+def test_success_hint_does_not_claim_grouping_without_group_ids(monkeypatch):
+    """方案有分组、组件没有对应 groupId 时，成功回复不要说已经分组。"""
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = {
+        "schemaVersion": "1.0",
+        "groups": [{"i": "g1", "name": "总览指标"}, {"i": "g2", "name": "实例分布"}],
+        "layout": [
+            {"i": "card-1", "name": "监控对象", "valueConfig": {"chartType": "single", "dataSource": 11}},
+            {"i": "card-2", "name": "监控实例", "valueConfig": {"chartType": "single", "dataSource": 12}},
+        ],
+    }
+
+    def fake_run(method, **kwargs):
+        return {"ok": True, "proposal": proposal, "pending": []}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    result = prepare_dashboard_proposal.func(proposal, "current", _config())
+    hint = result["_next_step_hint"]
+    assert result["success"] is True
+    assert "没有写上对应 groupId 的组件不要说已经分好组" in hint
+
+
+def test_unmatched_group_skip_says_the_widget_did_not_join(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = {
+        "schemaVersion": "1.0",
+        "groups": [{"i": "g1", "name": "总览指标"}],
+        "layout": [{"i": "card-new", "name": "监控对象", "valueConfig": {"chartType": "single", "dataSource": 11}}],
+    }
+
+    def fake_run(method, **kwargs):
+        return {
+            "ok": True,
+            "proposal": proposal,
+            "pending": [],
+            "skipped": [{"i": "card-new", "name": "监控对象", "reason": "group-unmatched"}],
+        }
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    result = prepare_dashboard_proposal.func(proposal, "current", _config())
+    hint = result["_next_step_hint"]
+    assert "没有进组" in hint
+    assert "其余配置已写入" in hint
+    assert "没有放进将要应用的方案" not in hint
+    assert result["data"]["pageAction"]["value"]["skips"][0]["reason"] == "group-unmatched"
+
+
+def test_dashboard_prepare_instructions_require_group_id_for_new_groups():
+    """用户没点名分组时，不要改已有组件的组；方案新建分组时，新组件必须写 groupId。"""
+    from apps.opspilot.metis.llm.agent.tool_execution_planner import _DASHBOARD_PREPARE_OBJECTIVE
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    required = (
+        "用户没提分组时，不要改已有组件原来属于哪一组",
+        "如果方案里新建了分组，属于这些组的新组件必须写 groupId，值用这个分组的编号",
+        "已有组件不写 groupId 则留在原来的组里",
+    )
+    forbidden = (
+        "没点名的图表字段、位置、宽高和分组都不要写",
+        "没点名的图表配置、位置、宽高和分组都不要写",
+        "i 和 groupId 必须是当前画布上的编号",
+    )
+    for text in (prepare_dashboard_proposal.description, _DASHBOARD_PREPARE_OBJECTIVE):
+        for phrase in required:
+            assert phrase in text
+        for phrase in forbidden:
+            assert phrase not in text
+    assert "放入已有分组时，groupId 用该分组的编号" in prepare_dashboard_proposal.description
+    assert "groupId 对不上分组编号，也不是这次新建分组的唯一名称时，只去掉这项，其余配置仍写入" in prepare_dashboard_proposal.description
+    assert "组件或分组编号对不上则方案不写入" not in prepare_dashboard_proposal.description
 
 
 def test_search_catalog_stays_in_the_next_step_summary():

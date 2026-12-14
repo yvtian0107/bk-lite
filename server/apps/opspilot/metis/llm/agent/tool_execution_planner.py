@@ -945,7 +945,14 @@ def enforce_k8s_namespace_lookup_first(
 _DASHBOARD_SEARCH_TOOL = "search_data_sources"
 _DASHBOARD_PREPARE_TOOL = "prepare_dashboard_proposal"
 _SCREEN_PREPARE_TOOL = "prepare_screen_proposal"
-_DASHBOARD_PREPARE_OBJECTIVE = "只改用户这句话点名的配置，调用 prepare_dashboard_proposal。" "点名的宽度写 w，高度写 h，分组写 groupId，其余配置写进对应字段。" "没点名的图表配置、位置、宽高和分组都不要写。"
+_DASHBOARD_PREPARE_OBJECTIVE = (
+    "只改用户这句话点名的配置，调用 prepare_dashboard_proposal。"
+    "点名的宽度写 w，高度写 h，其余配置写进对应字段。"
+    "没点名的图表配置、位置和宽高都不要写。"
+    "用户没提分组时，不要改已有组件原来属于哪一组。"
+    "如果方案里新建了分组，属于这些组的新组件必须写 groupId，值用这个分组的编号。"
+    "已有组件不写 groupId 则留在原来的组里。"
+)
 _SCREEN_PREPARE_OBJECTIVE = "只改用户这句话点名的大屏配置，调用 prepare_screen_proposal。位置用像素 x、y、w、h。不要写 groups 或 groupId。没点名的组件、位置、尺寸、背景和筛选都不要写。"
 
 

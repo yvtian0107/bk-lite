@@ -1233,6 +1233,8 @@
     "aiSkipComponentSwitchUnsupported": "{label} 这种图不能用组件内切换，没有写上组件内切换。",
     "aiSkipComponentSwitchExtra": "{label} 每个组件最多只能配置一个组件内切换，没有写上这个参数的组件内切换。",
     "aiSkipComponentSwitchControl": "{label} 只有下拉或单选才能开启组件内切换，没有写上组件内切换。",
+    "aiSkipGroupUnmatchedAdded": "{label} 没有进入分组，其余配置已写入。",
+    "aiSkipGroupUnmatchedKept": "{label} 没有进入所写的分组，仍留在原来的分组。",
     "undoAiApply": "撤销(Ctrl+Z)",
     "undoAiApplySuccess": "已撤销",
     "redo": "恢复(Ctrl+Y)",

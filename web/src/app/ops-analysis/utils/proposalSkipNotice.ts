@@ -27,7 +27,8 @@ export type ProposalSkipReason =
   | 'static-options-invalid'
   | 'component-switch-unsupported'
   | 'component-switch-extra'
-  | 'component-switch-control';
+  | 'component-switch-control'
+  | 'group-unmatched';
 
 export interface ProposalSkip {
   i?: string;
@@ -157,6 +158,10 @@ const NOTICE_KEYS: Record<ProposalSkipReason, { added: string; kept: string }> =
   'component-switch-control': {
     added: 'dashboard.aiSkipComponentSwitchControl',
     kept: 'dashboard.aiSkipComponentSwitchControl',
+  },
+  'group-unmatched': {
+    added: 'dashboard.aiSkipGroupUnmatchedAdded',
+    kept: 'dashboard.aiSkipGroupUnmatchedKept',
   },
 };
 
