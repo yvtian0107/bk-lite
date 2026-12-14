@@ -78,6 +78,7 @@ import {
   findReusableFilterDefinition,
   scanDataSourceFilterParams,
 } from '@/app/ops-analysis/utils/scanUnifiedFilterParams';
+import { filterSourceColumn } from '@/app/ops-analysis/utils/filterSourceIdentity';
 import {
   includeRoom3DCanvasFilter,
   layoutDeclaresRoom3D,
@@ -482,6 +483,26 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
           </Tag>
         </div>
       ),
+    },
+    {
+      title: t('dashboard.filterSource'),
+      dataIndex: 'source',
+      width: 160,
+      render: (_: unknown, record: UnifiedFilterDefinition) => {
+        const source = filterSourceColumn(record, definitions, dataSources, {
+          room: t('dataSource.room3D'),
+          topology: t('dashboard.applicationTopology'),
+        });
+        if (!source.label) return <span className="text-(--color-text-4)">—</span>;
+        return (
+          <div className="flex min-w-0 flex-col">
+            <span className="truncate text-(--color-text-1)">{source.label}</span>
+            {source.path ? (
+              <span className="truncate font-mono text-xs text-(--color-text-3)">{source.path}</span>
+            ) : null}
+          </div>
+        );
+      },
     },
     {
       title: t('dashboard.filterName'),

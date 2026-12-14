@@ -35,8 +35,7 @@ export const isRoom3DScreenItem = (
 };
 
 const isRoomFilterDefinition = (definition: UnifiedFilterDefinition) =>
-  definition.id === ROOM3D_FILTER_ID ||
-  (definition.key === ROOM3D_FILTER_KEY && definition.type === 'string');
+  definition.id === ROOM3D_FILTER_ID;
 
 const nextFilterOrder = (definitions: UnifiedFilterDefinition[]) =>
   definitions.reduce(

@@ -19,6 +19,7 @@ interface FilterBindingPanelProps {
   definitions: UnifiedFilterDefinition[];
   dataSourceParams: ParamItem[];
   filterBindings: FilterBindings;
+  sourceHandle?: string;
   onChange?: (bindings: FilterBindings) => void;
 }
 
@@ -33,6 +34,7 @@ const FilterBindingPanel: React.FC<FilterBindingPanelProps> = ({
   definitions,
   dataSourceParams,
   filterBindings,
+  sourceHandle,
   onChange,
 }) => {
   const { t } = useTranslation();
@@ -42,7 +44,7 @@ const FilterBindingPanel: React.FC<FilterBindingPanelProps> = ({
     const filterParams = getBindableFilterParams(dataSourceParams);
 
     return filterParams.map((param) => {
-      const matchedDefinition = matchFilterDefinitionForParam(definitions, param);
+      const matchedDefinition = matchFilterDefinitionForParam(definitions, param, sourceHandle);
       const filterId = matchedDefinition?.id || getFilterDefinitionId(param.name, param.type);
       const canBind = matchedDefinition?.enabled === true;
 
@@ -53,7 +55,7 @@ const FilterBindingPanel: React.FC<FilterBindingPanelProps> = ({
         filterId,
       };
     });
-  }, [dataSourceParams, definitions]);
+  }, [dataSourceParams, definitions, sourceHandle]);
 
   if (bindableParams.length === 0) {
     return (
@@ -77,7 +79,10 @@ const FilterBindingPanel: React.FC<FilterBindingPanelProps> = ({
   return (
     <div className="divide-y divide-(--color-border-1) rounded-md border border-(--color-border-1) bg-(--color-bg)">
       {bindableParams.map(({ param, matchedDefinition, canBind, filterId }) => {
-        const followsFilter = safeFilterBindings[filterId] !== false;
+        const legacyId = `${param.name}__${param.type}`;
+        const followsFilter = filterId in safeFilterBindings
+          ? safeFilterBindings[filterId] !== false
+          : safeFilterBindings[legacyId] !== false;
         const displayName = matchedDefinition?.name || param.alias_name || param.name;
         const hasCustomName = Boolean(displayName && displayName !== param.name);
 
