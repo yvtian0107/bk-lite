@@ -489,6 +489,20 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
       ),
     },
     {
+      title: t('dashboard.filterName'),
+      dataIndex: 'name',
+      width: 140,
+      onCell: fillCell,
+      render: (value: string, record: UnifiedFilterDefinition) => (
+        <Input
+          className="w-full"
+          value={value}
+          onChange={(e) => handleFieldChange(record.id, 'name', e.target.value)}
+          placeholder={t('common.inputTip')}
+        />
+      ),
+    },
+    {
       title: t('dashboard.filterSource'),
       dataIndex: 'source',
       width: 140,
@@ -508,20 +522,6 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
           </div>
         );
       },
-    },
-    {
-      title: t('dashboard.filterName'),
-      dataIndex: 'name',
-      width: 140,
-      onCell: fillCell,
-      render: (value: string, record: UnifiedFilterDefinition) => (
-        <Input
-          className="w-full"
-          value={value}
-          onChange={(e) => handleFieldChange(record.id, 'name', e.target.value)}
-          placeholder={t('common.inputTip')}
-        />
-      ),
     },
     {
       title: t('paramInput.controlType'),

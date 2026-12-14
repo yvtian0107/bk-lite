@@ -94,6 +94,52 @@ describe('ParamTable default value', () => {
       '默认值',
       '操作',
     ]);
+    // 添加数据源抽屉宽 900，内容区左右各 24。列宽总和超过内容区时查询参数表会出现横向滚动条。
+    const columnWidth = [...document.querySelectorAll('col')].reduce(
+      (total, column) => total + Number.parseInt((column as HTMLElement).style.width || '0', 10),
+      0,
+    );
+    expect(columnWidth).toBeGreaterThan(0);
+    expect(columnWidth).toBeLessThanOrEqual(900 - 48);
+  });
+
+  it('uses the same small control height for time range, date range, and date', () => {
+    const { container } = render(
+      <ParamTable
+        params={[
+          baseParam({ id: 'time', name: 'time', type: 'timeRange', value: 10080 }),
+          baseParam({
+            id: 'span',
+            name: 'span',
+            type: 'dateRange',
+            value: { rangeType: 'last_7_days' },
+          }),
+          baseParam({ id: 'day', name: 'day', type: 'date', value: '' }),
+        ]}
+        sourceType="rest_api"
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelectorAll('.ant-select-sm').length).toBeGreaterThanOrEqual(2);
+    expect(container.querySelector('.ant-picker-small')).toBeTruthy();
+    expect(container.querySelector('.ant-select:not(.ant-select-sm)')).toBeNull();
+  });
+
+  it('uses the same small switch for a boolean default and the required column', () => {
+    const { container } = render(
+      <ParamTable
+        params={[baseParam({ type: 'boolean', value: false })]}
+        sourceType="rest_api"
+        onChange={vi.fn()}
+      />,
+    );
+
+    const switches = container.querySelectorAll('.ant-switch');
+    expect(switches.length).toBe(2);
+    switches.forEach((node) => {
+      expect(node.className).toContain('ant-switch-small');
+    });
   });
 
   it('keeps a text box when the parameter has no input setup', () => {

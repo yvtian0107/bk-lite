@@ -99,6 +99,7 @@ const FormTimeSelector: React.FC<{
       ) : (
         <TimeSelector
           onlyTimeSelect
+          size="small"
           className="w-full"
           defaultValue={{
             selectValue: selectValue,
@@ -169,12 +170,15 @@ const ParamDefaultControl: React.FC<{
       fallback={<Input size="small" disabled={readOnly} className="w-full" />}
       onOptionsResolved={(options) => {
         if (query.blocked) return;
-        const next = retainFilterValueInOptions(
-          Array.isArray(value) || typeof value === "string" || typeof value === "number" || value == null
-            ? value
-            : null,
-          options,
-        );
+        let retainedInput: string | number | Array<string | number> | null = null;
+        if (typeof value === "string" || typeof value === "number") {
+          retainedInput = value;
+        } else if (Array.isArray(value)) {
+          retainedInput = value.filter((item): item is string | number => (
+            typeof item === "string" || typeof item === "number"
+          ));
+        }
+        const next = retainFilterValueInOptions(retainedInput, options);
         const emptyDefault = (item: unknown) => (
           item == null
           || item === ""
@@ -184,7 +188,17 @@ const ParamDefaultControl: React.FC<{
         const unchanged = Array.isArray(next) && Array.isArray(value)
           ? next.length === value.length && next.every((item, index) => item === value[index])
           : next === value;
-        if (!unchanged) onChange(next);
+        if (!unchanged) {
+          if (next == null) {
+            onChange(null);
+          } else if (typeof next === "string" || typeof next === "number") {
+            onChange(next);
+          } else if (Array.isArray(next)) {
+            onChange(next.filter((item): item is string | number => (
+              typeof item === "string" || typeof item === "number"
+            )));
+          }
+        }
       }}
       onChange={onChange}
     />
@@ -542,7 +556,7 @@ const ParamTable = React.forwardRef<ParamTableRef, ParamTableProps>(
         title: t("dataSource.defaultValue"),
         dataIndex: "value",
         key: "value",
-        width: 200,
+        width: 150,
         render: (text: any, record: ParamItem) => {
           const type = record.type || "string";
           const isFixed = record.name && record.filterType === "fixed";
@@ -585,6 +599,7 @@ const ParamTable = React.forwardRef<ParamTableRef, ParamTableProps>(
             return (
               <DateRangeSelector
                 disabled={readOnly}
+                size="small"
                 value={text as DateRangeValue | null}
                 className="w-full"
                 onChange={(val) =>
@@ -599,6 +614,7 @@ const ParamTable = React.forwardRef<ParamTableRef, ParamTableProps>(
           if (type === "boolean") {
             return (
               <Switch
+                size="small"
                 disabled={readOnly}
                 checked={!!text}
                 onChange={(val: boolean) =>

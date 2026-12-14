@@ -34,6 +34,7 @@ const translate = (key: string) => {
     'dashboard.unifiedFilterConfig': '全局筛选',
     'dashboard.filterKey': '参数名',
     'dashboard.filterName': '显示名称',
+    'dashboard.filterSource': '数据源',
     'dashboard.defaultValue': '默认值',
     'dashboard.enabled': '启用',
     'dashboard.configure': '配置',
@@ -231,6 +232,9 @@ describe('room3D canvas filter UI', () => {
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).queryByText('暂未配置筛选项')).toBeNull();
+    expect(
+      within(dialog).getAllByRole('columnheader').map((cell) => cell.textContent),
+    ).toEqual(['', '参数名', '显示名称', '数据源', '控件类型', '默认值', '启用']);
     expect(within(dialog).getByDisplayValue('机房')).not.toBeNull();
     expect(within(dialog).getByText('server_room_id')).not.toBeNull();
 
