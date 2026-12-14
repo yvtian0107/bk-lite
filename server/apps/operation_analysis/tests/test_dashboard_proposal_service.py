@@ -3122,6 +3122,19 @@ def test_unmatched_group_id_keeps_the_widget_and_reports_it_did_not_join():
     assert "groupId" not in named_in_the_sentence["proposal"]["layout"][0]
     assert named_in_the_sentence["skipped"] == [{"i": "card-new", "name": "监控对象", "reason": "group-unmatched"}]
 
+    named_only_in_the_sentence = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [_new_overview_card(groupId="不存在的组")],
+        },
+        [_count_source()],
+        utterance="把监控对象放进图表分组",
+        canvas=_live_canvas(),
+    )
+    assert named_only_in_the_sentence["ok"] is True
+    assert "groupId" not in named_only_in_the_sentence["proposal"]["layout"][0]
+    assert named_only_in_the_sentence["skipped"] == [{"i": "card-new", "name": "监控对象", "reason": "group-unmatched"}]
+
 
 def test_same_group_listed_on_the_canvas_and_in_the_proposal_still_matches_its_name():
     """画布和方案都写了同一个分组时，名称仍对上这一个编号，不当成对不上。"""

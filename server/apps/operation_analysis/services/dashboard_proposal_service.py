@@ -3408,7 +3408,7 @@ def _group_name_pool(canvas_groups: list[dict], proposal_groups: list[dict]) -> 
     return pool
 
 
-def _rewrite_group_ref(value, canvas_groups: list[dict], proposal_group_ids: set[str], utterance: str, name_pool: list[dict]):
+def _rewrite_group_ref(value, canvas_groups: list[dict], proposal_group_ids: set[str], name_pool: list[dict]):
     if not isinstance(value, str) or not value or value in proposal_group_ids:
         return value
     if any(item["i"] == value for item in canvas_groups):
@@ -3421,10 +3421,6 @@ def _rewrite_group_ref(value, canvas_groups: list[dict], proposal_group_ids: set
         ids = {item["i"] for item in name_pool if item.get("i") and _compact_name(item.get("name")) == needle}
         if len(ids) == 1:
             return next(iter(ids))
-        return value
-    hits = _named_hits(canvas_groups, utterance, set())
-    if len(hits) == 1:
-        return hits[0]["i"]
     return value
 
 
@@ -3443,7 +3439,7 @@ def _moved_group_ids(before, after) -> dict[str, str]:
     return moved
 
 
-def _resolve_widget_group_refs(proposal: dict, canvas_groups: list[dict], utterance: str) -> list[dict]:
+def _resolve_widget_group_refs(proposal: dict, canvas_groups: list[dict]) -> list[dict]:
     """把写成唯一分组名称的 groupId 改成编号。对不上的去掉，并记一笔没有进组。"""
     rows = [*_proposal_group_rows(proposal), *_layout_group_rows(proposal)]
     proposal_group_ids = {_entry_id(item) for item in rows if _entry_id(item)}
@@ -3455,7 +3451,7 @@ def _resolve_widget_group_refs(proposal: dict, canvas_groups: list[dict], uttera
             continue
         if item.get("itemType") == "group" or item.get("type") == "group":
             continue
-        item["groupId"] = _rewrite_group_ref(item.get("groupId"), canvas_groups, proposal_group_ids, utterance, name_pool)
+        item["groupId"] = _rewrite_group_ref(item.get("groupId"), canvas_groups, proposal_group_ids, name_pool)
         value = item.get("groupId")
         if not isinstance(value, str) or not value or value in known_ids:
             continue
@@ -3558,7 +3554,7 @@ def _retarget_canvas_proposal(proposal: dict, canvas: dict, utterance: str) -> d
     proposal["layout"] = layout
     if next_groups is not None:
         proposal["groups"] = next_groups
-    proposal["_group_membership_skips"] = _resolve_widget_group_refs(proposal, groups, utterance)
+    proposal["_group_membership_skips"] = _resolve_widget_group_refs(proposal, groups)
     return None
 
 
@@ -3962,7 +3958,7 @@ def prepare_dashboard_proposal(
             return missed
         stored_widgets = {item["i"]: item for item in _canvas_entries(canvas.get("widgets"))}
     else:
-        proposal["_group_membership_skips"] = _resolve_widget_group_refs(proposal, [], utterance or "")
+        proposal["_group_membership_skips"] = _resolve_widget_group_refs(proposal, [])
     group_skips = proposal.pop("_group_membership_skips", [])
     return _build_prepared_proposal(
         proposal,
