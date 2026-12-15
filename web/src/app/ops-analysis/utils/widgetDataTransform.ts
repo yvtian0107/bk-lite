@@ -416,22 +416,22 @@ export const buildDefaultFilterBindings = (
     return acc;
   }, {});
 
-  if (!Object.keys(autoBindings).length) {
-    return migratedExisting ?? existingBindings;
-  }
+  const merged = !Object.keys(autoBindings).length
+    ? (migratedExisting ?? existingBindings)
+    : {
+      ...autoBindings,
+      ...Object.entries(migratedExisting || {}).reduce<FilterBindings>(
+        (bindings, [filterId, enabled]) => {
+          if (filterId in autoBindings) bindings[filterId] = enabled;
+          return bindings;
+        },
+        {},
+      ),
+    };
 
-  const retainedBindings = Object.entries(migratedExisting || {}).reduce<FilterBindings>(
-    (bindings, [filterId, enabled]) => {
-      if (filterId in autoBindings) bindings[filterId] = enabled;
-      return bindings;
-    },
-    {},
-  );
-
-  return {
-    ...autoBindings,
-    ...retainedBindings,
-  };
+  // 全局行已经消失时，显式 false 不在 autoBindings 里。打开配置要留住它，
+  // 否则面板把缺省当成跟随。没有明确关过的参数不补 false。
+  return preserveUnfollowedFilterBindings(existingBindings, params, merged) ?? merged;
 };
 
 /**
