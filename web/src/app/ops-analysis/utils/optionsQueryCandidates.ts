@@ -1,7 +1,7 @@
 import type { InputControlConfig } from '@/app/ops-analysis/types/dataSource';
 import type { UnifiedFilterDefinition } from '@/app/ops-analysis/types/dashBoard';
 import { isBindableDataSourceParamType } from '@/app/ops-analysis/utils/dataSourceParamContract';
-import { OPTIONS_QUERY_INVALID } from '@/app/ops-analysis/utils/optionsQueryParamRefs';
+import { OPTIONS_QUERY_INVALID, resolveStoredFilterRef } from '@/app/ops-analysis/utils/optionsQueryParamRefs';
 import { pickMatchingFilterDefinition } from '@/app/ops-analysis/utils/scanUnifiedFilterParams';
 
 export type OptionsQueryCandidateOrigin = 'globalFilter' | 'componentParam';
@@ -145,6 +145,7 @@ const componentParamOwnsRef = (ref: string, context?: OptionsQueryEditorContext)
 /**
  * 保存时：已经是筛 id 的保持筛 id。
  * 本卡存在同名组件参数时，保留参数名，不把组件参引用收成同 key 的筛 id。
+ * 仍指向旧写法、且能唯一对到本数据源拆开后那一行时，写成新 id。
  * 其余裸名在筛唯一或能按选项身份对上时写成 definition.id。
  */
 export const canonicalizeOptionsQueryRef = (
@@ -156,6 +157,8 @@ export const canonicalizeOptionsQueryRef = (
   const filters = (context?.globalFilters ?? []).filter((filter) => filter.enabled !== false && filter.id);
   if (filters.some((filter) => filter.id === trimmed)) return trimmed;
   if (componentParamOwnsRef(trimmed, context)) return trimmed;
+  const stored = resolveStoredFilterRef(trimmed, context?.self.id, filters);
+  if (stored !== trimmed) return stored;
   const byKey = filters.filter((filter) => filter.key === trimmed);
   if (byKey.length === 1) return byKey[0].id;
   if (byKey.length > 1) {
@@ -176,7 +179,7 @@ export const canonicalizeOptionsQueryRef = (
   return trimmed;
 };
 
-/** 回显按 ref 精确对应。组件参名不因为唯一同 key 筛而显示成全局筛选。 */
+/** 回显按 ref 精确对应。对不上时，旧写法可以对到本数据源拆开后的那一行。组件参名不因为唯一同 key 筛而显示成全局筛选。 */
 export const resolveOptionsQueryChoice = (
   ref: string,
   choices: OptionsQueryCandidateChoice[],
@@ -188,7 +191,17 @@ export const resolveOptionsQueryChoice = (
   const globalMatches = choices.filter((choice) => (
     choice.origin === 'globalFilter' && choice.key === ref
   ));
-  return globalMatches.length === 1 ? globalMatches[0] : undefined;
+  if (globalMatches.length === 1) return globalMatches[0];
+  if (globalMatches.length > 1) return undefined;
+  const stored = resolveStoredFilterRef(
+    ref,
+    context?.self.id,
+    choices
+      .filter((choice) => choice.origin === 'globalFilter')
+      .map((choice) => ({ id: choice.ref })),
+  );
+  if (stored === ref.trim()) return undefined;
+  return choices.find((choice) => choice.ref === stored);
 };
 
 const toFilterDefinition = (
