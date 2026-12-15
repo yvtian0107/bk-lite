@@ -176,6 +176,7 @@ import {
   DASHBOARD_APPLY_TOOL,
   readDashboardApplyAction,
 } from '@/app/ops-analysis/utils/dashboardToolResult';
+import { planCanvasTurn, readCanvasTurnResult, turnActionLabelKey, turnNoticeTextKey, turnNoticeValues } from '@/app/ops-analysis/utils/aiTurnNotice';
 import {
   cloneDashboardUndoEntry,
   recordDashboardEdit,
@@ -1196,11 +1197,26 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
 
     useEffect(() => {
       return registerToolResultHandler(DASHBOARD_APPLY_TOOL, (result) => {
-        if (homepageMode) return;
         if (!claimToolCall(appliedToolCallsRef.current, result.toolCallId)) return;
         const current = applyProposalRef.current;
-        if (current.shareMode) return;
+        // 分享、首页和轮播播放都只读。页面这一侧不写入，但要显示同一份结果里的原因和下一步。
+        const readOnly = homepageMode
+          ? 'homepage' as const
+          : current.shareMode
+            ? 'share' as const
+            : playbackMode
+              ? 'playback' as const
+              : null;
         const action = readDashboardApplyAction(result.content);
+        const turn = readCanvasTurnResult(result.content);
+        // 没有写入时页面也要看得出原因和下一步，不能只靠查日志。
+        // 真的写入时跳过项由页面自己的 aiSkip* 提示，这里只补待确认和未核对。
+        const plan = planCanvasTurn({ turn, applied: Boolean(action), readOnly });
+        plan.rows.forEach((row) => {
+          const text = t(turnNoticeTextKey(row), undefined, turnNoticeValues(row, t(turnActionLabelKey(row.action))));
+          if (text) message.warning(text);
+        });
+        if (!plan.write) return;
         if (!action || !proposalTargetsDashboard(action.dashboardId, current.selectedDashboardId)) return;
         void (async () => {
           const refusals = await listComposedProposalRefusals(action.proposal.layout || [], async (source) => {
@@ -1313,16 +1329,18 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       syncFilterStateAfterLayoutChange,
       syncFilterValuesWithDefinitions,
       homepageMode,
+      playbackMode,
       syncLayoutFilterBindings,
       t,
     ]);
 
     useAiPageContext(() => {
       if (shareMode) return { sections: [] };
+      const readOnlyFlags = { shareMode, homepageMode, playbackMode, renderMode };
       return {
         app: 'ops-analysis',
         sections: [
-          buildDashboardCanvasTargetsSection(layout),
+          buildDashboardCanvasTargetsSection(layout, readOnlyFlags),
           buildDashboardEditStateSection({
             dashboardId: selectedDashboard?.data_id,
             name: selectedDashboard?.name,
@@ -1332,12 +1350,16 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
             otherConfig,
             refreshInterval: savedRefreshInterval,
             mode: isEditMode ? 'edit' : 'view',
+            ...readOnlyFlags,
           }),
         ],
       };
     }, [
       isEditMode,
       shareMode,
+      homepageMode,
+      playbackMode,
+      renderMode,
       layout,
       definitions,
       filterValues,

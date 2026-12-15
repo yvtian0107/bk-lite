@@ -24,6 +24,7 @@ const serializeEditSnapshot = (input: DashboardEditSnapshotInput, omitDescriptio
   dashboardId: input.dashboardId ?? '',
   mode: input.mode || 'edit',
   name: input.name || '',
+  ...(isReadOnlySnapshot(input) ? { locked: true } : {}),
   layout: layoutForContext(input.layout, omitDescriptions),
   filters: input.filters,
   filterValues: input.filterValues || {},
@@ -40,7 +41,21 @@ export interface DashboardEditSnapshotInput {
   otherConfig?: OtherConfig;
   refreshInterval?: number;
   mode?: 'view' | 'edit';
+  /** 分享页、首页和轮播播放只读：AI 不写回，标记随快照和短名单一起发给后端。 */
+  shareMode?: boolean;
+  homepageMode?: boolean;
+  playbackMode?: boolean;
+  renderMode?: boolean;
 }
+
+export type DashboardReadOnlyFlags = Pick<
+  DashboardEditSnapshotInput,
+  'shareMode' | 'homepageMode' | 'playbackMode' | 'renderMode'
+>;
+
+const isReadOnlySnapshot = (input: DashboardReadOnlyFlags) => Boolean(
+  input.shareMode || input.homepageMode || input.playbackMode || input.renderMode,
+);
 
 /**
  * 页面状态使用一个版本化 JSON 快照进入 page_context。
@@ -99,6 +114,7 @@ const savedSources = (raw: unknown) => {
  */
 export const buildDashboardCanvasTargetsSection = (
   layout: DashboardLayoutItem[],
+  flags: DashboardReadOnlyFlags = {},
 ): AiContextSection => {
   const widgets: Record<string, unknown>[] = [];
   const groups: { i: string; name: string }[] = [];
@@ -112,6 +128,9 @@ export const buildDashboardCanvasTargetsSection = (
     const widget: Record<string, unknown> = { i: item.i, name };
     const config = isRecord(item.valueConfig) ? item.valueConfig as Record<string, unknown> : undefined;
     if (config) {
+      // 只改已有点名字段时，后端靠图表类型和数据源判断这是增量修改还是整份替换。
+      const chartType = config.chartType;
+      if (typeof chartType === 'string' && chartType) widget.chartType = chartType;
       const dataSource = config.dataSource;
       if ((typeof dataSource === 'string' && dataSource !== '') || typeof dataSource === 'number') {
         widget.dataSource = dataSource;
@@ -127,6 +146,10 @@ export const buildDashboardCanvasTargetsSection = (
     id: 'dashboard-canvas-targets',
     label: '画布组件编号',
     priority: 110,
-    content: JSON.stringify({ widgets, groups }),
+    content: JSON.stringify({
+      widgets,
+      groups,
+      ...(isReadOnlySnapshot(flags) ? { locked: true } : {}),
+    }),
   };
 };

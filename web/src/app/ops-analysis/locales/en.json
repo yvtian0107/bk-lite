@@ -2053,7 +2053,16 @@
     "executionStatusRunning": "Running",
     "executionStatusSucceeded": "Succeeded",
     "executionStatusFailed": "Failed",
-    "executionStatusUnknown": "Unknown"
+    "executionStatusUnknown": "Unknown",
+    "aiTurnPendingRow": "Needs your input: {label} (reason {reason}, next {action})",
+    "aiTurnCoverageUnchecked": "Not checked this time: the semantic comparison did not run, so only deterministic validation passed.",
+    "aiTurnActionAskUser": "ask the user",
+    "aiTurnActionRetry": "retry with corrected fields",
+    "aiTurnActionSkip": "skip this item only",
+    "aiTurnActionStop": "stop",
+    "aiTurnSkippedRow": "Skipped {label} (reason {reason}, next {action})",
+    "aiTurnAdvisoryRow": "Review note: {reason} (next {action})",
+    "aiTurnBlockedRow": "This page is read-only, so the proposal was not written (reason {reason}, next {action})"
   },
   "opsAnalysisSidebar": {
     "addArch": "Add Architecture",

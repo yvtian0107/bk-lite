@@ -2053,7 +2053,16 @@
     "executionStatusRunning": "执行中",
     "executionStatusSucceeded": "执行成功",
     "executionStatusFailed": "执行失败",
-    "executionStatusUnknown": "状态未知"
+    "executionStatusUnknown": "状态未知",
+    "aiTurnPendingRow": "待确认：{label}（原因 {reason}，后续动作 {action}）",
+    "aiTurnCoverageUnchecked": "这次没有核对：语义对照没有跑成，方案只过了确定性校验。",
+    "aiTurnActionAskUser": "询问用户",
+    "aiTurnActionRetry": "按修正字段重试",
+    "aiTurnActionSkip": "只跳过这一项",
+    "aiTurnActionStop": "停止",
+    "aiTurnSkippedRow": "已跳过 {label}（原因 {reason}，后续动作 {action}）",
+    "aiTurnAdvisoryRow": "对照提示：{reason}（后续动作 {action}）",
+    "aiTurnBlockedRow": "这一页只读，方案没有写入（原因 {reason}，后续动作 {action}）"
   },
   "opsAnalysisSidebar": {
     "addArch": "添加架构图",

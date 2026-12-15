@@ -24,6 +24,7 @@ import { claimToolCall } from "@/app/ops-analysis/utils/dashboardToolResult";
 import { screenContextSections } from "@/app/ops-analysis/utils/screenEditContext";
 import { acceptScreenAiWrite } from "@/app/ops-analysis/utils/screenAiWrite";
 import { SCREEN_APPLY_TOOL, readScreenApplyAction } from "@/app/ops-analysis/utils/screenToolResult";
+import { planCanvasTurn, readCanvasTurnResult, turnActionLabelKey, turnNoticeTextKey, turnNoticeValues } from "@/app/ops-analysis/utils/aiTurnNotice";
 import { proposalSkipMessageParts } from "@/app/ops-analysis/utils/proposalSkipNotice";
 import { useScreenApi } from "@/app/ops-analysis/api/screen";
 import { readPlaybackInitialDetail, usePlaybackInitialDetail } from "@/app/ops-analysis/context/playbackInitialDetail";
@@ -1176,12 +1177,24 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
   const appliedScreenToolCallsRef = useRef(new Set<string>());
 
   useEffect(() => {
-    if (shareMode || playbackMode) return undefined;
+    // 分享页和轮播播放仍然要看得见「没有写入和原因」，所以这里也注册；
+    // acceptScreenAiWrite 在只读场景整单拒绝，不会写入。
     return registerToolResultHandler(SCREEN_APPLY_TOOL, (result) => {
       if (!claimToolCall(appliedScreenToolCallsRef.current, result.toolCallId)) return;
       const current = screenAiRef.current;
-      if (current.shareMode || current.playbackMode) return;
       const action = readScreenApplyAction(result.content);
+      const turn = readCanvasTurnResult(result.content);
+      const readOnly = current.shareMode
+        ? "share" as const
+        : current.playbackMode
+          ? "playback" as const
+          : null;
+      const plan = planCanvasTurn({ turn, applied: Boolean(action), readOnly });
+      plan.rows.forEach((row) => {
+        const text = t(turnNoticeTextKey(row), undefined, turnNoticeValues(row, t(turnActionLabelKey(row.action))));
+        if (text) message.warning(text);
+      });
+      if (!plan.write) return;
       if (!action) return;
       const stamped = action.proposal.screenId
         ?? (typeof action.screenId === "string" || typeof action.screenId === "number"
