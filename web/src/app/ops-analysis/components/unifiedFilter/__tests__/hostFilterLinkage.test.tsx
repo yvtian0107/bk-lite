@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/utils/i18n', () => ({
@@ -14,6 +14,12 @@ import { buildFiltersFromScreenItems } from '@/app/ops-analysis/(pages)/view/scr
 import FilterBindingPanel from '@/app/ops-analysis/components/unifiedFilter/filterBindingPanel';
 import { computePreviewDefinitions } from '@/app/ops-analysis/components/widgetConfig/utils/widgetConfigFormState';
 import { toComposedValueConfig } from '@/app/ops-analysis/composedLineBar/config';
+import {
+  APPLICATION_TOPOLOGY_DEPTH_FILTER_ID,
+  APPLICATION_TOPOLOGY_FILTER_ID,
+} from '@/app/ops-analysis/utils/applicationTopologyCanvasFilter';
+import { ROOM3D_FILTER_ID } from '@/app/ops-analysis/utils/room3DScreenFilter';
+import { buildDefaultFilterBindings } from '@/app/ops-analysis/utils/widgetDataTransform';
 import type {
   DashboardLayoutItem,
   FilterBindings,
@@ -33,6 +39,22 @@ const LEGACY_ID = 'instance_ids__string';
 const hostParam: ParamItem = {
   name: 'instance_ids',
   alias_name: '主机',
+  type: 'string',
+  filterType: 'filter',
+  value: null,
+};
+
+const organizationParam: ParamItem = {
+  name: 'organization',
+  alias_name: '组织',
+  type: 'string',
+  filterType: 'filter',
+  value: null,
+};
+
+const roomParam: ParamItem = {
+  name: 'server_room_id',
+  alias_name: '机房',
   type: 'string',
   filterType: 'filter',
   value: null,
@@ -103,6 +125,15 @@ const hostRow = (definitions: UnifiedFilterDefinition[]) =>
 
 const bindingsOf = (item: DashboardLayoutItem) =>
   'valueConfig' in item ? item.valueConfig?.filterBindings : undefined;
+
+const switchInRow = (view: ReturnType<typeof render>, label: string) => {
+  const row = view.getByText(label).closest('.justify-between');
+  if (!row) throw new Error(`missing row for ${label}`);
+  return within(row as HTMLElement).getByRole('switch');
+};
+
+const isSwitchDisabled = (toggle: HTMLElement) =>
+  toggle.hasAttribute('disabled') || toggle.getAttribute('aria-disabled') === 'true';
 
 afterEach(() => {
   cleanup();
@@ -407,6 +438,237 @@ describe('组合图和数据变量的同一把锁', () => {
     const turnedOff = close.mock.calls[0][0] as FilterBindings;
     const gone = publish([], appeared.definitions, [hostSource], [variable(turnedOff)]);
     expect(hostRow(gone.definitions)).toBeUndefined();
+  });
+});
+
+describe('关掉后再打开仍保持关闭', () => {
+  const metrics = source(7, '主机资源使用率Top10', 'host_top10', [hostParam, organizationParam]);
+  const handle = datasourceSourceHandle(metrics)!;
+  const orgId = datasourceFilterId(handle, 'organization', 'string');
+  const hostId = datasourceFilterId(handle, 'instance_ids', 'string');
+  const orgRow: UnifiedFilterDefinition = {
+    id: orgId,
+    key: 'organization',
+    name: '组织',
+    type: 'string',
+    enabled: true,
+    order: 0,
+    defaultValue: null,
+  };
+
+  it('组织行还在时，已保存的主机 false 不会在打开配置时被丢掉', () => {
+    const preview = computePreviewDefinitions([orgRow], metrics);
+    const opened = buildDefaultFilterBindings(
+      [hostParam, organizationParam],
+      preview,
+      { [LEGACY_ID]: false, [orgId]: true },
+      handle,
+    );
+    expect(opened?.[LEGACY_ID]).toBe(false);
+    expect(opened?.[orgId]).toBe(true);
+    expect(opened?.[hostId]).not.toBe(false);
+
+    const view = render(
+      <FilterBindingPanel
+        definitions={preview}
+        dataSourceParams={[hostParam, organizationParam]}
+        filterBindings={opened || {}}
+        sourceHandle={handle}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(switchInRow(view, '主机').getAttribute('aria-checked')).toBe('false');
+    expect(switchInRow(view, '组织').getAttribute('aria-checked')).toBe('true');
+    expect(isSwitchDisabled(switchInRow(view, '主机'))).toBe(false);
+  });
+
+  it('主机行还在时，关掉组织后再打开仍然是关闭，再打开并保存会把组织行加回来', () => {
+    const hostRowDef: UnifiedFilterDefinition = {
+      id: hostId,
+      key: 'instance_ids',
+      name: '主机',
+      type: 'string',
+      enabled: true,
+      order: 0,
+      defaultValue: null,
+    };
+    const preview = computePreviewDefinitions([hostRowDef], metrics);
+    const opened = buildDefaultFilterBindings(
+      [hostParam, organizationParam],
+      preview,
+      { [hostId]: true, organization__string: false },
+      handle,
+    );
+    expect(opened?.organization__string === false || opened?.[datasourceFilterId(handle, 'organization', 'string')] === false).toBe(true);
+
+    const onChange = vi.fn();
+    const view = render(
+      <FilterBindingPanel
+        definitions={preview}
+        dataSourceParams={[hostParam, organizationParam]}
+        filterBindings={opened || {}}
+        sourceHandle={handle}
+        onChange={onChange}
+      />,
+    );
+    const orgSwitch = switchInRow(view, '组织');
+    expect(orgSwitch.getAttribute('aria-checked')).toBe('false');
+    expect(isSwitchDisabled(orgSwitch)).toBe(false);
+    fireEvent.click(orgSwitch);
+    const turnedOn = onChange.mock.calls[0][0] as FilterBindings;
+    const orgSplit = datasourceFilterId(handle, 'organization', 'string');
+    expect(turnedOn[orgSplit] === true || turnedOn.organization__string === true).toBe(true);
+
+    const saved = publish(
+      [widget('主机关键指标', metrics.id, turnedOn, [hostParam, organizationParam])],
+      [hostRowDef],
+      [metrics],
+    );
+    expect(saved.definitions.some((item) => item.id === orgSplit)).toBe(true);
+    expect(saved.definitions.filter((item) => item.key === 'organization')).toHaveLength(1);
+  });
+
+  it('从来没有明确关掉的参数不会被写成关闭', () => {
+    const preview = computePreviewDefinitions([orgRow], metrics);
+    const opened = buildDefaultFilterBindings(
+      [hostParam, organizationParam],
+      preview,
+      { [orgId]: true },
+      handle,
+    );
+    expect(opened?.[LEGACY_ID]).not.toBe(false);
+    expect(opened?.[hostId]).not.toBe(false);
+    const view = render(
+      <FilterBindingPanel
+        definitions={preview}
+        dataSourceParams={[hostParam, organizationParam]}
+        filterBindings={opened || {}}
+        sourceHandle={handle}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(switchInRow(view, '主机').getAttribute('aria-checked')).toBe('true');
+  });
+});
+
+describe('场景筛选不充当数据源自己的行', () => {
+  const cabinet = source(9, '机房机柜容量', 'room_cabinet', [roomParam]);
+  const handle = datasourceSourceHandle(cabinet)!;
+  const roomSplitId = datasourceFilterId(handle, 'server_room_id', 'string');
+  const scene = (
+    enabled: boolean,
+  ): UnifiedFilterDefinition => ({
+    id: ROOM3D_FILTER_ID,
+    key: 'server_room_id',
+    name: '机房',
+    type: 'string',
+    enabled,
+    order: 0,
+    defaultValue: null,
+  });
+
+  it('场景行启用且自己的拆开绑定是关闭时，开关显示关闭，打开后写出自己的拆开 id', () => {
+    const definitions = computePreviewDefinitions([scene(true)], cabinet);
+    const onChange = vi.fn();
+    const view = render(
+      <FilterBindingPanel
+        definitions={definitions}
+        dataSourceParams={[roomParam]}
+        filterBindings={{ [roomSplitId]: false }}
+        sourceHandle={handle}
+        onChange={onChange}
+      />,
+    );
+    const toggle = view.getByRole('switch');
+    expect(view.queryByText('dashboard.filterDisabled')).toBeNull();
+    expect(isSwitchDisabled(toggle)).toBe(false);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    const turnedOn = onChange.mock.calls[0][0] as FilterBindings;
+    expect(turnedOn[roomSplitId]).toBe(true);
+    expect(turnedOn[ROOM3D_FILTER_ID]).not.toBe(false);
+
+    const viewSets = {
+      viewport: { width: 1920, height: 1080, adapter: 'fill' },
+      decorations: {},
+      items: [
+        {
+          id: 'room',
+          type: 'widget' as const,
+          chartType: 'room3D' as const,
+          title: '机房',
+          x: 0,
+          y: 0,
+          w: 200,
+          h: 120,
+          zIndex: 1,
+          valueConfig: { chartType: 'room3D' as const, sceneWidgetType: 'room3D' as const },
+        },
+        {
+          id: 'cabinet',
+          type: 'widget' as const,
+          chartType: 'line' as const,
+          title: '机房机柜容量',
+          x: 0,
+          y: 120,
+          w: 200,
+          h: 120,
+          zIndex: 2,
+          valueConfig: {
+            chartType: 'line' as const,
+            dataSource: cabinet.id,
+            dataSourceParams: [roomParam],
+            filterBindings: turnedOn,
+          },
+        },
+      ],
+    } as ScreenViewSets;
+    const filters = buildFiltersFromScreenItems({
+      viewSets,
+      previousDefinitions: [scene(true)],
+      dataSources: [cabinet],
+    });
+    const ids = filters.map((item) => item.id);
+    expect(ids).toContain(ROOM3D_FILTER_ID);
+    expect(ids).toContain(roomSplitId);
+    expect(ids).not.toContain(APPLICATION_TOPOLOGY_FILTER_ID);
+  });
+
+  it('场景筛选启用被关掉时，图表自己的机房开关仍可拨', () => {
+    const definitions = [
+      scene(false),
+      {
+        id: APPLICATION_TOPOLOGY_FILTER_ID,
+        key: 'application_system_id',
+        name: '应用系统',
+        type: 'string' as const,
+        enabled: false,
+        order: 1,
+        defaultValue: null,
+      },
+      {
+        id: APPLICATION_TOPOLOGY_DEPTH_FILTER_ID,
+        key: 'application_topology_depth',
+        name: '展开层级',
+        type: 'string' as const,
+        enabled: false,
+        order: 2,
+        defaultValue: null,
+      },
+    ];
+    const view = render(
+      <FilterBindingPanel
+        definitions={computePreviewDefinitions(definitions, cabinet)}
+        dataSourceParams={[roomParam]}
+        filterBindings={{}}
+        sourceHandle={handle}
+        onChange={vi.fn()}
+      />,
+    );
+    const toggle = view.getByRole('switch');
+    expect(view.queryByText('dashboard.filterDisabled')).toBeNull();
+    expect(isSwitchDisabled(toggle)).toBe(false);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
   });
 });
 
