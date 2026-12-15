@@ -13,6 +13,7 @@ import {
   getFilterDefinitionId,
   getBindableFilterParams,
 } from '@/app/ops-analysis/utils/widgetDataTransform';
+import { parseDatasourceFilterId } from '@/app/ops-analysis/utils/filterSourceIdentity';
 import { matchFilterDefinitionForParam } from '@/app/ops-analysis/utils/scanUnifiedFilterParams';
 
 interface FilterBindingPanelProps {
@@ -44,9 +45,25 @@ const FilterBindingPanel: React.FC<FilterBindingPanelProps> = ({
     const filterParams = getBindableFilterParams(dataSourceParams);
 
     return filterParams.map((param) => {
-      const matchedDefinition = matchFilterDefinitionForParam(definitions, param, sourceHandle);
+      const matchedByIdentity = matchFilterDefinitionForParam(definitions, param, sourceHandle);
+      // 打开配置时临时补的旧写法，以及别的数据源的拆开行，都不是这一源自己的行。
+      // 自己的行还不存在时开关仍可拨；已有行或未拆开的旧行被关掉启用时继续锁住。
+      const legacyRows = sourceHandle
+        ? definitions.filter((definition) =>
+          definition.key === param.name
+          && definition.type === param.type
+          && !parseDatasourceFilterId(definition.id))
+        : [];
+      const disabledLegacy = !matchedByIdentity
+        && legacyRows.some((definition) => definition.enabled === false);
+      const matchedDefinition = matchedByIdentity
+        ?? (legacyRows.length === 1 && !disabledLegacy ? legacyRows[0] : undefined);
       const filterId = matchedDefinition?.id || getFilterDefinitionId(param.name, param.type);
-      const canBind = matchedDefinition?.enabled === true;
+      const canBind = disabledLegacy
+        ? false
+        : matchedDefinition
+          ? matchedDefinition.enabled === true
+          : true;
 
       return {
         param,
