@@ -1,6 +1,7 @@
 import type { InputControlConfig } from '@/app/ops-analysis/types/dataSource';
 import type { UnifiedFilterDefinition } from '@/app/ops-analysis/types/dashBoard';
 import { isBindableDataSourceParamType } from '@/app/ops-analysis/utils/dataSourceParamContract';
+import { legacyFilterId, parseDatasourceFilterId } from '@/app/ops-analysis/utils/filterSourceIdentity';
 import { OPTIONS_QUERY_INVALID, resolveStoredFilterRef } from '@/app/ops-analysis/utils/optionsQueryParamRefs';
 import { pickMatchingFilterDefinition } from '@/app/ops-analysis/utils/scanUnifiedFilterParams';
 
@@ -217,20 +218,56 @@ const toFilterDefinition = (
 });
 
 /**
+ * 拆开后的绑定通常只记下本数据源那条。别的数据源同名筛选缺键不能当成跟随。
+ * 本数据源这一条还不存在时，仍按未拆开的行判断。
+ */
+const filtersThisComponentFollows = (
+  matched: OptionsQueryCandidateFilter[],
+  sourceHandle: string | undefined,
+): OptionsQueryCandidateFilter[] => {
+  if (!sourceHandle) return matched;
+  const own = matched.filter((filter) => parseDatasourceFilterId(filter.id)?.handle === sourceHandle);
+  const hasForeign = matched.some((filter) => {
+    const handle = parseDatasourceFilterId(filter.id)?.handle;
+    return Boolean(handle && handle !== sourceHandle);
+  });
+  return own.length > 0 || hasForeign ? own : matched;
+};
+
+const componentFollowsFilter = (
+  filterId: string,
+  param: Pick<OptionsQueryCandidateParam, 'name' | 'type'>,
+  filterBindings: Record<string, boolean> | null | undefined,
+  sourceHandle: string | undefined,
+): boolean => {
+  const bindings = filterBindings ?? {};
+  if (filterId in bindings) return bindings[filterId] !== false;
+  if (!sourceHandle) return true;
+  const legacyId = param.type ? legacyFilterId(param.name, param.type) : undefined;
+  if (legacyId && legacyId !== filterId && legacyId in bindings) {
+    return bindings[legacyId] !== false;
+  }
+  return true;
+};
+
+/**
  * 组件参数若可跟随全局筛选，引用读筛选当前值。
- * 绑定缺键与绑定面板一样视为跟随；只有显式 false 才读参数自身的值。
+ * 绑定缺键仍表示跟随，但只落在这个组件自己数据源的那条上。
+ * 自己那条显式关掉后，不改读另一个数据源的同名筛选。
  */
 export const readComponentOptionsQueryUpstream = ({
   ref,
   componentParams,
   definitions,
   filterBindings,
+  sourceHandle,
   readFilterValue,
 }: {
   ref: string;
   componentParams: OptionsQueryCandidateParam[];
   definitions: OptionsQueryCandidateFilter[];
   filterBindings?: Record<string, boolean> | null;
+  sourceHandle?: string;
   readFilterValue: (id: string) => unknown;
 }): unknown => {
   const enabled = definitions.filter((filter) => filter.enabled !== false && filter.id);
@@ -240,16 +277,22 @@ export const readComponentOptionsQueryUpstream = ({
   const param = componentParams.find((item) => item.name === ref);
   if (param) {
     if (param.filterType === 'filter') {
-      const bindings = filterBindings ?? {};
       const matched = enabled.filter((filter) => (
         filter.key === param.name && filter.type === param.type
       ));
-      const active = matched.filter((filter) => bindings[filter.id] !== false);
+      const pool = filtersThisComponentFollows(matched, sourceHandle);
+      const narrowed = pool !== matched;
+      const active = pool.filter((filter) => (
+        narrowed
+          ? componentFollowsFilter(filter.id, param, filterBindings, sourceHandle)
+          : (filterBindings ?? {})[filter.id] !== false
+      ));
       if (active.length === 1) return readFilterValue(active[0].id);
       if (active.length > 1) {
         const picked = pickMatchingFilterDefinition(
           active.map(toFilterDefinition),
           param,
+          narrowed ? sourceHandle : undefined,
         );
         return picked ? readFilterValue(picked.id) : OPTIONS_QUERY_INVALID;
       }

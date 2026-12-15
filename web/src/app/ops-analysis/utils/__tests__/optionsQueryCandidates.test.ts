@@ -364,4 +364,42 @@ describe('options query candidates', () => {
       readFilterValue,
     })).toBe('room-b');
   });
+
+  it('follows only this datasource when two sources share a filter name', () => {
+    const ownId = datasourceFilterId('portable::own', 'monitor_object_id', 'string');
+    const otherId = datasourceFilterId('portable::other', 'monitor_object_id', 'string');
+    const inputConfig = {
+      control: 'select' as const,
+      optionsSource: {
+        type: 'dynamic' as const,
+        sourceRef: { type: 'rest_api' as const, value: 'demo/objects' },
+        valueField: 'id',
+        labelField: 'name',
+      },
+    };
+    const definitions = [
+      { id: ownId, key: 'monitor_object_id', type: 'string', enabled: true, inputConfig },
+      { id: otherId, key: 'monitor_object_id', type: 'string', enabled: true, inputConfig },
+    ];
+    const componentParams = [{
+      name: 'monitor_object_id',
+      type: 'string',
+      filterType: 'filter' as const,
+      inputConfig,
+      value: 'local-object',
+    }];
+    const readFilterValue = (id: string) => (id === ownId ? 'own-host' : 'other-host');
+    const read = (filterBindings: Record<string, boolean>) => readComponentOptionsQueryUpstream({
+      ref: 'monitor_object_id',
+      componentParams,
+      definitions,
+      filterBindings,
+      sourceHandle: 'portable::own',
+      readFilterValue,
+    });
+
+    expect(read({})).toBe('own-host');
+    expect(read({ [ownId]: true })).toBe('own-host');
+    expect(read({ [ownId]: false })).toBe('local-object');
+  });
 });
