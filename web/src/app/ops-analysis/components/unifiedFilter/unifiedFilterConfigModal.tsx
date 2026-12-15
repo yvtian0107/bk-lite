@@ -207,7 +207,9 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
   );
 
   const scannedParams = useMemo(
-    () => scanDataSourceFilterParams(layoutItems, dataSources, initialDefinitions),
+    () => scanDataSourceFilterParams(layoutItems, dataSources, initialDefinitions, {
+      onlyFollowed: true,
+    }),
     [initialDefinitions, layoutItems, dataSources],
   );
 
