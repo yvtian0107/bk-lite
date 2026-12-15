@@ -396,6 +396,7 @@ const UnifiedFilterBar: React.FC<UnifiedFilterBarProps> = ({
               ref,
               enabledDefinitions,
               (id) => optionsQueryValues[id],
+              definition.id,
             );
             if (upstream.found === false) return undefined;
             return valueOfFoundOptionsQueryUpstream(upstream);

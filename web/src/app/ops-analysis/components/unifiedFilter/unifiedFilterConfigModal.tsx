@@ -72,6 +72,7 @@ import type {
 import {
   collectUnifiedFilterQueryIssues,
   dynamicQueryParamsOf,
+  rewriteBareQueryRefsToDefinitionIds,
 } from '@/app/ops-analysis/utils/optionsQueryParamRefs';
 import { optionsSourceSummary } from '@/app/ops-analysis/utils/optionsSourceIdentity';
 import {
@@ -207,7 +208,9 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
   );
 
   const scannedParams = useMemo(
-    () => scanDataSourceFilterParams(layoutItems, dataSources, initialDefinitions),
+    () => scanDataSourceFilterParams(layoutItems, dataSources, initialDefinitions, {
+      onlyFollowed: true,
+    }),
     [initialDefinitions, layoutItems, dataSources],
   );
 
@@ -333,7 +336,8 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
 
   const handleConfirm = () => {
     if (hasInvalidDateRangeDefinitions(definitions)) return;
-    const queryIssues = collectUnifiedFilterQueryIssues(definitions);
+    const healed = rewriteBareQueryRefsToDefinitionIds(definitions);
+    const queryIssues = collectUnifiedFilterQueryIssues(healed);
     if (queryIssues.length > 0) {
       const labels = new Map<string, string>();
       const namesByKey = new Map<string, Set<string>>();
@@ -352,7 +356,7 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
       message.error(queryIssues.map((issue) => describeQueryIssue(t, issue, labels)).join('；'));
       return;
     }
-    onConfirm(definitions.map(sanitizeUnifiedFilterDefinition));
+    onConfirm(healed.map(sanitizeUnifiedFilterDefinition));
     onCancel();
   };
 

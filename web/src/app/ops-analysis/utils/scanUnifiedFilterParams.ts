@@ -1,4 +1,5 @@
 import type {
+  FilterBindings,
   FilterValue,
   LayoutItem,
   UnifiedFilterDefinition,
@@ -235,6 +236,36 @@ const toScanInput = (
   dataSourceLabel,
 });
 
+export interface ScanDataSourceFilterOptions {
+  /** 只留下至少一个组件仍在跟随的参数。绑定缺失算跟随，只有显式 false 才排除。 */
+  onlyFollowed?: boolean;
+}
+
+const readLayoutDataSourceId = (value: unknown): number | undefined => {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value !== 'string' || value.trim() === '') return undefined;
+  const parsed = parseInt(value, 10);
+  return Number.isFinite(parsed) ? parsed : undefined;
+};
+
+/**
+ * 与画布重算同一条跟随规则：拆分 id 优先，没有再看旧的 name__type。
+ * 两条都没有记录时仍算跟随，避免把从未关过的参数藏起来。
+ */
+const bindingFollowsParam = (
+  bindings: FilterBindings | null | undefined,
+  targetId: string,
+  name: string,
+  type: string,
+) => {
+  if (bindings && targetId in bindings) return bindings[targetId] !== false;
+  const previousId = legacyFilterId(name, type);
+  if (targetId !== previousId && bindings && previousId in bindings) {
+    return bindings[previousId] !== false;
+  }
+  return true;
+};
+
 /** 主包与旧包各有一份 DatasourceItem，扫描只依赖这些字段。 */
 export interface ScannableFilterDataSource extends DatasourceIdentitySource {
   id: number;
@@ -258,16 +289,19 @@ export const scanDataSourceFilterParams = (
   layoutItems: Array<Pick<LayoutItem, 'valueConfig'>>,
   dataSources: ReadonlyArray<ScannableFilterDataSource>,
   existing: ReusableFilterDefinition[] = [],
+  options: ScanDataSourceFilterOptions = {},
 ): AssignedFilterGroup[] => {
   const usedDataSourceIds = new Set<number>();
+  const bindingsByDataSource = new Map<number, Array<FilterBindings | null | undefined>>();
   layoutItems.forEach((item) => {
     readWidgetQuerySources(item.valueConfig).forEach((source) => {
-      const dataSourceId = source.dataSource;
-      if (dataSourceId == null || dataSourceId === '') return;
-      const normalized = typeof dataSourceId === 'string' ? parseInt(dataSourceId, 10) : dataSourceId;
-      if (typeof normalized === 'number' && Number.isFinite(normalized)) {
-        usedDataSourceIds.add(normalized);
-      }
+      const dataSourceId = readLayoutDataSourceId(source.dataSource);
+      if (dataSourceId == null) return;
+      usedDataSourceIds.add(dataSourceId);
+      if (!options.onlyFollowed) return;
+      const bindings = bindingsByDataSource.get(dataSourceId) ?? [];
+      bindings.push(source.filterBindings);
+      bindingsByDataSource.set(dataSourceId, bindings);
     });
   });
 
@@ -277,14 +311,24 @@ export const scanDataSourceFilterParams = (
     const params = migrateParamItemsFromStringList(
       (Array.isArray(dataSource.params) ? dataSource.params : []) as ParamItem[],
     ).params;
+    const sourceHandle = datasourceSourceHandle(dataSource);
+    const bindings = bindingsByDataSource.get(dataSource.id) ?? [];
     params.forEach((param) => {
       if (param.filterType !== 'filter' || !isBindableDataSourceParamType(param.type)) return;
+      if (options.onlyFollowed) {
+        const targetId = sourceHandle
+          ? datasourceFilterId(sourceHandle, param.name, param.type)
+          : legacyFilterId(param.name, param.type);
+        const followed = bindings.some((item) =>
+          bindingFollowsParam(item, targetId, param.name, param.type));
+        if (!followed) return;
+      }
       inputs.push({
         ...toScanInput(
           param as ParamItem & { type: BindableDataSourceParamType },
           dataSource.name || dataSource.rest_api,
         ),
-        sourceHandle: datasourceSourceHandle(dataSource),
+        sourceHandle,
       });
     });
   });
