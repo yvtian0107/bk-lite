@@ -3251,6 +3251,38 @@ class ToolsNodes(
                 timeout=PLANNER_LLM_TIMEOUT_SECONDS,
                 max_retries=PLANNER_LLM_MAX_RETRIES,
             )
+            # 画布这类工具调用请求用更低且确定的温度。网关拒绝时重建一次不带温度的客户端。
+            from apps.opspilot.metis.llm.common.sampling_policy import plan_canvas_sampling, without_temperature
+
+            canvas_tools = any(getattr(tool, "name", "") in {"prepare_dashboard_proposal", "prepare_screen_proposal"} for tool in tools)
+            sampling = plan_canvas_sampling(graph_request, canvas_tools=canvas_tools)
+            if canvas_tools and sampling["applied"] is True:
+                planner_llm = self.get_llm_client(
+                    sampling["request"],
+                    disable_stream=True,
+                    isolated=True,
+                    timeout=PLANNER_LLM_TIMEOUT_SECONDS,
+                    max_retries=PLANNER_LLM_MAX_RETRIES,
+                )
+
+            def _planner_sampling_factory():
+                plain = without_temperature(graph_request)
+                return self.get_llm_client(
+                    plain,
+                    disable_stream=True,
+                    isolated=True,
+                    timeout=PLANNER_LLM_TIMEOUT_SECONDS,
+                    max_retries=PLANNER_LLM_MAX_RETRIES,
+                )
+
+            if canvas_tools:
+                extra_config = getattr(graph_request, "extra_config", None)
+                if isinstance(extra_config, dict):
+                    extra_config["canvas_sampling"] = {
+                        "requested": sampling["requested"],
+                        "temperature": sampling["temperature"],
+                        "applied": sampling["applied"],
+                    }
             thinking_body = (planner_llm.extra_body or {}) if isinstance(planner_llm, ChatOpenAI) else {}
             if thinking_body.get("enable_thinking") is True and thinking_body.get("chat_template_kwargs", {}).get("enable_thinking") is True:
                 # Qwen 思考可能超过网关的非流式等待窗口，规划器仍只解析合并后的整条消息。
@@ -3260,6 +3292,8 @@ class ToolsNodes(
             planner = ToolExecutionPlanner(
                 planner_llm,
                 accumulator=(token_usage_accumulator if isinstance(token_usage_accumulator, TokenUsageAccumulator) else None),
+                sampling=sampling if canvas_tools else None,
+                sampling_factory=_planner_sampling_factory if canvas_tools and sampling["applied"] else None,
             )
 
             async def _emit_planned_execution_status(phase: str, **payload: Any) -> None:
@@ -3804,11 +3838,7 @@ class ToolsNodes(
                             if isinstance(item, dict) and item.get("chartType")
                         ]
                         step_guidance += (
-                            "\n本轮已经按用户确认保存数据源。dataSource 只能用 "
-                            + "、".join(saved_ids)
-                            + "。图表只用 "
-                            + "、".join(saved_charts)
-                            + "。不要改用更早披露的旧数据源。"
+                            "\n本轮已经按用户确认保存数据源。dataSource 只能用 " + "、".join(saved_ids) + "。图表只用 " + "、".join(saved_charts) + "。不要改用更早披露的旧数据源。"
                         )
                     if "alerts_list_alerts" in step.tools:
                         step_guidance += "\n查询活跃或未关闭的告警，调用 alerts_list_alerts 时明确传 status='active'。" "空参数查询会包含已恢复与关闭的工单，其 count 不能作为活跃数。按查询返回的数据汇总。"

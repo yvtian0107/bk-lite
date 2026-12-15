@@ -2824,6 +2824,102 @@ def _note_dashboard_scroll(config: dict, item: dict, skipped: list) -> None:
     )
 
 
+def _delta_edit(item: dict, config: dict, stored: dict | None) -> bool:
+    """只改点名的内容：画布上已有，且这张卡的图表类型和数据源没变时按增量校验。
+
+    增量只校验这次写到的键，未写的不补，完整性由页面按画布上的原组件合并后判断。
+    换图表类型或换数据源是整份替换，仍要求写出完整组件。
+    """
+    if not isinstance(stored, dict):
+        return False
+    written_chart = config.get("chartType")
+    if written_chart not in (None, "") and str(written_chart) != str(stored.get("chartType") or ""):
+        return False
+    written_source = config.get("dataSource")
+    if written_source not in (None, ""):
+        stored_source = stored.get("dataSource")
+        if stored_source in (None, ""):
+            return False
+        if str(written_source) != str(stored_source):
+            return False
+    return True
+
+
+def _take_delta_widget(
+    item: dict,
+    config: dict,
+    index: int,
+    by_id: dict,
+    pending: list,
+    layout: list,
+    skipped: list,
+    stored: dict,
+    *,
+    option_rows=None,
+    utterance: str = "",
+    fills=None,
+    organization_choices=None,
+    stored_widgets=None,
+) -> dict | None:
+    """已有组件只改点名的内容。只校验这次写到的键，未写的不补也不检查完整性。"""
+    _drop_retired_topn(config)
+    written_config = dict(config)
+    source_id = config.get("dataSource", stored.get("dataSource"))
+    source = _brief_for_datasource(by_id, source_id)
+    if source is None:
+        if "dataSource" in config:
+            pending.append({"index": index, "reason": "datasource_not_found", "dataSource": config.get("dataSource")})
+            return None
+        # 画布上的数据源不在本次可见目录里，无法核对字段和参数；只写入本句写到的内容。
+        written = {key: value for key, value in item.items() if key != "valueConfig"}
+        if config:
+            written["valueConfig"] = config
+        layout.append(written)
+        return None
+    known_fields = {field["name"] for field in source.get("fields") or [] if isinstance(field, dict)}
+    if known_fields:
+        unknown = sorted(name for name in _widget_fields(config) if name not in known_fields)
+        if unknown:
+            return {"ok": False, "reason": "unknown_field", "pending": [{"index": index, "fields": unknown, "allowedFields": sorted(known_fields)}]}
+    if _params_on(config):
+        provided = {param.get("name"): param for param in _params_on(config) if param.get("name")}
+        params, param_pending, option_failure = _complete_declared_params(
+            provided,
+            source,
+            index,
+            by_id,
+            option_rows,
+            utterance,
+            fills,
+            item.get("i") or item.get("id"),
+            organization_choices,
+            _saved_values_for_widget(stored_widgets, item, source.get("id")),
+        )
+        if option_failure:
+            return option_failure
+        pending.extend(param_pending)
+        config["dataSourceParams"] = params
+        _strip_param_options_sources(params, by_id, skipped, item.get("i") or item.get("id"))
+    if "tableConfig" in config:
+        _normalize_table_columns(config, str(config.get("chartType") or stored.get("chartType") or ""))
+    if "scalarCalc" in config:
+        _bind_scalar_calc_field(config)
+    if "singleStyle" in config:
+        style, icon_failure = _canonicalize_single_style(config.get("singleStyle"), index)
+        if icon_failure:
+            return icon_failure
+        if isinstance(style, dict):
+            config["singleStyle"] = style
+    _note_dashboard_scroll(config, item, skipped)
+    # 归一化只补这次写到的键；未写的不补，画布上的原值由页面保留。
+    config = {key: value for key, value in config.items() if key in written_config}
+    written = {key: value for key, value in item.items() if key != "valueConfig"}
+    if config:
+        written["valueConfig"] = config
+    layout.append(written)
+    return None
+
+
 def _take_datasource_widget(
     item: dict,
     config: dict,
@@ -2902,6 +2998,7 @@ def _take_layout_item(item, index: int, by_id: dict, state: dict) -> dict | None
     if item.get("itemType") == "group" or item.get("type") == "group":
         state["lifted_groups"].append(item)
         return None
+    stored = _stored_widget(state.get("stored_widgets"), item)
     if item.get("removed") is True:
         ident = item.get("i") or item.get("id")
         if not isinstance(ident, str) or not ident:
@@ -2929,6 +3026,22 @@ def _take_layout_item(item, index: int, by_id: dict, state: dict) -> dict | None
         state["skipped"].extend(composed.get("skipped") or [])
         state["layout"].append(composed["item"])
         return None
+    if _delta_edit(item, config, stored):
+        return _take_delta_widget(
+            item,
+            config,
+            index,
+            by_id,
+            state["pending"],
+            state["layout"],
+            state["skipped"],
+            stored,
+            option_rows=state.get("option_rows"),
+            utterance=state.get("utterance") or "",
+            fills=state.get("filled_params"),
+            organization_choices=state.get("organization_choices"),
+            stored_widgets=state.get("stored_widgets"),
+        )
     if chart_type not in AI_CHART_TYPES:
         return {"ok": False, "reason": "chart_type", "pending": [{"index": index, "chartType": chart_type}]}
     return _take_datasource_widget(
@@ -3159,10 +3272,13 @@ def _saved_source_entries(raw) -> list[dict]:
 
 
 def _canvas_widget_entry(item: dict) -> dict:
-    """短名单和完整快照都收成同一份：编号、名称、数据源、已存参数。不带整份编辑配置。"""
+    """短名单和完整快照都收成同一份：编号、名称、图表、数据源、已存参数。不带整份编辑配置。"""
     name = item.get("name") if isinstance(item.get("name"), str) else ""
     entry = {"i": item["i"], "name": name.strip()}
     config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
+    chart = item.get("chartType") if isinstance(item.get("chartType"), str) else config.get("chartType")
+    if isinstance(chart, str) and chart:
+        entry["chartType"] = chart
     data_source = item.get("dataSource")
     if data_source in (None, ""):
         data_source = config.get("dataSource")
@@ -3200,6 +3316,14 @@ def _targets_from_layout(layout) -> dict:
 
 
 _EDIT_STATE_TOO_LARGE = "仪表盘编辑配置过长，本轮无法安全搭盘。请先减少组件后再描述调整。"
+_LOCK_FLAGS = ("locked", "share", "playback", "homepage", "render")
+
+
+def _locked_from_snapshot(snapshot) -> bool:
+    """分享页、首页和轮播播放只读。页面把 locked 写进快照，写回整份拒绝。"""
+    if not isinstance(snapshot, dict):
+        return False
+    return any(snapshot.get(flag) is True for flag in _LOCK_FLAGS)
 
 
 def edit_state_too_long_from_page_context(page_context) -> bool:
@@ -3234,17 +3358,21 @@ def dashboard_canvas_targets(page_context) -> dict | None:
     """从本轮页面状态抽出组件编号、名称、数据源和已存参数。
 
     完整快照超过页面文字预算时会被换成提示句。短名单一直保留，优先用它。
+    locked 为真表示这是分享页、首页或轮播播放，本轮不写画布。
     """
     compact = _canvas_from_section(page_context, "dashboard-canvas-targets")
     if isinstance(compact, dict) and isinstance(compact.get("widgets"), list):
         return {
             "widgets": _canvas_entries(compact.get("widgets")),
             "groups": _canvas_entries(compact.get("groups")),
+            "locked": compact.get("locked") is True,
         }
     snapshot = _canvas_from_section(page_context, "dashboard-edit-state")
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("layout"), list):
         return None
-    return _targets_from_layout(snapshot.get("layout"))
+    targets = _targets_from_layout(snapshot.get("layout"))
+    targets["locked"] = _locked_from_snapshot(snapshot)
+    return targets
 
 
 def _canvas_entries(raw) -> list[dict]:
@@ -3929,10 +4057,13 @@ def prepare_dashboard_proposal(
     conversation_key: str = "",
 ) -> dict:
     """补全固定参数并校验方案。参数值按该参数自己的选项核对，不预览图表数据。"""
-    if not isinstance(proposal, dict) or proposal.get("schemaVersion") != SCHEMA_VERSION:
-        return {"ok": False, "reason": "schema", "pending": []}
-    if not isinstance(proposal.get("layout"), list):
-        return {"ok": False, "reason": "layout", "pending": []}
+    from apps.operation_analysis.services.ai_proposal_schema import validate_proposal_structure
+
+    structure = validate_proposal_structure(proposal, "dashboard")
+    if structure["ok"] is not True:
+        return {"ok": False, "reason": structure["reason"], "pending": structure["pending"]}
+    if isinstance(canvas, dict) and canvas.get("locked") is True:
+        return {"ok": False, "reason": "dashboard_locked", "pending": []}
     decision = origin_decision(utterance or "", current_utterance or utterance or "", briefs)
     if decision["status"] == "wait":
         _remember_canvas_baseline(conversation_key, user_info, canvas)

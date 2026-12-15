@@ -246,7 +246,26 @@ def _geometry_item(item: dict, chart: str) -> dict:
     return prepared
 
 
-def _prepare_data_widget(item: dict, chart: str, briefs, kept: bool, skips: list) -> dict | None:
+def _dashboard_canvas_for_screen(canvas_items: list[dict]) -> dict:
+    """把大屏组件短名单换成仪表盘增量校验用的画布：编号、名称、图表、数据源。"""
+    widgets = []
+    for entry in canvas_items:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry.get("id"):
+            continue
+        widget = {"i": entry["id"], "name": entry.get("name") or ""}
+        chart = entry.get("chartType")
+        if isinstance(chart, str) and chart:
+            widget["chartType"] = chart
+        source = entry.get("dataSource")
+        if source not in (None, ""):
+            widget["dataSource"] = source
+        if isinstance(entry.get("params"), list):
+            widget["params"] = entry["params"]
+        widgets.append(widget)
+    return {"widgets": widgets, "groups": []}
+
+
+def _prepare_data_widget(item: dict, chart: str, briefs, kept: bool, skips: list, canvas_items=None) -> dict | None:
     from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal
 
     config = dict(item.get("valueConfig") or {})
@@ -266,6 +285,7 @@ def _prepare_data_widget(item: dict, chart: str, briefs, kept: bool, skips: list
             ],
         },
         briefs,
+        canvas=_dashboard_canvas_for_screen(canvas_items or []) if kept else None,
     )
     if not isinstance(prepared, dict) or prepared.get("ok") is not True:
         skips.append(
@@ -327,7 +347,7 @@ def _prepare_item(item: dict, canvas_items: list[dict], briefs, skips: list) -> 
     config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
     touches_data = any(key in config for key in _DATA_KEYS) or (not kept and chart)
     if kind in {"", "widget"} and chart and touches_data:
-        return _prepare_data_widget(item, chart, briefs, kept, skips)
+        return _prepare_data_widget(item, chart, briefs, kept, skips, canvas_items)
     if kind in {"", "widget"} and chart and _scroll_request(config):
         if chart not in ROW_SCROLL_CHARTS:
             skips.append(_skip(item, "screen-scroll-unsupported", kept=kept))
@@ -438,16 +458,17 @@ def screen_target_matches(requested, canvas: dict) -> bool:
 
 def prepare_screen_proposal(proposal: dict, briefs: list[dict], canvas=None, utterance: str = "") -> dict:
     """校验大屏方案。写不进去的条目记入 skipped，其余留下。"""
+    from apps.operation_analysis.services.ai_proposal_schema import validate_proposal_structure
+
     del utterance
     if not isinstance(canvas, dict):
         return {"ok": False, "reason": "screen_missing", "pending": []}
     if canvas.get("mode") in {"share", "playback"}:
         return {"ok": False, "reason": "screen_locked", "pending": []}
-    if not isinstance(proposal, dict) or proposal.get("schemaVersion") != SCHEMA_VERSION:
-        return {"ok": False, "reason": "schema", "pending": []}
+    structure = validate_proposal_structure(proposal, "screen")
+    if structure["ok"] is not True:
+        return {"ok": False, "reason": structure["reason"], "pending": structure["pending"]}
     if "layout" in proposal and "items" not in proposal:
-        return {"ok": False, "reason": "items", "pending": []}
-    if "items" in proposal and not isinstance(proposal.get("items"), list):
         return {"ok": False, "reason": "items", "pending": []}
     canvas_items = [item for item in (canvas.get("items") or []) if isinstance(item, dict)]
     skips = []

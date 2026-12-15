@@ -2847,6 +2847,7 @@ def test_canvas_targets_come_from_the_page_snapshot():
     assert targets == {
         "widgets": [{"i": "mc-instance-status", "name": "监控实例启用与停用分布"}],
         "groups": [{"i": "group-1", "name": "图表"}],
+        "locked": False,
     }
 
 
@@ -2867,7 +2868,7 @@ def test_canvas_targets_prefer_the_short_list_when_the_snapshot_is_replaced():
             {"id": "dashboard-edit-state", "content": "仪表盘编辑配置过长，本轮无法安全搭盘。请先减少组件后再描述调整。"},
         ]
     }
-    assert dashboard_canvas_targets(page) == compact
+    assert dashboard_canvas_targets(page) == {**compact, "locked": False}
     assert dashboard_canvas_targets({"sections": page["sections"][1:]}) is None
 
 

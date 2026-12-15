@@ -1215,11 +1215,11 @@ toolkits:
         description: 结构化数据需求列表，每项至少包含 text，可包含 purpose、domain、metric、dimension、analysisType、chartType。
         required: true
   - name: prepare_dashboard_proposal
-    description: 校验并应用运营分析仪表盘方案。通过后页面直接写入当前画布，不要再次调用。proposal.schemaVersion 固定为 "1.0"。layout 是扁平组件数组，禁止 row、children。dataSource 只能填 search_data_sources 返回的数字 id，字段只能填该数据源 fields 里的 name。chartType 必须属于该数据源的 chart_type。single 和 gauge 的 selectedFields 必须有一个字段。pie 填写 dimensionField 与 valueField。画布 12 列，同一行宽度之和不得超过 12。dashboard_id 用 current。用户要求搭建时必须调用本工具，不能只输出文字方案。
+    description: 校验并应用运营分析仪表盘方案。通过后页面直接写入当前画布，不要再次调用。proposal.schemaVersion 固定为 "1.0"。layout 是扁平组件数组，禁止 row、children。dataSource 只能填 search_data_sources 返回的数字 id，字段只能填该数据源 fields 里的 name。chartType 必须属于该数据源的 chart_type。single 和 gauge 的 selectedFields 必须有一个字段。pie 填写 dimensionField 与 valueField。画布 24 列，同一行宽度之和不得超过 24。只写用户这句话点名的配置：改已有组件时没点名的字段、位置、尺寸和分组归属由画布保留，不要重写整份组件。dashboard_id 用 current。用户要求搭建时必须调用本工具，不能只输出文字方案。
     parameters:
       proposal:
         type: object
-        description: schemaVersion 为字符串 "1.0" 的对象。layout 必须显式传入数组，只有要求清空时才为空。组件在 layout，每项用 valueConfig.chartType 与 valueConfig.dataSource（检索返回的数字 id）。single 和 gauge 的 valueConfig.selectedFields 填写一个 fields[].name，不能为空。pie 用 dimensionField 与 valueField。禁止 title、panels、chart_type、data_source_id。
+        description: schemaVersion 为字符串 "1.0" 的对象。只允许 schemaVersion、layout、filters、filterValues、groups、refreshInterval、otherConfig。layout 必须显式传入数组，只有要求清空时才为空。组件在 layout，每项用 valueConfig.chartType 与 valueConfig.dataSource（检索返回的数字 id）。single 和 gauge 的 valueConfig.selectedFields 填写一个 fields[].name，不能为空。pie 用 dimensionField 与 valueField。禁止 title、panels、chart_type、data_source_id。
         required: true
       dashboard_id:
         type: string
