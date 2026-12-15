@@ -145,6 +145,8 @@ interface ParamInputConfigEditorProps {
   dataVariables?: Array<{ id: string; name: string }>;
   /** 打开新建数据变量。保存后这条会出现在下拉里并被选中。 */
   onCreateDataVariable?: (variable: DataVariable) => void;
+  /** 内置数据源只展示已有配置，确认不会写回。 */
+  readOnly?: boolean;
 }
 
 interface SortableStaticTableRowProps extends React.HTMLAttributes<HTMLTableRowElement> {
@@ -436,6 +438,7 @@ export const ParamInputConfigEditor: React.FC<ParamInputConfigEditorProps> = ({
   optionsQueryContext,
   dataVariables,
   onCreateDataVariable,
+  readOnly = false,
 }) => {
   const { t } = useTranslation();
   const { getDataSourceList, getSourceDataByApiId, resolveOptionSource } = useDataSourceApi();
@@ -1325,9 +1328,10 @@ export const ParamInputConfigEditor: React.FC<ParamInputConfigEditorProps> = ({
       )}
       open={open}
       onCancel={onCancel}
-      onOk={handleConfirm}
+      onOk={readOnly ? onCancel : handleConfirm}
       okText={t('common.confirm')}
-      cancelText={t('common.cancel')}
+      okButtonProps={readOnly ? { style: { display: 'none' } } : undefined}
+      cancelText={readOnly ? t('common.close') : t('common.cancel')}
       width={760}
       centered
       destroyOnHidden
@@ -1340,6 +1344,7 @@ export const ParamInputConfigEditor: React.FC<ParamInputConfigEditorProps> = ({
     >
       <Form
         form={form}
+        disabled={readOnly}
         layout={horizontal ? 'horizontal' : 'vertical'}
         colon={false}
         labelAlign="left"

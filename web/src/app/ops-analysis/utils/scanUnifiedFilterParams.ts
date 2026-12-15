@@ -23,6 +23,13 @@ import {
 } from '@/app/ops-analysis/utils/optionsSourceIdentity';
 import { migrateParamItemsFromStringList } from '@/app/ops-analysis/utils/stringParamMultipleMigrate';
 import { readWidgetQuerySources } from '@/app/ops-analysis/composedLineBar/querySources';
+import {
+  datasourceFilterId,
+  datasourceSourceHandle,
+  legacyFilterId,
+  parseDatasourceFilterId,
+  type DatasourceIdentitySource,
+} from '@/app/ops-analysis/utils/filterSourceIdentity';
 
 export interface FilterParamScanInput {
   name: string;
@@ -32,6 +39,7 @@ export interface FilterParamScanInput {
   inputConfig?: InputControlConfig;
   inputMode?: string;
   dataSourceLabel?: string;
+  sourceHandle?: string;
 }
 
 export interface ScannedFilterGroup {
@@ -66,9 +74,11 @@ export const isBoardSharedFilterDimension = (input: {
   return normalizeInputConfig(input)?.control === 'organization';
 };
 
-/** 同画布同名同类型只并一行，与 getFilterDefinitionId 一致，不因 optionsSource 拆开。 */
+/** 有稳定数据源身份时按数据源拆开。没有身份时仍是参数名加类型。 */
 export const filterMergeKey = (input: FilterParamScanInput): string =>
-  `${input.name}__${input.type}`;
+  input.sourceHandle
+    ? datasourceFilterId(input.sourceHandle, input.name, input.type)
+    : `${input.name}__${input.type}`;
 
 const pushLabel = (labels: string[], label?: string) => {
   const next = label?.trim();
@@ -111,9 +121,9 @@ export const assignFilterDefinitionIds = (
   groups: ScannedFilterGroup[],
   existing: ReusableFilterDefinition[] = [],
 ): AssignedFilterGroup[] => groups.map((group) => {
-  const id = `${group.key}__${group.type}`;
+  const id = group.mergeKey;
   const stored = existing.find((item) => item.id === id)
-    ?? existing.find((item) => item.key === group.key && item.type === group.type);
+    ?? existing.find((item) => item.id === legacyFilterId(group.key, group.type));
   return {
     ...group,
     id,
@@ -128,8 +138,18 @@ export const findReusableFilterDefinition = <T extends ReusableFilterDefinition>
 ): T | undefined => {
   const byId = existing.find((item) => item.id === scanned.id);
   if (byId) return byId;
+  const legacy = existing.find((item) => item.id === legacyFilterId(scanned.key, scanned.type));
+  if (legacy && scanned.id !== legacy.id) {
+    return {
+      ...legacy,
+      id: scanned.id,
+      inputConfig: legacy.inputConfig
+        ? structuredClone(legacy.inputConfig)
+        : legacy.inputConfig,
+    };
+  }
   const same = existing.filter((item) => item.key === scanned.key && item.type === scanned.type);
-  if (same.length === 1 && scanned.id === `${scanned.key}__${scanned.type}`) return same[0];
+  if (same.length === 1 && scanned.id === legacyFilterId(scanned.key, scanned.type)) return same[0];
   const scannedKey = optionsSourceIdentityKey(optionsSourceIdentity(normalizeInputConfig(scanned)));
   return same.find((item) =>
     optionsSourceIdentityKey(optionsSourceIdentity(normalizeInputConfig(item))) === scannedKey);
@@ -156,8 +176,13 @@ interface MatchableFilterDefinition {
 export const pickMatchingFilterDefinition = <T extends MatchableFilterDefinition>(
   definitions: T[],
   param: Pick<ParamItem, 'name' | 'type' | 'inputConfig' | 'inputMode'>,
+  sourceHandle?: string,
 ): T | undefined => {
-  const same = sameNameDefinitions(definitions, param);
+  const named = sameNameDefinitions(definitions, param);
+  const same = sourceHandle
+    ? named.filter((item) => parseDatasourceFilterId(item.id)?.handle === sourceHandle)
+    : named;
+  if (sourceHandle && same.length === 0) return undefined;
   if (same.length <= 1) return same[0];
   if (isBoardSharedFilterDimension(param) || same.every((item) => isBoardSharedFilterDimension(item))) {
     return same[0];
@@ -176,9 +201,10 @@ export const pickMatchingFilterDefinition = <T extends MatchableFilterDefinition
 export const matchFilterDefinitionForParam = (
   definitions: UnifiedFilterDefinition[],
   param: Pick<ParamItem, 'name' | 'type' | 'inputConfig' | 'inputMode'>,
+  sourceHandle?: string,
 ): UnifiedFilterDefinition | undefined => {
-  const picked = pickMatchingFilterDefinition(definitions, param);
-  if (picked) return picked;
+  const picked = pickMatchingFilterDefinition(definitions, param, sourceHandle);
+  if (picked || sourceHandle) return picked;
   const same = sameNameDefinitions(definitions, param);
   if (same.length <= 1) return same[0];
   if (isBoardSharedFilterDimension(param) || same.every((item) => isBoardSharedFilterDimension(item))) {
@@ -210,7 +236,7 @@ const toScanInput = (
 });
 
 /** 主包与旧包各有一份 DatasourceItem，扫描只依赖这些字段。 */
-export interface ScannableFilterDataSource {
+export interface ScannableFilterDataSource extends DatasourceIdentitySource {
   id: number;
   name?: string;
   rest_api?: string;
@@ -253,10 +279,13 @@ export const scanDataSourceFilterParams = (
     ).params;
     params.forEach((param) => {
       if (param.filterType !== 'filter' || !isBindableDataSourceParamType(param.type)) return;
-      inputs.push(toScanInput(
-        param as ParamItem & { type: BindableDataSourceParamType },
-        dataSource.name || dataSource.rest_api,
-      ));
+      inputs.push({
+        ...toScanInput(
+          param as ParamItem & { type: BindableDataSourceParamType },
+          dataSource.name || dataSource.rest_api,
+        ),
+        sourceHandle: datasourceSourceHandle(dataSource),
+      });
     });
   });
   return assignFilterDefinitionIds(groupFilterParams(inputs), existing);

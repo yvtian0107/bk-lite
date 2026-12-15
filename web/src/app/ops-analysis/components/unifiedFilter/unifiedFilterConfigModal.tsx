@@ -78,6 +78,7 @@ import {
   findReusableFilterDefinition,
   scanDataSourceFilterParams,
 } from '@/app/ops-analysis/utils/scanUnifiedFilterParams';
+import { filterSourceColumn } from '@/app/ops-analysis/utils/filterSourceIdentity';
 import {
   includeRoom3DCanvasFilter,
   layoutDeclaresRoom3D,
@@ -111,6 +112,11 @@ const PARAM_TYPE_LABEL_KEYS = new Set([
 ]);
 
 const fillCell = () => ({ className: 'max-w-0 overflow-hidden' });
+
+/** 弹窗内容区左右各 24。列宽合计必须小于弹窗宽度减去这份内边距。 */
+const FILTER_CONFIG_MODAL_WIDTH = 1040;
+/** 标题和底栏留在视口里。参数多时只滚内容区。 */
+const FILTER_CONFIG_MODAL_BODY_MAX_HEIGHT = 'calc(100vh - 280px)';
 
 const coerceDefaultValueForInputConfig = (
   defaultValue: FilterValue | undefined,
@@ -465,13 +471,14 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
     {
       title: '',
       dataIndex: 'drag',
-      width: 20,
+      width: 28,
       render: () => <DragHandle />,
     },
     {
       title: t('dashboard.filterKey'),
       dataIndex: 'key',
-      width: 150,
+      width: 140,
+      onCell: fillCell,
       render: (value: string, record: UnifiedFilterDefinition) => (
         <div className="flex min-w-0 flex-col items-start gap-1.5">
           <span className="max-w-full truncate font-mono text-xs text-(--color-text-1)">{value}</span>
@@ -486,7 +493,7 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
     {
       title: t('dashboard.filterName'),
       dataIndex: 'name',
-      width: 150,
+      width: 140,
       onCell: fillCell,
       render: (value: string, record: UnifiedFilterDefinition) => (
         <Input
@@ -498,9 +505,30 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
       ),
     },
     {
+      title: t('dashboard.filterSource'),
+      dataIndex: 'source',
+      width: 140,
+      onCell: fillCell,
+      render: (_: unknown, record: UnifiedFilterDefinition) => {
+        const source = filterSourceColumn(record, definitions, dataSources, {
+          room: t('dataSource.room3D'),
+          topology: t('dashboard.applicationTopology'),
+        });
+        if (!source.label) return <span className="text-(--color-text-4)">—</span>;
+        return (
+          <div className="flex min-w-0 flex-col">
+            <span className="truncate text-(--color-text-1)">{source.label}</span>
+            {source.path ? (
+              <span className="truncate font-mono text-xs text-(--color-text-3)">{source.path}</span>
+            ) : null}
+          </div>
+        );
+      },
+    },
+    {
       title: t('paramInput.controlType'),
       dataIndex: 'inputMode',
-      width: 150,
+      width: 160,
       onCell: fillCell,
       render: (_: unknown, record: UnifiedFilterDefinition) => {
         const renderControlCombo = (
@@ -572,7 +600,8 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
     {
       title: t('dashboard.defaultValue'),
       dataIndex: 'defaultValue',
-      width: 300,
+      width: 240,
+      onCell: fillCell,
       render: (value: FilterValue, record: UnifiedFilterDefinition) => {
         if (record.type === 'timeRange') {
           return (
@@ -735,7 +764,7 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
     {
       title: t('dashboard.enabled'),
       dataIndex: 'enabled',
-      width: 70,
+      width: 72,
       render: (value: boolean, record: UnifiedFilterDefinition) => (
         <Switch
           size="small"
@@ -765,11 +794,18 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
       onOk={handleConfirm}
       okText={t('common.confirm')}
       cancelText={t('common.cancel')}
-      width={920}
+      width={FILTER_CONFIG_MODAL_WIDTH}
       maskClosable={false}
       centered
       destroyOnHidden
-      styles={{ body: { paddingTop: 20, minHeight: 168 } }}
+      styles={{
+        body: {
+          paddingTop: 20,
+          minHeight: 168,
+          maxHeight: FILTER_CONFIG_MODAL_BODY_MAX_HEIGHT,
+          overflowY: 'auto',
+        },
+      }}
     >
       <DndContext
         sensors={sensors}
