@@ -297,5 +297,8 @@ describe('room3D canvas filter UI', () => {
     expect(modalWidth).toBe(1040);
     expect(columnWidth).toBeGreaterThan(0);
     expect(columnWidth).toBeLessThanOrEqual(modalWidth - 48);
+    const body = dialog.querySelector('.ant-modal-body') as HTMLElement;
+    expect(body.style.maxHeight).toBe('calc(100vh - 280px)');
+    expect(body.style.overflowY).toBe('auto');
   });
 });

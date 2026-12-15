@@ -115,6 +115,8 @@ const fillCell = () => ({ className: 'max-w-0 overflow-hidden' });
 
 /** 弹窗内容区左右各 24。列宽合计必须小于弹窗宽度减去这份内边距。 */
 const FILTER_CONFIG_MODAL_WIDTH = 1040;
+/** 标题和底栏留在视口里。参数多时只滚内容区。 */
+const FILTER_CONFIG_MODAL_BODY_MAX_HEIGHT = 'calc(100vh - 280px)';
 
 const coerceDefaultValueForInputConfig = (
   defaultValue: FilterValue | undefined,
@@ -796,7 +798,14 @@ const UnifiedFilterConfigModal: React.FC<UnifiedFilterConfigModalProps> = ({
       maskClosable={false}
       centered
       destroyOnHidden
-      styles={{ body: { paddingTop: 20, minHeight: 168 } }}
+      styles={{
+        body: {
+          paddingTop: 20,
+          minHeight: 168,
+          maxHeight: FILTER_CONFIG_MODAL_BODY_MAX_HEIGHT,
+          overflowY: 'auto',
+        },
+      }}
     >
       <DndContext
         sensors={sensors}
