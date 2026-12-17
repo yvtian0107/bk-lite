@@ -4089,3 +4089,26 @@ test('an unmatched groupId is not kept and the rest of the widget is still appli
   );
 });
 
+test('a title and height delta keeps valueConfig, position, width, and group membership', () => {
+  const result = applyDashboardProposal({
+    layout: layout(),
+    filters: filters(),
+    filterValues: { filter_organization: 'org-live' },
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{ i: 'card-1', name: '故障', h: 6 }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'card-1');
+  assert.equal(card && 'name' in card ? card.name : '', '故障');
+  assert.equal(card && 'h' in card ? card.h : 0, 6);
+  assert.equal(card && 'x' in card ? card.x : -1, 0);
+  assert.equal(card && 'y' in card ? card.y : -1, 0);
+  assert.equal(card && 'w' in card ? card.w : 0, 3);
+  assert.equal(card && 'groupId' in card ? card.groupId : '', 'group-1');
+  assert.deepEqual(card && 'valueConfig' in card ? card.valueConfig : {}, layout()[1].valueConfig);
+});
+

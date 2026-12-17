@@ -2929,6 +2929,10 @@ def _take_layout_item(item, index: int, by_id: dict, state: dict) -> dict | None
         state["skipped"].extend(composed.get("skipped") or [])
         state["layout"].append(composed["item"])
         return None
+    identity = _identity_delta(item, state.get("stored_widgets"))
+    if identity is not None:
+        state["layout"].append(identity)
+        return None
     if chart_type not in AI_CHART_TYPES:
         return {"ok": False, "reason": "chart_type", "pending": [{"index": index, "chartType": chart_type}]}
     return _take_datasource_widget(
@@ -3230,21 +3234,42 @@ def editing_dashboard_id_from_page_context(page_context) -> int | None:
     return None
 
 
+def _published_locked_mode(page_context) -> str | None:
+    from apps.operation_analysis.services.analysis_ai_harness import DASHBOARD_LOCKED_MODES
+
+    for section_id in ("dashboard-edit-state", "dashboard-canvas-targets"):
+        payload = _canvas_from_section(page_context, section_id)
+        if isinstance(payload, dict) and payload.get("mode") in DASHBOARD_LOCKED_MODES:
+            return payload["mode"]
+    return None
+
+
+def _with_locked_mode(targets: dict, page_context) -> dict:
+    mode = _published_locked_mode(page_context)
+    if not mode:
+        return targets
+    return {**targets, "mode": mode}
+
+
 def dashboard_canvas_targets(page_context) -> dict | None:
     """从本轮页面状态抽出组件编号、名称、数据源和已存参数。
 
     完整快照超过页面文字预算时会被换成提示句。短名单一直保留，优先用它。
+    只读面的 mode 一并带上，编辑和查看不带，避免两份快照只因模式不同就对不上。
     """
     compact = _canvas_from_section(page_context, "dashboard-canvas-targets")
     if isinstance(compact, dict) and isinstance(compact.get("widgets"), list):
-        return {
-            "widgets": _canvas_entries(compact.get("widgets")),
-            "groups": _canvas_entries(compact.get("groups")),
-        }
+        return _with_locked_mode(
+            {
+                "widgets": _canvas_entries(compact.get("widgets")),
+                "groups": _canvas_entries(compact.get("groups")),
+            },
+            page_context,
+        )
     snapshot = _canvas_from_section(page_context, "dashboard-edit-state")
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("layout"), list):
         return None
-    return _targets_from_layout(snapshot.get("layout"))
+    return _with_locked_mode(_targets_from_layout(snapshot.get("layout")), page_context)
 
 
 def _canvas_entries(raw) -> list[dict]:
@@ -3918,6 +3943,28 @@ def _recall_canvas_baseline(conversation_key: str, user_info) -> set[str] | None
     return {item for item in value if isinstance(item, str) and item}
 
 
+_IDENTITY_KEYS = {"i", "id", "name", "title", "description", "x", "y", "w", "h", "groupId", "valueConfig"}
+
+
+def _identity_delta(item: dict, stored_widgets) -> dict | None:
+    """已有组件只改标题、尺寸或分组时，不要求再写图表类型，也不补空的 valueConfig。"""
+    if not isinstance(item, dict) or not isinstance(stored_widgets, dict):
+        return None
+    ident = item.get("i") or item.get("id")
+    if not isinstance(ident, str) or not ident or ident not in stored_widgets:
+        return None
+    config = item.get("valueConfig")
+    if isinstance(config, dict) and config:
+        return None
+    if any(key not in _IDENTITY_KEYS for key in item):
+        return None
+    prepared = {"i": ident}
+    for key in ("name", "description", "x", "y", "w", "h", "groupId"):
+        if key in item:
+            prepared[key] = item[key]
+    return prepared
+
+
 def prepare_dashboard_proposal(
     proposal: dict,
     briefs: list[dict],
@@ -3929,6 +3976,10 @@ def prepare_dashboard_proposal(
     conversation_key: str = "",
 ) -> dict:
     """补全固定参数并校验方案。参数值按该参数自己的选项核对，不预览图表数据。"""
+    from apps.operation_analysis.services.analysis_ai_harness import DASHBOARD_LOCKED_MODES
+
+    if isinstance(canvas, dict) and canvas.get("mode") in DASHBOARD_LOCKED_MODES:
+        return {"ok": False, "reason": "dashboard_locked", "pending": []}
     if not isinstance(proposal, dict) or proposal.get("schemaVersion") != SCHEMA_VERSION:
         return {"ok": False, "reason": "schema", "pending": []}
     if not isinstance(proposal.get("layout"), list):

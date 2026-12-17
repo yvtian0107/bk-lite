@@ -1208,14 +1208,14 @@ toolkits:
   description: 用当前用户身份检索运营分析数据源，并把校验通过的方案应用到当前仪表盘。
   tools:
   - name: search_data_sources
-    description: 检索当前组织可用于搭建运营分析仪表盘的数据源。返回的 candidates[].id 是唯一合法的 dataSource，fields[].name 是唯一合法字段名，禁止编造。组件标题用 fields[].title，说明用 fields[].description。chart_type 是该数据源允许的图表。一张盘要混用目录里实际支持的类型，不要全部做成 single。概览源最多两个 single 或 gauge，其余改用 pie、topN、line、table 的其他数据源。没有点名地址、SQL、接口或全名时不要调用 resolve_dashboard_data_origin，有候选就调用 prepare_dashboard_proposal。一个能用的都没有时说明没有适配并询问是否新增。用户已经给出地址、SQL 或接口时再调用 resolve_dashboard_data_origin 核对。指定了来源且有多条对得上时，先列出名称和 query，等用户选定，选定前不要写入画布。不要只回复文字，也不要让用户手工添加。
+    description: 检索当前组织可用于搭建运营分析仪表盘的数据源。返回的 candidates[].id 是唯一合法的 dataSource，fields[].name 是唯一合法字段名，禁止编造。组件标题用 fields[].title，说明用 fields[].description。chart_type 是该数据源允许的图表。一张盘要混用目录里实际支持的类型，不要全部做成 single。概览源最多两个 single 或 gauge，其余改用 pie、topN、line、table 的其他数据源。检索之后是否调用方案工具由本轮意图决定：只有搭建或修改已有内容才调用方案工具；询问、只看目录、数据源还没保存、以及不支持的能力都不要调用。不要为了补方案去掉 request_user_choice。一个能用的都没有时说明没有适配并询问是否新增。用户已经给出地址、SQL 或接口时再调用 resolve_dashboard_data_origin 核对。指定了来源且有多条对得上时，先列出名称和 query，等用户选定，选定前不要写入画布。不要只回复文字，也不要让用户手工添加。
     parameters:
       requirements:
         type: array
         description: 结构化数据需求列表，每项至少包含 text，可包含 purpose、domain、metric、dimension、analysisType、chartType。
         required: true
   - name: prepare_dashboard_proposal
-    description: 校验并应用运营分析仪表盘方案。通过后页面直接写入当前画布，不要再次调用。proposal.schemaVersion 固定为 "1.0"。layout 是扁平组件数组，禁止 row、children。dataSource 只能填 search_data_sources 返回的数字 id，字段只能填该数据源 fields 里的 name。chartType 必须属于该数据源的 chart_type。single 和 gauge 的 selectedFields 必须有一个字段。pie 填写 dimensionField 与 valueField。画布 12 列，同一行宽度之和不得超过 12。dashboard_id 用 current。用户要求搭建时必须调用本工具，不能只输出文字方案。
+    description: 校验并应用运营分析仪表盘方案。通过后页面直接写入当前画布，不要再次调用。proposal.schemaVersion 固定为 "1.0"。layout 是扁平组件数组，禁止 row、children。dataSource 只能填 search_data_sources 返回的数字 id，字段只能填该数据源 fields 里的 name。chartType 必须属于该数据源的 chart_type。single 和 gauge 的 selectedFields 必须有一个字段。pie 填写 dimensionField 与 valueField。画布 24 列，同一行宽度之和不得超过 24。只写用户点名的配置，没点名的字段、位置、宽高和分组由页面保留。dashboard_id 用 current。用户要求搭建时必须调用本工具，不能只输出文字方案。
     parameters:
       proposal:
         type: object
@@ -1226,7 +1226,7 @@ toolkits:
         description: 当前打开的仪表盘用 current。目录节点 id（如 dashboard_426）也表示这张盘。
         required: false
   - name: prepare_screen_proposal
-    description: 校验并写入当前打开的运营分析大屏。仪表盘仍用 prepare_dashboard_proposal。proposal.schemaVersion 为 "1.0"。组件放在 items，用像素 x、y、w、h。不要写 layout、groups 或 groupId。room3D 和 application3D 只写在大屏。不要写 composedLineBar。列表自动滚动只给 table、topN、eventTable、cardList、multiValue。viewport 可写设计尺寸、背景和主题。screen_id 用 current。分享页和轮播播放不会写入。
+    description: 校验并写入当前打开的运营分析大屏。仪表盘仍用 prepare_dashboard_proposal。proposal.schemaVersion 为 "1.0"。组件放在 items。位置和大小是画布像素 x、y、w、h。不要写 layout。groups 或 groupId 会被跳过，大屏不写入分组。room3D 和 application3D 只写在大屏。不要写 composedLineBar。列表自动滚动只给 table、topN、eventTable、cardList、multiValue。viewport 可写设计尺寸、背景和主题。screen_id 用 current。分享页和轮播播放不会写入。
     parameters:
       proposal:
         type: object

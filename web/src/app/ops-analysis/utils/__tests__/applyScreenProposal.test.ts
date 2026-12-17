@@ -298,3 +298,22 @@ test('an illegal design size is skipped and a legal background still applies', (
   assert.equal(result.viewSets.items.find((item) => item.id === 'cpu' && 'x' in item)?.x, 100);
   assert.equal(result.skips.some((skip) => skip.reason === 'screen-viewport-invalid'), true);
 });
+
+test('a title and height delta keeps valueConfig and the other geometry', () => {
+  const source = canvas();
+  const alarm = source.items.find((item) => item.id === 'alarm');
+  assert.ok(alarm && 'valueConfig' in alarm);
+  const result = apply(source, {
+    schemaVersion: '1.0',
+    items: [{ id: 'alarm', title: '故障列表', h: 480 }],
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const next = result.viewSets.items.find((item) => item.id === 'alarm');
+  assert.equal(next && 'title' in next ? next.title : '', '故障列表');
+  assert.equal(next && 'h' in next ? next.h : 0, 480);
+  assert.equal(next && 'x' in next ? next.x : -1, alarm && 'x' in alarm ? alarm.x : -1);
+  assert.equal(next && 'y' in next ? next.y : -1, alarm && 'y' in alarm ? alarm.y : -1);
+  assert.equal(next && 'w' in next ? next.w : 0, alarm && 'w' in alarm ? alarm.w : 0);
+  assert.deepEqual(next && 'valueConfig' in next ? next.valueConfig : {}, alarm && 'valueConfig' in alarm ? alarm.valueConfig : {});
+});

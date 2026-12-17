@@ -176,6 +176,7 @@ import {
   DASHBOARD_APPLY_TOOL,
   readDashboardApplyAction,
 } from '@/app/ops-analysis/utils/dashboardToolResult';
+import { presentAnalysisTurn } from '@/app/ops-analysis/utils/analysisTurnNotice';
 import {
   cloneDashboardUndoEntry,
   recordDashboardEdit,
@@ -1196,10 +1197,15 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
 
     useEffect(() => {
       return registerToolResultHandler(DASHBOARD_APPLY_TOOL, (result) => {
-        if (homepageMode) return;
         if (!claimToolCall(appliedToolCallsRef.current, result.toolCallId)) return;
         const current = applyProposalRef.current;
-        if (current.shareMode) return;
+        const locked = Boolean(homepageMode || playbackMode || renderMode || current.shareMode);
+        const presentation = presentAnalysisTurn(result.content, { locked, surface: 'dashboard' });
+        presentation.messages.forEach((item) => {
+          const text = t(item.key);
+          if (text) message.warning(text);
+        });
+        if (!presentation.write) return;
         const action = readDashboardApplyAction(result.content);
         if (!action || !proposalTargetsDashboard(action.dashboardId, current.selectedDashboardId)) return;
         void (async () => {
@@ -1313,16 +1319,28 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       syncFilterStateAfterLayoutChange,
       syncFilterValuesWithDefinitions,
       homepageMode,
+      playbackMode,
+      renderMode,
       syncLayoutFilterBindings,
       t,
     ]);
 
     useAiPageContext(() => {
-      if (shareMode) return { sections: [] };
+      const mode = shareMode
+        ? 'share'
+        : homepageMode
+          ? 'homepage'
+          : playbackMode
+            ? 'playback'
+            : renderMode
+              ? 'render'
+              : isEditMode
+                ? 'edit'
+                : 'view';
       return {
         app: 'ops-analysis',
         sections: [
-          buildDashboardCanvasTargetsSection(layout),
+          buildDashboardCanvasTargetsSection(layout, mode),
           buildDashboardEditStateSection({
             dashboardId: selectedDashboard?.data_id,
             name: selectedDashboard?.name,
@@ -1331,13 +1349,16 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
             filterValues,
             otherConfig,
             refreshInterval: savedRefreshInterval,
-            mode: isEditMode ? 'edit' : 'view',
+            mode,
           }),
         ],
       };
     }, [
       isEditMode,
       shareMode,
+      homepageMode,
+      playbackMode,
+      renderMode,
       layout,
       definitions,
       filterValues,

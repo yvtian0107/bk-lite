@@ -25,6 +25,7 @@ import { screenContextSections } from "@/app/ops-analysis/utils/screenEditContex
 import { acceptScreenAiWrite } from "@/app/ops-analysis/utils/screenAiWrite";
 import { SCREEN_APPLY_TOOL, readScreenApplyAction } from "@/app/ops-analysis/utils/screenToolResult";
 import { proposalSkipMessageParts } from "@/app/ops-analysis/utils/proposalSkipNotice";
+import { presentAnalysisTurn } from "@/app/ops-analysis/utils/analysisTurnNotice";
 import { useScreenApi } from "@/app/ops-analysis/api/screen";
 import { readPlaybackInitialDetail, usePlaybackInitialDetail } from "@/app/ops-analysis/context/playbackInitialDetail";
 import { useDirectoryApi } from "@/app/ops-analysis/api";
@@ -1176,11 +1177,16 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
   const appliedScreenToolCallsRef = useRef(new Set<string>());
 
   useEffect(() => {
-    if (shareMode || playbackMode) return undefined;
     return registerToolResultHandler(SCREEN_APPLY_TOOL, (result) => {
       if (!claimToolCall(appliedScreenToolCallsRef.current, result.toolCallId)) return;
       const current = screenAiRef.current;
-      if (current.shareMode || current.playbackMode) return;
+      const locked = Boolean(current.shareMode || current.playbackMode);
+      const presentation = presentAnalysisTurn(result.content, { locked, surface: "screen" });
+      presentation.messages.forEach((item) => {
+        const text = t(item.key);
+        if (text) message.warning(text);
+      });
+      if (!presentation.write) return;
       const action = readScreenApplyAction(result.content);
       if (!action) return;
       const stamped = action.proposal.screenId
@@ -1244,15 +1250,16 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
   ]);
 
   useAiPageContext(() => {
-    if (shareMode || playbackMode || selectedScreen?.data_id == null) {
+    if (selectedScreen?.data_id == null) {
       return { sections: [] };
     }
+    const mode = shareMode ? "share" : playbackMode ? "playback" : editMode ? "edit" : "view";
     return {
       app: "ops-analysis",
       sections: screenContextSections({
         screenId: selectedScreen.data_id,
         name: selectedScreen.name,
-        mode: editMode ? "edit" : "view",
+        mode,
         viewSets: activeViewSets,
         filterValues: queryState.filterValues,
       }),

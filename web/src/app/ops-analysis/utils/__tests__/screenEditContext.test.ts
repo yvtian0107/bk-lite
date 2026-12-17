@@ -67,9 +67,12 @@ test('switching screens replaces the context with the newly opened screen', () =
   assert.equal(second[0].content.includes('alarm-table'), false);
 });
 
-test('share and playback do not publish an editable screen snapshot', () => {
+test('share and playback publish a locked snapshot instead of hiding the refusal', () => {
   const shared = screenContextSections({ ...screenDocument('a', 'alarm-table'), mode: 'share' });
   const playback = screenContextSections({ ...screenDocument('a', 'alarm-table'), mode: 'playback' });
-  assert.deepEqual(shared, []);
-  assert.deepEqual(playback, []);
+  assert.equal(JSON.parse(shared[0].content).mode, 'share');
+  assert.equal(JSON.parse(playback[0].content).mode, 'playback');
+  assert.equal(JSON.parse(shared[1].content).mode, 'share');
+  assert.equal(JSON.parse(playback[1].content).mode, 'playback');
+  assert.equal(JSON.parse(shared[0].content).items[0].id, 'alarm-table');
 });

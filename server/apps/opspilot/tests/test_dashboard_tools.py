@@ -169,6 +169,9 @@ def test_prepare_returns_page_action_without_dispatching_or_caching(monkeypatch)
     result = prepare_dashboard_proposal.func(proposal, "dashboard_426", _config())
 
     assert result["success"] is True
+    turn = result["data"].pop("turn")
+    assert turn["review"] == "unchecked"
+    assert "这次没有核对" in turn["notice"]
     assert result["data"] == {
         "ok": True,
         "proposal": prepared,
@@ -238,14 +241,13 @@ def test_instruction_gap_is_not_applied(monkeypatch):
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage", fake_judge)
     result = prepare_dashboard_proposal.func(proposal, "current", _instruction_config())
 
-    assert result["data"]["ok"] is False
-    assert result["data"]["reason"] == "instruction_gap"
-    assert result["data"]["pending"] == [{"missing": ["折线和柱状叠在一起", "高度用 8"]}]
-    assert "pageAction" not in result["data"]
-    assert "不要问用户" in result["_next_step_hint"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "对照只是提示" in result["_next_step_hint"]
     assert "折线和柱状叠在一起" in result["_next_step_hint"]
     assert "高度用 8" in result["_next_step_hint"]
-    assert "不要把原话抄进" in result["_next_step_hint"]
+    assert "没有因此拒绝写入" in result["data"]["turn"]["notice"]
 
 
 def test_height_already_written_as_number_is_applied(monkeypatch):
@@ -296,9 +298,10 @@ def test_wrong_height_number_is_still_blocked(monkeypatch):
     )
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
-    assert result["data"]["reason"] == "instruction_gap"
-    assert result["data"]["pending"] == [{"missing": ["20个单位"]}]
-    assert "pageAction" not in result["data"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "20个单位" in result["_next_step_hint"]
 
 
 def test_full_width_and_height_40_are_applied(monkeypatch):
@@ -381,9 +384,10 @@ def test_named_missing_value_still_blocks(monkeypatch):
     )
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
-    assert result["data"]["reason"] == "instruction_gap"
-    assert result["data"]["pending"] == [{"missing": ["折线和柱状叠在一起"]}]
-    assert "pageAction" not in result["data"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "折线和柱状叠在一起" in result["_next_step_hint"]
 
 
 _OVERLAY_SQL = (
@@ -478,8 +482,11 @@ def test_different_sql_or_address_still_blocks(monkeypatch, origin):
     )
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
-    assert result["data"]["reason"] == "instruction_gap"
-    assert "pageAction" not in result["data"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "对照只是提示" in result["_next_step_hint"]
+    assert "localhost:5432/bk_lite" in result["_next_step_hint"] or "SELECT" in result["_next_step_hint"]
 
 
 def test_named_height_or_chart_type_still_blocks_when_origin_matches(monkeypatch):
@@ -515,11 +522,12 @@ def test_named_height_or_chart_type_still_blocks_when_origin_matches(monkeypatch
     )
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
-    assert result["data"]["reason"] == "instruction_gap"
-    missing = result["data"]["pending"][0]["missing"]
-    assert "柱状图" in missing
-    assert "高度用 8" in missing
-    assert "用 PostgreSQL，地址 localhost:5432/bk_lite，高度用 8" in missing
+    assert result["data"]["ok"] is True
+    assert result["data"]["turn"]["review"] == "advisory"
+    hint = result["_next_step_hint"]
+    assert "柱状图" in hint
+    assert "高度用 8" in hint
+    assert "用 PostgreSQL，地址 localhost:5432/bk_lite，高度用 8" in hint
 
 
 def _coverage_result(monkeypatch, proposal, sentence, origins, missing, *, current=None, history=None):
@@ -619,10 +627,10 @@ def test_unmet_nats_chart_still_blocks_after_an_earlier_postgres_request(monkeyp
         history=_nats_then_postgres_history(),
     )
 
-    assert result["data"]["reason"] == "instruction_gap"
-    missing = result["data"]["pending"][0]["missing"]
-    assert "折线图" in missing
-    assert all("PostgreSQL" not in item for item in missing)
+    assert result["data"]["ok"] is True
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "折线图" in result["_next_step_hint"]
+    assert "PostgreSQL" not in result["_next_step_hint"]
 
 
 @pytest.mark.parametrize("current", ["确认", "1", "第一个"])
@@ -658,9 +666,10 @@ def test_prometheus_address_does_not_block_but_a_missing_query_does(monkeypatch)
         ],
     )
 
-    assert result["data"]["reason"] == "instruction_gap"
-    missing = result["data"]["pending"][0]["missing"]
-    assert missing == ["查询 rate(node_cpu)"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "查询 rate(node_cpu)" in result["_next_step_hint"]
+    assert "127.0.0.1:9090" not in result["_next_step_hint"]
 
 
 @pytest.mark.parametrize(
@@ -724,8 +733,9 @@ def test_mismatched_rest_path_namespace_or_index_still_blocks(monkeypatch):
         [{"quote": "路径 /orders", "expected": "/orders"}],
     )
 
-    assert result["data"]["reason"] == "instruction_gap"
-    assert result["data"]["pending"][0]["missing"] == ["路径 /orders"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "路径 /orders" in result["_next_step_hint"]
 
 
 def test_choice_reply_is_checked_against_the_original_dashboard_sentence(monkeypatch):
@@ -757,9 +767,10 @@ def test_choice_reply_is_checked_against_the_original_dashboard_sentence(monkeyp
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage", fake_judge)
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
-    assert result["data"]["reason"] == "instruction_gap"
-    assert "pageAction" not in result["data"]
-    assert "放在图表分组里" in result["error"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "放在图表分组里" in result["_next_step_hint"]
 
 
 def test_delete_group_is_checked_against_that_sentence(monkeypatch):
@@ -857,9 +868,10 @@ def test_instruction_with_several_answers_asks_the_user(monkeypatch):
     )
     result = prepare_dashboard_proposal.func(proposal, "current", _instruction_config())
 
-    assert result["data"]["reason"] == "instruction_unclear"
-    assert "pageAction" not in result["data"]
-    assert "request_user_choice" in result["_next_step_hint"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "对照只是提示" in result["_next_step_hint"]
 
 
 def test_coverage_failure_keeps_the_legal_proposal(monkeypatch):
@@ -879,6 +891,8 @@ def test_coverage_failure_keeps_the_legal_proposal(monkeypatch):
 
     assert result["data"]["ok"] is True
     assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "unchecked"
+    assert "这次没有核对" in result["_next_step_hint"]
 
 
 def test_auto_scroll_skip_tells_the_model_to_use_the_screen_canvas(monkeypatch):
@@ -1037,14 +1051,22 @@ def test_search_plan_without_prepare_gets_an_apply_step(caplog):
         goal=sentinel,
         steps=[ToolExecutionStep(objective="检索告警数据源", tools=["search_data_sources", "request_user_choice"])],
     )
+    unclear = ensure_dashboard_prepare_follows_search(
+        plan,
+        {"search_data_sources", "prepare_dashboard_proposal", "request_user_choice"},
+        max_steps=4,
+        user_message="那个改一下",
+    )
+    assert [step.tools for step in unclear.steps] == [["search_data_sources", "request_user_choice"]]
     with caplog.at_level(logging.DEBUG, logger="opspilot"):
         fixed = ensure_dashboard_prepare_follows_search(
             plan,
             {"search_data_sources", "prepare_dashboard_proposal", "request_user_choice"},
             max_steps=4,
+            user_message="柱状图开启叠加",
         )
     assert [step.tools for step in fixed.steps] == [
-        ["search_data_sources"],
+        ["search_data_sources", "request_user_choice"],
         ["prepare_dashboard_proposal"],
     ]
     records = [record for record in caplog.records if record.msg == template]
@@ -1063,9 +1085,10 @@ def test_search_plan_without_prepare_gets_an_apply_step(caplog):
             fixed,
             {"search_data_sources", "prepare_dashboard_proposal", "request_user_choice"},
             max_steps=4,
+            user_message="柱状图开启叠加",
         )
     assert [step.tools for step in unchanged.steps] == [
-        ["search_data_sources"],
+        ["search_data_sources", "request_user_choice"],
         ["prepare_dashboard_proposal"],
     ]
     assert not any(record.msg == template for record in caplog.records)
@@ -1085,6 +1108,7 @@ def test_search_plan_without_prepare_gets_an_apply_step(caplog):
     )
     assert [step.tools for step in asked.steps] == [
         ["search_data_sources"],
+        ["request_user_choice"],
         ["prepare_dashboard_proposal"],
     ]
 
@@ -1259,10 +1283,11 @@ def test_prepare_flattens_nested_rows_before_validation(monkeypatch):
         _config(),
     )
 
-    widget = seen["proposal"]["layout"][0]
-    assert widget["valueConfig"]["dataSource"] == 218
-    assert "children" not in widget
-    assert result["data"]["pageAction"]["value"]["proposal"]["layout"][0]["name"] == "实例总量"
+    assert seen == {}
+    assert result["success"] is False
+    assert result["data"]["reason"] == "schema"
+    assert "children" in result["data"]["fields"] or "type" in result["data"]["fields"]
+    assert "不要按这份方案" in result["error"]
 
 
 def test_unknown_datasource_returns_real_sources_without_echoing_the_proposal(monkeypatch):
@@ -1332,7 +1357,9 @@ def test_prepare_schema_failure_tells_the_model_the_proposal_shape(monkeypatch):
     result = prepare_dashboard_proposal.func({"title": "概览", "panels": []}, "current", _config())
 
     assert result["success"] is False
-    assert result["data"] == rejected
+    assert result["data"]["reason"] == "schema"
+    assert "title" in result["data"]["fields"]
+    assert "panels" in result["data"]["fields"]
     assert "不要按这份方案" in result["error"]
     assert "pageAction" not in result["data"]
     hint = result["_next_step_hint"]
@@ -1350,7 +1377,9 @@ def test_prepare_does_not_emit_page_action_when_validation_is_pending(monkeypatc
     result = prepare_dashboard_proposal.func({"schemaVersion": "1.0"}, "current", _config())
 
     assert result["success"] is False
-    assert result["data"] == pending
+    assert result["data"]["reason"] == "pending"
+    assert result["data"]["pending"] == pending["pending"]
+    assert result["data"]["turn"]["entries"][0]["action"] == "ask_user"
     assert "不要按这份方案" in result["error"]
     assert "pageAction" not in result["data"]
     assert "required_param" in result["_next_step_hint"]
@@ -2476,7 +2505,8 @@ def test_empty_chart_search_does_not_hand_over_option_lists(monkeypatch):
     result = search_data_sources.func([{"text": "叠加图验收", "purpose": "visualization", "chartType": "line"}], _config())
 
     assert result["success"] is True
-    assert result["data"] == {"candidates": []}
+    assert result["data"]["candidates"] == []
+    assert "optionSources" not in result["data"]
     assert "可出图" in result["_next_step_hint"]
     assert "17" not in result["_next_step_hint"]
 

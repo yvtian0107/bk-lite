@@ -3244,8 +3244,35 @@ class ToolsNodes(
                     raise
                 return {"messages": new_messages}
 
+            analysis_names = {str(getattr(tool, "name", "") or "") for tool in registered_tools}
+            sampling_state = None
+            sampling_fallback = None
+            planner_request = graph_request
+            if analysis_names & {"search_data_sources", "prepare_dashboard_proposal", "prepare_screen_proposal", "resolve_dashboard_data_origin"}:
+                from apps.operation_analysis.services.analysis_ai_harness import analysis_sampling_plan
+
+                status, sampled = analysis_sampling_plan(
+                    getattr(graph_request, "model", "") or "",
+                    getattr(graph_request, "vendor_type", "") or "",
+                )
+                sampling_state = {"temperature": status}
+                if status == "lowered":
+                    planner_request = graph_request.model_copy(update={"temperature": sampled})
+
+                    def build_plain_client(source=graph_request):
+                        plain = source.model_copy(update={"temperature": None})
+                        return self.get_llm_client(
+                            plain,
+                            disable_stream=True,
+                            isolated=True,
+                            timeout=PLANNER_LLM_TIMEOUT_SECONDS,
+                            max_retries=PLANNER_LLM_MAX_RETRIES,
+                        )
+
+                    sampling_fallback = build_plain_client
+
             planner_llm = self.get_llm_client(
-                graph_request,
+                planner_request,
                 disable_stream=True,
                 isolated=True,
                 timeout=PLANNER_LLM_TIMEOUT_SECONDS,
@@ -3260,6 +3287,8 @@ class ToolsNodes(
             planner = ToolExecutionPlanner(
                 planner_llm,
                 accumulator=(token_usage_accumulator if isinstance(token_usage_accumulator, TokenUsageAccumulator) else None),
+                sampling_state=sampling_state,
+                sampling_fallback=sampling_fallback,
             )
 
             async def _emit_planned_execution_status(phase: str, **payload: Any) -> None:
@@ -3804,11 +3833,7 @@ class ToolsNodes(
                             if isinstance(item, dict) and item.get("chartType")
                         ]
                         step_guidance += (
-                            "\n本轮已经按用户确认保存数据源。dataSource 只能用 "
-                            + "、".join(saved_ids)
-                            + "。图表只用 "
-                            + "、".join(saved_charts)
-                            + "。不要改用更早披露的旧数据源。"
+                            "\n本轮已经按用户确认保存数据源。dataSource 只能用 " + "、".join(saved_ids) + "。图表只用 " + "、".join(saved_charts) + "。不要改用更早披露的旧数据源。"
                         )
                     if "alerts_list_alerts" in step.tools:
                         step_guidance += "\n查询活跃或未关闭的告警，调用 alerts_list_alerts 时明确传 status='active'。" "空参数查询会包含已恢复与关闭的工单，其 count 不能作为活跃数。按查询返回的数据汇总。"

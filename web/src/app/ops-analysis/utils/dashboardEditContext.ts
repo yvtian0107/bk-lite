@@ -39,7 +39,7 @@ export interface DashboardEditSnapshotInput {
   filterValues?: Record<string, FilterValue>;
   otherConfig?: OtherConfig;
   refreshInterval?: number;
-  mode?: 'view' | 'edit';
+  mode?: 'view' | 'edit' | 'share' | 'homepage' | 'playback' | 'render';
 }
 
 /**
@@ -99,6 +99,7 @@ const savedSources = (raw: unknown) => {
  */
 export const buildDashboardCanvasTargetsSection = (
   layout: DashboardLayoutItem[],
+  mode?: DashboardEditSnapshotInput['mode'],
 ): AiContextSection => {
   const widgets: Record<string, unknown>[] = [];
   const groups: { i: string; name: string }[] = [];
@@ -123,10 +124,14 @@ export const buildDashboardCanvasTargetsSection = (
     }
     widgets.push(widget);
   }
+  const body: Record<string, unknown> = { widgets, groups };
+  if (mode === 'share' || mode === 'homepage' || mode === 'playback' || mode === 'render') {
+    body.mode = mode;
+  }
   return {
     id: 'dashboard-canvas-targets',
     label: '画布组件编号',
     priority: 110,
-    content: JSON.stringify({ widgets, groups }),
+    content: JSON.stringify(body),
   };
 };
