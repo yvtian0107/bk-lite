@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
-import { presentAnalysisTurn } from '../analysisTurnNotice';
+import { createCanvasWrites, presentAnalysisTurn } from '../analysisTurnNotice';
 
 const zh = JSON.parse(readFileSync(new URL('../../locales/zh.json', import.meta.url), 'utf8'));
 const en = JSON.parse(readFileSync(new URL('../../locales/en.json', import.meta.url), 'utf8'));
@@ -26,9 +26,10 @@ test('locked dashboard and screen pages refuse the write and use a readable reas
   assert.equal(en.dashboard.aiWriteLocked.includes('dashboard_locked'), false);
 });
 
-test('unchecked and unchanged temperature stay visible without blocking a legal write', () => {
+test('prepared proposals wait for the editor and omit internal sampling details', () => {
   const shown = presentAnalysisTurn(payload({
-    outcome: 'applied',
+    outcome: 'prepared',
+    proposalId: 'request-1',
     review: 'unchecked',
     temperature: 'unchanged',
     entries: [],
@@ -36,10 +37,9 @@ test('unchecked and unchanged temperature stay visible without blocking a legal 
   assert.equal(shown.write, true);
   assert.deepEqual(shown.messages.map((item) => item.key), [
     'dashboard.aiTurnUnchecked',
-    'dashboard.aiTurnTemperature',
   ]);
   assert.equal(zh.dashboard.aiTurnUnchecked.includes('unchecked'), false);
-  assert.equal(en.dashboard.aiTurnTemperature.includes('unchanged'), false);
+  assert.equal(shown.proposalId, 'request-1');
 });
 
 test('an unknown reason code is not copied into the user message', () => {
@@ -68,5 +68,41 @@ test('a refused schema names the retry sentence and an advisory write still proc
   assert.equal(refused.write, false);
   assert.deepEqual(refused.messages, [{ key: 'dashboard.aiTurnSchema' }]);
   assert.equal(advisory.write, true);
+  assert.doesNotMatch(zh.dashboard.aiTurnAdvisory, /已写入/);
+  assert.doesNotMatch(en.dashboard.aiTurnAdvisory, /was written/);
   assert.deepEqual(advisory.messages, [{ key: 'dashboard.aiTurnAdvisory' }]);
+});
+
+test('only the latest write can finish, and only the original canvas reports its result', () => {
+  const writes = createCanvasWrites();
+  const earlier = writes.begin('a', 'req1');
+  const latest = writes.begin('a', 'req2');
+  assert.equal(earlier.isCurrent(), false);
+  assert.equal(writes.read('a'), undefined);
+  latest.finish('partial');
+  earlier.finish('applied');
+  assert.deepEqual(writes.read('a'), { proposalId: 'req2', outcome: 'partial' });
+  assert.equal(writes.read('b'), undefined);
+  const pending = writes.begin('b', 'req3');
+  writes.clear();
+  assert.equal(pending.isCurrent(), false);
+  pending.finish('applied');
+  assert.equal(writes.read('b'), undefined);
+  writes.begin('b', 'req4').finish('noop');
+  assert.deepEqual(writes.read('b'), { proposalId: 'req4', outcome: 'noop' });
+  writes.begin('b', 'req5').finish('refused');
+  assert.deepEqual(writes.read('b'), { proposalId: 'req5', outcome: 'refused' });
+  writes.begin('b', undefined).finish('applied');
+  assert.equal(writes.read('b'), undefined);
+});
+
+test('an unsuccessful or unknown turn cannot trigger a canvas change', () => {
+  for (const content of [
+    'not-json',
+    JSON.stringify({ success: false, data: { ok: true, turn: { outcome: 'prepared' } } }),
+    payload({ outcome: 'prepared', proposalId: 'p', surface: 'screen' }),
+    payload({ outcome: 'unknown' }),
+  ]) {
+    assert.equal(presentAnalysisTurn(content, { surface: 'dashboard', locked: false }).write, false);
+  }
 });

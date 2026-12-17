@@ -76,3 +76,10 @@ test('share and playback publish a locked snapshot instead of hiding the refusal
   assert.equal(JSON.parse(playback[1].content).mode, 'playback');
   assert.equal(JSON.parse(shared[0].content).items[0].id, 'alarm-table');
 });
+
+test('the screen reports the actual editor outcome in the compact section only', () => {
+  const lastWrite = { proposalId: 'req-2', outcome: 'partial' as const };
+  const [snapshot, compact] = screenContextSections({ ...screenDocument('a', 'alarm-table'), lastWrite });
+  assert.deepEqual(JSON.parse(compact.content).lastWrite, lastWrite);
+  assert.equal(JSON.parse(snapshot.content).lastWrite, undefined);
+});

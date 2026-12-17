@@ -3244,13 +3244,20 @@ class ToolsNodes(
                     raise
                 return {"messages": new_messages}
 
+            from apps.operation_analysis.services.analysis_ai_harness import (
+                CANVAS_WRITE_TOOLS,
+                DASHBOARD_PREPARE_TOOL,
+                SCREEN_PREPARE_TOOL,
+                analysis_sampling_plan,
+                classify_analysis_turn,
+                is_analysis_task,
+            )
+
             analysis_names = {str(getattr(tool, "name", "") or "") for tool in registered_tools}
             sampling_state = None
             sampling_fallback = None
             planner_request = graph_request
-            if analysis_names & {"search_data_sources", "prepare_dashboard_proposal", "prepare_screen_proposal", "resolve_dashboard_data_origin"}:
-                from apps.operation_analysis.services.analysis_ai_harness import analysis_sampling_plan
-
+            if is_analysis_task(planning_question, analysis_names, extra_config):
                 status, sampled = analysis_sampling_plan(
                     getattr(graph_request, "model", "") or "",
                     getattr(graph_request, "vendor_type", "") or "",
@@ -3348,14 +3355,21 @@ class ToolsNodes(
                     goal=str(plan.goal or "")[:200],
                 )
 
-            if any(getattr(tool, "name", "") == "resolve_dashboard_data_origin" for tool in registered_tools):
+            if "resolve_dashboard_data_origin" in analysis_names and classify_analysis_turn(planning_question) not in {
+                "read_only",
+                "catalog",
+                "unsupported",
+            }:
                 from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import apply_dashboard_origin_turn, origin_turn_plan_tools
 
                 origin_turn = apply_dashboard_origin_turn(config)
                 if isinstance(origin_turn, dict):
                     action = str(origin_turn.get("action") or "")
                     current_tools = [list(step.tools or []) for step in plan.steps]
-                    updated_tools = origin_turn_plan_tools(current_tools, action)
+                    prepare_tool = SCREEN_PREPARE_TOOL if isinstance(extra_config.get("screen_canvas"), dict) else DASHBOARD_PREPARE_TOOL
+                    updated_tools = origin_turn_plan_tools(current_tools, action, prepare_tool=prepare_tool)
+                    if prepare_tool not in analysis_names:
+                        updated_tools = [step for step in updated_tools if prepare_tool not in step]
                     if updated_tools != current_tools:
                         objectives = [step.objective for step in plan.steps]
                         plan.steps = [
@@ -3820,7 +3834,7 @@ class ToolsNodes(
                             unattended=not can_ask,
                         )
                     saved_origin = deep_config["configurable"].get("_dashboard_origin_turn_result")
-                    preparing = "prepare_dashboard_proposal" in (step.tools or [])
+                    preparing = bool(CANVAS_WRITE_TOOLS.intersection(step.tools))
                     if isinstance(saved_origin, dict) and saved_origin.get("action") == "saved" and preparing:
                         saved_ids = [
                             str(item.get("dataSource"))

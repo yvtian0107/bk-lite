@@ -16,9 +16,8 @@ from apps.core.logger import operation_analysis_logger as logger
 TOOL_SAMPLING_TEMPERATURE = 0.2
 TURN_CACHE_TTL = 12 * 60 * 60
 
-INTENTS = ("clarify", "catalog", "build", "revise", "add_datasource", "unsupported")
-FOLLOW_UPS = ("ask_user", "retry", "skip", "stop")
-REVIEW_STATES = ("checked", "unchecked", "advisory")
+INTENTS = ("read_only", "clarify", "catalog", "build", "revise", "add_datasource", "unsupported")
+REVIEW_STATES = ("checked", "unchecked", "advisory", "not_requested")
 
 DASHBOARD_PREPARE_TOOL = "prepare_dashboard_proposal"
 SCREEN_PREPARE_TOOL = "prepare_screen_proposal"
@@ -75,6 +74,11 @@ SCREEN_LOCKED_MODES = frozenset({"share", "playback"})
 
 # 失败、跳过、待处理。对照未跑成和采样未改温度另记在 review / temperature，不挡写入。
 REASON_ACTIONS = {
+    "write_scope": "retry",
+    "intent_blocked": "stop",
+    "rpc_failed": "stop",
+    "dashboard_missing": "stop",
+    "dashboard_target": "stop",
     "schema": "retry",
     "layout": "retry",
     "items": "retry",
@@ -131,6 +135,11 @@ REASON_ACTIONS = {
 }
 
 _NOTICES = {
+    "write_scope": "方案超出了本轮授权或与明确要求不符。只提交点名组件和字段，按要求修正后再试。",
+    "intent_blocked": "本轮没有授权修改画布。不要调用方案工具。",
+    "rpc_failed": "校验服务未返回有效结果。请稍后重新发起操作。",
+    "dashboard_missing": "当前没有可定位的仪表盘，请打开目标仪表盘。",
+    "dashboard_target": "方案目标与当前仪表盘不一致，未发送。",
     "schema": "方案结构不对。按列出的字段改完再提交，不要原样重试。",
     "layout": "组件要放在 layout 数组里。不要用 row 或 children 包一层。",
     "items": "大屏组件要放在 items 数组里，不要写 layout。",
@@ -155,45 +164,67 @@ _NOTICES = {
     "screen_missing": "当前没有打开的大屏，方案没有写入。",
     "instruction_gap": "方案和原话还有差。按差的字段改完再提交。",
     "unchecked": "这次没有核对方案是否覆盖原话。",
-    "advisory": "方案已写入。对照只是提示，没有因此拒绝写入。",
-    "temperature_unchanged": "本轮未改温度。",
-    "applied": "方案已写入当前编辑画布。保存前可以撤销，用户手动保存后才持久化。",
-    "partial": "能写的已经写入编辑画布。跳过的项没有写入。",
+    "advisory": "语义对照仅供参考，请核对可能遗漏的配置。",
+    "prepared": "方案已生成，等待页面应用。以页面反馈为准，不要声称已修改或保存。",
+    "applied": "页面已将方案应用到编辑态，尚未确认保存。",
+    "partial": "页面只应用了部分改动，请根据当前画布检查遗漏。",
+    "noop": "页面反馈画布没有发生变化。",
     "refused": "这次没有写入画布。",
 }
 
 _DATASOURCE_OBJECT_RE = re.compile(r"(?:新增|新建|添加|另建|单独建|再建|建一条|建一个).{0,24}(?:数据源|连接)")
-_UNSUPPORTED_ANALYSIS_RE = re.compile(r"(?:网络拓扑|架构图)|(?:做|生成).{0,6}(?:一份|一张)?报表|报表(?:配置|生成|搭建)")
+_UNSUPPORTED_ANALYSIS_RE = re.compile(r"网络拓扑|架构图|导出|另存|(?:做|生成).{0,6}(?:一份|一张)?报表|报表(?:配置|生成|搭建)")
 _VAGUE_EDIT_RE = re.compile(r"^(?:请|帮我|麻烦)?(?:把)?(?:那个|这个|它|这边|那里)?(?:图表|组件|图)?(?:再)?(?:改一下|调整一下|弄一下|处理一下|改改|看看)(?:吧|啊|呀|就行|就可以了)?$")
-_CANVAS_EDIT_RE = re.compile(r"图例|叠加|分组|高度|宽度|列宽|背景|滚动|标题|筛选|小数|阈值|单位|换算|颜色|主题|换掉|替换|仪表盘|大屏|看板")
+_QUESTION_RE = re.compile(r"怎么|如何|多少|几个|哪些|什么|为什么|能否|是否|[?？]|(?:吗|呢)[。！!]*$|只(?:想)?(?:看|问|告诉|解释|查询)|^(?:请)?(?:查看|查询|介绍|解释|告诉我)")
+_NEGATED_RE = re.compile(r"(?:不要|不想|无需|禁止|不用|先别|别|不允许|不[改动删])[^，,。；;！!？?\n]*")
+_CANVAS_RE = re.compile(r"仪表盘|大屏|看板|图表|组件|画布|数据源|搭盘")
+_CANVAS_EDIT_RE = re.compile(r"图例|叠加|分组|高度|宽度|列宽|背景|滚动|标题|筛选|小数|阈值|单位|换算|颜色|主题|换掉|替换|右轴")
 _ENVELOPE_ITEM_RE = ("children", "row", "panels")
 
 
-def classify_analysis_turn(message: str) -> str:
-    """本轮意图。正则是工具选择的确定性兜底，不只用于事后核对。"""
-    from apps.operation_analysis.services.dashboard_proposal_service import classify_dashboard_request, is_datasource_catalog_question, user_utterance
+def analysis_instruction(message: str) -> str:
+    from apps.operation_analysis.services.dashboard_proposal_service import user_utterance
 
-    utterance = user_utterance(message).strip()
+    return user_utterance(message).partition("## 大屏编辑状态")[0].partition("## 大屏组件编号")[0].strip()
+
+
+def classify_analysis_turn(message: str) -> str:
+    """只根据用户原话判断本轮允许的操作，页面数据不授予写权限。"""
+    from apps.operation_analysis.services.dashboard_proposal_service import classify_dashboard_request, is_datasource_catalog_question
+
+    utterance = analysis_instruction(message)
     if not utterance:
         return "none"
-    if is_datasource_catalog_question(utterance):
+    positive = _NEGATED_RE.sub("", utterance).strip("，,。；;！! \n")
+    if not positive:
+        return "read_only"
+    if is_datasource_catalog_question(positive):
         return "catalog"
-    if _DATASOURCE_OBJECT_RE.search(utterance):
-        return "add_datasource"
-    if _UNSUPPORTED_ANALYSIS_RE.search(utterance):
+    if _QUESTION_RE.search(positive):
+        return "read_only"
+    if _UNSUPPORTED_ANALYSIS_RE.search(positive):
         return "unsupported"
-    if _VAGUE_EDIT_RE.fullmatch(utterance):
+    if _DATASOURCE_OBJECT_RE.search(positive):
+        return "add_datasource"
+    if _VAGUE_EDIT_RE.fullmatch(positive):
         return "clarify"
-    kind = classify_dashboard_request(utterance)
+    kind = classify_dashboard_request(positive)
     if kind in {"build", "extend"}:
         return "build"
-    if kind in {"revise", "split", "deferred"}:
+    if kind != "none" or _CANVAS_EDIT_RE.search(positive):
         return "revise"
-    if kind == "unsupported":
-        return "revise"
-    if _CANVAS_EDIT_RE.search(utterance):
-        return "revise"
-    return "none"
+    return "read_only" if positive != utterance and _NEGATED_RE.search(utterance) else "none"
+
+
+def is_analysis_task(message: str, available_names: set[str], extra: dict) -> bool:
+    """在混合工具集里，仅凭注册了工具不能改变其他任务的模型参数或注入历史。"""
+    if not available_names & ANALYSIS_TOOLS:
+        return False
+    text = analysis_instruction(message)
+    if _CANVAS_RE.search(text):
+        return True
+    on_canvas = any(isinstance(extra.get(key), dict) for key in ("dashboard_canvas", "screen_canvas"))
+    return on_canvas and bool(_CANVAS_EDIT_RE.search(text) or _VAGUE_EDIT_RE.fullmatch(text))
 
 
 def follow_up_for_reason(reason: str) -> str:
@@ -201,7 +232,9 @@ def follow_up_for_reason(reason: str) -> str:
 
 
 def notice_for(reason: str) -> str:
-    return _NOTICES.get(str(reason or ""), _NOTICES["refused"])
+    if follow_up_for_reason(reason) == "skip":
+        return "方案已跳过部分配置，请查看跳过原因。"
+    return _NOTICES.get(str(reason or ""), "请检查失败原因后再继续。")
 
 
 def _actor_material(actor: dict | None) -> tuple[str, str]:
@@ -225,7 +258,11 @@ def remember_analysis_turn(conversation_key: str, actor: dict | None, record: di
     try:
         cache.set(_turn_cache_key(conversation_key, actor), record, TURN_CACHE_TTL)
     except Exception as exc:
-        logger.error("event=analysis_turn_store_failed failed_stage=cache error_type=%s", type(exc).__name__)
+        logger.warning(
+            "event=analysis_turn_store_failed correlation_id=%s failed_stage=cache error_type=%s",
+            _turn_cache_key(conversation_key, actor).rsplit(":", 1)[-1][:16],
+            type(exc).__name__,
+        )
 
 
 def recall_analysis_turn(conversation_key: str, actor: dict | None) -> dict | None:
@@ -236,14 +273,27 @@ def recall_analysis_turn(conversation_key: str, actor: dict | None) -> dict | No
     try:
         value = cache.get(_turn_cache_key(conversation_key, actor))
     except Exception as exc:
-        logger.error("event=analysis_turn_load_failed failed_stage=cache error_type=%s", type(exc).__name__)
+        logger.warning(
+            "event=analysis_turn_load_failed correlation_id=%s failed_stage=cache error_type=%s",
+            _turn_cache_key(conversation_key, actor).rsplit(":", 1)[-1][:16],
+            type(exc).__name__,
+        )
         return None
     return value if isinstance(value, dict) else None
 
 
-def prior_turn_text(record: dict | None) -> str:
-    if not isinstance(record, dict) or not record:
+def prior_turn_text(record: dict | None, *, canvas: dict | None = None, surface: str | None = None) -> str:
+    if not record or (surface and surface != record.get("surface")):
         return ""
+    if record.get("targetId") is not None:
+        if not canvas or str(canvas.get(f"{surface}Id")) != str(record["targetId"]):
+            return ""
+    if record.get("outcome") == "prepared":
+        receipt = (canvas or {}).get("lastWrite")
+        if isinstance(receipt, dict) and record.get("proposalId") and receipt.get("proposalId") == record["proposalId"]:
+            outcome = receipt.get("outcome")
+            if outcome in ("applied", "partial", "noop", "refused"):
+                record = {**record, "outcome": outcome, "notice": _NOTICES[outcome]}
     return "上一轮结构化结果：\n" + json.dumps(record, ensure_ascii=False)
 
 
@@ -276,9 +326,9 @@ def validate_proposal_envelope(proposal: Any, surface: str) -> dict | None:
     if isinstance(raw_items, list):
         for item in raw_items:
             if not isinstance(item, dict):
-                continue
+                return _schema_error([items_key], f"{items_key} 中的组件必须是对象。")
             found = [key for key in _ENVELOPE_ITEM_RE if key in item]
-            if item.get("type") in {"row", "container"}:
+            if "type" in item and (not isinstance(item["type"], str) or item["type"] in ("row", "container")):
                 found.append("type")
             if found:
                 return _schema_error(
@@ -317,6 +367,8 @@ def is_temperature_rejection(exc: BaseException) -> bool:
 
 async def ainvoke_with_sampling(primary, messages, config, *, fallback, state: dict):
     """先按计划的温度调用。网关拒绝该参数时，不带自定义温度再试一次。"""
+    if "fallback_client" in state:
+        return await state["fallback_client"].ainvoke(messages, config=config)
     try:
         return await primary.ainvoke(messages, config=config)
     except Exception as exc:
@@ -324,6 +376,7 @@ async def ainvoke_with_sampling(primary, messages, config, *, fallback, state: d
             raise
         state["temperature"] = "unchanged"
         client = fallback() if callable(fallback) else fallback
+        state["fallback_client"] = client
         return await client.ainvoke(messages, config=config)
 
 
@@ -367,17 +420,11 @@ def build_turn_record(
                 **{key: skip.get(key) for key in ("i", "name") if skip.get(key) not in (None, "")},
             )
         )
-    if fields and not any(item.get("reason") == "schema" for item in entries):
-        entries.insert(0, _entry("schema", fields=list(fields)))
-    notices = []
-    if outcome == "applied" and not skips:
-        notices.append(_NOTICES["applied"])
-    elif outcome == "partial":
-        notices.append(_NOTICES["partial"])
-    elif outcome == "refused":
-        notices.append(_NOTICES["refused"])
-    elif outcome == "noted":
-        notices.append("本轮没有改画布。")
+    if fields:
+        error = next((item for item in entries if item["reason"] == "schema"), None)
+        if error is not None:
+            error["fields"] = list(fields)
+    notices = ["本轮没有改画布。" if outcome == "noted" else _NOTICES[outcome]]
     seen = set()
     for item in entries:
         text = notice_for(item["reason"])
@@ -391,8 +438,6 @@ def build_turn_record(
         quotes = [str(item) for item in advisory or [] if str(item or "").strip()]
         if quotes:
             notices.append("对照提示这些原话片段还没看到对应字段：" + "；".join(quotes) + "。")
-    if temperature == "unchanged":
-        notices.append(_NOTICES["temperature_unchanged"])
     record = {
         "intent": intent if intent in INTENTS else "clarify",
         "surface": surface,
@@ -423,73 +468,38 @@ def _without_tools(plan, blocked: set[str]):
     return steps
 
 
-def _append_step(steps, objective: str, tool: str, max_steps: int):
-    from apps.opspilot.metis.llm.agent.tool_execution_planner import ToolExecutionStep
+def gate_analysis_tool_plan(plan, *, message: str, available_names: set[str], screen_canvas: bool, max_steps: int, on_canvas: bool = False):
+    """只收敛运营分析步骤。追问优先于写入，未授权当前画布工具时不切换画布。"""
+    from apps.opspilot.metis.llm.agent.tool_execution_planner import _DASHBOARD_PREPARE_OBJECTIVE, _SCREEN_PREPARE_OBJECTIVE, ToolExecutionStep
 
-    step = ToolExecutionStep(objective=objective, tools=[tool])
-    steps.append(step)
-    if len(steps) > max_steps:
-        steps[:] = steps[: max(max_steps, 1)]
-        if tool not in _step_tools(steps):
-            steps[-1] = step
-    return steps
-
-
-def gate_analysis_tool_plan(plan, *, message: str, available_names: set[str], screen_canvas: bool, max_steps: int):
-    """按本轮意图收工具。搭建和修改才在检索后补方案，提问步骤留下来。"""
-    from apps.opspilot.metis.llm.agent.tool_execution_planner import (
-        _DASHBOARD_PREPARE_OBJECTIVE,
-        _SCREEN_PREPARE_OBJECTIVE,
-        ToolExecutionPlan,
-        ToolExecutionStep,
-    )
-
+    planned = _step_tools(plan.steps)
+    if not available_names & ANALYSIS_TOOLS or (planned - {CHOICE_TOOL} and not planned & ANALYSIS_TOOLS):
+        return plan
     intent = classify_analysis_turn(message)
-    screen = bool(screen_canvas) and SCREEN_PREPARE_TOOL in available_names
-    prepare_tool = SCREEN_PREPARE_TOOL if screen else DASHBOARD_PREPARE_TOOL
-    prepare_objective = _SCREEN_PREPARE_OBJECTIVE if screen else _DASHBOARD_PREPARE_OBJECTIVE
-    steps = list(plan.steps)
-    if screen:
-        swapped = []
-        for step in steps:
-            if DASHBOARD_PREPARE_TOOL not in step.tools:
-                swapped.append(step)
-                continue
-            tools = []
-            for tool in step.tools:
-                name = SCREEN_PREPARE_TOOL if tool == DASHBOARD_PREPARE_TOOL else tool
-                if name not in tools:
-                    tools.append(name)
-            objective = prepare_objective if tools == [SCREEN_PREPARE_TOOL] else step.objective
-            swapped.append(step.model_copy(update={"tools": tools, "objective": objective}))
-        steps = swapped
-    planned = _step_tools(steps)
-    analysis_in_plan = bool(planned & ANALYSIS_TOOLS)
-    if intent == "none" and not analysis_in_plan:
-        return ToolExecutionPlan(goal=plan.goal, steps=steps)
-    if intent == "none" and analysis_in_plan:
-        intent = "clarify"
+    instruction = analysis_instruction(message)
+    if not planned & ANALYSIS_TOOLS:
+        mixed = available_names - ANALYSIS_TOOLS - {CHOICE_TOOL}
+        if intent == "none" or (mixed and not (on_canvas or screen_canvas or _CANVAS_RE.search(instruction))):
+            return plan
 
-    def finish(next_steps):
-        if len(next_steps) > max_steps:
-            next_steps = next_steps[: max(max_steps, 1)]
-        return ToolExecutionPlan(goal=plan.goal, steps=next_steps)
+    def finish(steps):
+        return plan.model_copy(update={"steps": steps[:max_steps]})
 
-    if intent == "catalog":
-        if SEARCH_TOOL not in available_names:
-            return finish(_without_tools(ToolExecutionPlan(goal=plan.goal, steps=steps), set(CANVAS_WRITE_TOOLS)))
-        kept = _without_tools(ToolExecutionPlan(goal=plan.goal, steps=steps), set(CANVAS_WRITE_TOOLS))
-        if not any(SEARCH_TOOL in step.tools for step in kept):
-            kept.insert(0, ToolExecutionStep(objective="检索当前组织可见的数据源目录", tools=[SEARCH_TOOL]))
-        return finish(kept)
-    if intent in {"clarify", "unsupported", "add_datasource"}:
-        kept = _without_tools(ToolExecutionPlan(goal=plan.goal, steps=steps), set(CANVAS_WRITE_TOOLS))
-        if intent == "clarify" and CHOICE_TOOL in available_names and CHOICE_TOOL not in _step_tools(kept):
-            _append_step(kept, "问清要改哪一项、改成什么，不要直接写画布", CHOICE_TOOL, max_steps)
-        return finish(kept)
     if intent not in {"build", "revise"}:
-        return finish(steps)
-    if SEARCH_TOOL in planned and prepare_tool in available_names and prepare_tool not in planned:
-        _append_step(steps, prepare_objective, prepare_tool, max_steps)
-        return finish(steps)
-    return finish(steps)
+        blocked = CANVAS_WRITE_TOOLS if intent == "add_datasource" else CANVAS_WRITE_TOOLS | {ORIGIN_TOOL}
+        kept = _without_tools(plan, blocked)
+        if intent == "catalog" and SEARCH_TOOL in available_names and SEARCH_TOOL not in planned:
+            kept.insert(0, ToolExecutionStep(objective="检索当前组织可见的数据源目录", tools=[SEARCH_TOOL]))
+        if intent in {"clarify", "none"} and CHOICE_TOOL in available_names and CHOICE_TOOL not in planned:
+            kept = kept[: max_steps - 1] + [ToolExecutionStep(objective="问清要改哪一项、改成什么，不要直接写画布", tools=[CHOICE_TOOL])]
+        return finish(kept)
+
+    prepare_tool = SCREEN_PREPARE_TOOL if screen_canvas else DASHBOARD_PREPARE_TOOL
+    objective = _SCREEN_PREPARE_OBJECTIVE if screen_canvas else _DASHBOARD_PREPARE_OBJECTIVE
+    prepare = ToolExecutionStep(objective=objective, tools=[prepare_tool])
+    # 已经说清的修改只走当前画布的方案工具。换数据源仍允许先检索。
+    direct = intent == "revise" and "数据源" not in _NEGATED_RE.sub("", instruction)
+    kept = _without_tools(plan, ANALYSIS_TOOLS if direct else CANVAS_WRITE_TOOLS)
+    if prepare_tool in available_names and (direct or planned & (CANVAS_WRITE_TOOLS | {SEARCH_TOOL})):
+        kept.append(prepare)
+    return finish(kept)

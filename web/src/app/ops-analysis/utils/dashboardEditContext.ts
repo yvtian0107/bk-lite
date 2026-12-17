@@ -1,3 +1,4 @@
+import type { CanvasWriteReceipt } from './analysisTurnNotice';
 import { PAGE_CONTEXT_TEXT_BUDGET } from '@/components/ai-page-context/types';
 import type { AiContextSection } from '@/components/ai-page-context/types';
 import type {
@@ -100,6 +101,8 @@ const savedSources = (raw: unknown) => {
 export const buildDashboardCanvasTargetsSection = (
   layout: DashboardLayoutItem[],
   mode?: DashboardEditSnapshotInput['mode'],
+  dashboardId?: string | number,
+  lastWrite?: CanvasWriteReceipt,
 ): AiContextSection => {
   const widgets: Record<string, unknown>[] = [];
   const groups: { i: string; name: string }[] = [];
@@ -124,7 +127,7 @@ export const buildDashboardCanvasTargetsSection = (
     }
     widgets.push(widget);
   }
-  const body: Record<string, unknown> = { widgets, groups };
+  const body: Record<string, unknown> = { widgets, groups, dashboardId, lastWrite };
   if (mode === 'share' || mode === 'homepage' || mode === 'playback' || mode === 'render') {
     body.mode = mode;
   }

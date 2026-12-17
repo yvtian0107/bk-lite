@@ -1858,6 +1858,33 @@ def test_success_hint_survives_execution_result_compaction(monkeypatch):
     assert terminal_success_denial(retry) is not None
 
 
+def test_write_scope_stops_after_two_failures_or_the_same_proposal():
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    from apps.opspilot.metis.llm.middleware.tool_runtime import write_scope_retry_denial
+
+    refused = json.dumps({"ok": False, "reason": "write_scope", "pending": [{"fields": ["layout.valueConfig.chartType"]}]})
+    first = {"id": "call-1", "name": "prepare_dashboard_proposal", "args": {"proposal": {"layout": [{"i": "c1", "h": 9}]}}}
+    changed = {"id": "call-2", "name": "prepare_dashboard_proposal", "args": {"proposal": {"layout": [{"i": "c1", "h": 10}]}}}
+    same = {"id": "call-2", "name": "prepare_dashboard_proposal", "args": first["args"]}
+    history = [
+        AIMessage(content="", tool_calls=[first]),
+        ToolMessage(content=refused, tool_call_id="call-1", name="prepare_dashboard_proposal", status="error"),
+    ]
+    assert write_scope_retry_denial(SimpleNamespace(tool_call=changed, messages=history)) is None
+    assert "已经因为超出授权" in write_scope_retry_denial(SimpleNamespace(tool_call=same, messages=history)).content
+    history.extend(
+        [
+            AIMessage(content="", tool_calls=[changed]),
+            ToolMessage(content=refused, tool_call_id="call-2", name="prepare_dashboard_proposal", status="error"),
+        ]
+    )
+    third = {"id": "call-3", "name": "prepare_dashboard_proposal", "args": {"proposal": {"layout": [{"i": "c1", "h": 11}]}}}
+    assert "已经两次超出" in write_scope_retry_denial(SimpleNamespace(tool_call=third, messages=history)).content
+
+
 @pytest.mark.parametrize("layout", [None, {}, "widgets"])
 def test_missing_or_invalid_layout_cannot_emit_an_empty_canvas_action(monkeypatch, layout):
     from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal as prepare

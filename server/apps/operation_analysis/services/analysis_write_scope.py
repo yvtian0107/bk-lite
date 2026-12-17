@@ -1,0 +1,576 @@
+"""用页面上已经支持的操作清单，核对这一轮画布增量。
+
+点名的组件和字段才能改。新建组件不能连带改已有组件。
+对不上唯一目标，或这句话没有落到清单里的操作时，先追问。
+"""
+
+import re
+
+from apps.operation_analysis.services.dashboard_proposal_service import user_utterance
+
+_REMOVE = re.compile(r"删除|删掉|移除|去掉|解散")
+_NEGATIVE = re.compile(r"不要|不能|不用|勿|别(?=改|删|动)|禁止|无需|不许|不改|不删")
+_CREATE = re.compile(r"新增|添加|增加|新建|创建|搭建|搭一|做一|加一|加个|再加|生成")
+_RENAME = re.compile(r"(?:标题|名字|名称)\s*(?:(?:修改|设置|调整|换|改|设|写)(?:成|为|到)?|为|叫|：|:|$)\s*(.*)$")
+_SIZE = re.compile(r"([高宽])度?\s*(?:修改|设置|调整|换|改|调|设|用)?(?:成|为|到|：|:)?\s*(\d+)(?![\d.])")
+_UNQUALIFIED_SIZE = re.compile(r"(?:调整|调|改)(?:成|到|为)\s*(\d+)\s*(?:个单位|像素|px)")
+_PAGE = re.compile(r"(?:大屏|画布|仪表盘)的?$")
+_IMPLICIT = re.compile(r"(?:请|帮我|麻烦|同时|并且|再|只|把|将|这个|当前|该|图表|组件|的|修改|调整|改|\s)*")
+_REMOVE_FILLER = re.compile(r"""(?:请|帮我|同时|把|将|这个|这几个|图表|组件|分组|和|与|及|、|[\s“”「」"'《》])*""")
+_GROUP_MOVE = re.compile(r"放进|放到|移入|移到|拖到|拖进|加入")
+_TABLE_CHART = re.compile(r"(?:改成|换成|改为|设为|设成)\s*表格")
+_MISSING = object()
+_NEW = "*"
+_COLOR_KEYS = ("titleColor", "thresholdColors", "chartThemeMode", "color")
+_UNIT_KEYS = ("unit", "unitId", "conversionFactor")
+_SCROLL_KEYS = ("autoScroll", "scrollSeconds")
+_POSITION_KEYS = ("x", "y")
+_BINDING_KEYS = frozenset(
+    {"selectedFields", "dimensionField", "valueField", "valueFields", "seriesField", "dataSourceParams", "sources", "dataSource"}
+)
+_CHARTS = (
+    ("柱状图", "bar"),
+    ("柱形图", "bar"),
+    ("折线图", "line"),
+    ("饼图", "pie"),
+    ("环形图", "pie"),
+    ("指标卡", "single"),
+)
+_VETOES = (
+    ("数据源", ("dataSource",)),
+    ("图例", ("showLegend",)),
+    ("筛选", ("filterBindings", "filters", "filterValues")),
+    ("标题颜色", ("titleColor",)),
+    ("标题", ("name", "title")),
+    ("高度", ("h",)),
+    ("宽度", ("w",)),
+    ("颜色", _COLOR_KEYS),
+    ("背景", ("decorations", "viewport")),
+)
+
+
+def _refused(field: str, reason: str = "write_scope") -> dict:
+    return {"ok": False, "reason": reason, "pending": [{"fields": [field]}]}
+
+
+def _id(item: dict) -> str:
+    ident = item.get("i") or item.get("id")
+    return ident if isinstance(ident, str) else ""
+
+
+def _creating(text: str) -> bool:
+    def blank(match: re.Match) -> str:
+        return match.group(0)[: match.start(1) - match.start()]
+
+    return bool(_CREATE.search(_RENAME.sub(blank, text)))
+
+
+def _targets(subject: str, stored: dict[str, dict], deleting: bool) -> set[str] | None:
+    """只匹配动作的主语，防止新标题中提到另一组件时放宽范围。"""
+    aliases = {}
+    for ident, item in stored.items():
+        for alias in (ident, item.get("name")):
+            if isinstance(alias, str) and alias:
+                aliases.setdefault(alias, set()).add(ident)
+    targets = set()
+    for alias in sorted(aliases, key=len, reverse=True):
+        if alias not in subject:
+            continue
+        pattern = re.escape(alias)
+        if alias.isascii():
+            pattern = rf"(?<![\w-]){pattern}(?![\w-])"
+        subject, matches = re.subn(pattern, " ", subject, flags=re.ASCII)
+        if matches:
+            if len(aliases[alias]) != 1:
+                return None
+            targets.update(aliases[alias])
+    if deleting and not _REMOVE_FILLER.fullmatch(subject):
+        return set()
+    return targets
+
+
+def _slot(edits: dict, target: str) -> dict:
+    slot = edits.setdefault(target, {})
+    slot.setdefault("__config", {})
+    slot.setdefault("__allow", set())
+    slot.setdefault("__any", set())
+    return slot
+
+
+def _remember(edits: dict, targets: set[str], root: dict, config: dict, allow: set, any_of: set) -> None:
+    for target in targets:
+        slot = _slot(edits, target)
+        slot.update(root)
+        slot["__config"].update(config)
+        slot["__allow"].update(allow)
+        slot["__any"].update(any_of)
+
+
+class _Grant:
+    def __init__(self):
+        self.edits: dict[str, dict] = {}
+        self.top: dict = {}
+        self.top_any: set[str] = set()
+        self.veto: set[str] = set()
+        self.create = False
+        self.unclear = False
+
+
+class _CatalogHit:
+    def __init__(self):
+        self.root: dict = {}
+        self.config: dict = {}
+        self.allow: set[str] = set()
+        self.any_of: set[str] = set()
+        self.top: dict = {}
+        self.top_any: set[str] = set()
+        self.subject = None
+        self.matched = False
+
+    def permit(self, allow_keys, any_keys=None) -> None:
+        self.allow.update(allow_keys)
+        self.any_of.update(allow_keys if any_keys is None else any_keys)
+        self.matched = True
+
+
+def _catalog_bindings(clause: str, hit: _CatalogHit) -> None:
+    if "标题颜色" in clause or "标题色" in clause:
+        hit.config["titleColor"] = None
+        hit.matched = True
+    elif "颜色" in clause or "主题" in clause:
+        hit.permit(_COLOR_KEYS)
+    if "图例" in clause:
+        hit.config["showLegend"] = None
+        hit.matched = True
+    if "筛选" in clause or "过滤" in clause or "时间范围" in clause:
+        hit.root["filterBindings"] = None
+        hit.matched = True
+    if "数据源" in clause:
+        hit.config["dataSource"] = None
+        hit.allow.add("dataSource")
+        hit.matched = True
+    if "字段" in clause or "维度" in clause or ("指标" in clause and "指标卡" not in clause):
+        hit.permit({"selectedFields", "dimensionField", "valueField", "valueFields", "seriesField"})
+
+
+def _catalog_chart(clause: str, hit: _CatalogHit) -> None:
+    for phrase, chart in _CHARTS:
+        if phrase in clause:
+            hit.root["chartType"] = chart
+            hit.matched = True
+            break
+    if _TABLE_CHART.search(clause):
+        hit.root["chartType"] = "table"
+        hit.matched = True
+    elif "图表类型" in clause and "chartType" not in hit.root:
+        hit.root["chartType"] = None
+        hit.matched = True
+    if "表格配置" in clause or "表头" in clause:
+        hit.config["tableConfig"] = None
+        hit.matched = True
+
+
+def _catalog_display(clause: str, hit: _CatalogHit) -> None:
+    if "小数" in clause:
+        hit.config["decimalPlaces"] = None
+        hit.matched = True
+    if "单位" in clause or "换算" in clause:
+        hit.permit(_UNIT_KEYS)
+    if "阈值" in clause or "参考线" in clause:
+        hit.permit({"thresholdColors", "referenceLines"})
+    if "右轴" in clause or "叠加" in clause:
+        hit.permit(
+            {"overlayFields", "overlayRightAxis", "overlayUnit", "overlayUnitId", "overlayConversionFactor", "overlayDecimalPlaces"},
+            {"overlayFields", "overlayRightAxis"},
+        )
+    if "滚动" in clause:
+        hit.permit(_SCROLL_KEYS)
+    if "位置" in clause or "坐标" in clause:
+        hit.permit(_POSITION_KEYS)
+    if "描述" in clause:
+        hit.root["description"] = None
+        hit.matched = True
+    if "图标" in clause:
+        hit.permit({"singleStyle", "iconKey"})
+    for phrase, field in (("堆叠", "stackBars"), ("排序", "sortByValue")):
+        if phrase in clause:
+            hit.config[field] = None
+            hit.matched = True
+    if "条数" in clause or "只看前" in clause:
+        hit.config["displayLimit"] = None
+        hit.matched = True
+    if "量程" in clause:
+        hit.permit({"gaugeMin", "gaugeMax"})
+
+
+def _catalog_page(clause: str, hit: _CatalogHit) -> None:
+    if "刷新" in clause:
+        hit.top["refreshInterval"] = None
+        hit.matched = True
+    if "背景" in clause or "视口" in clause or "分辨率" in clause or "装饰" in clause:
+        hit.top_any.update({"decorations", "viewport"})
+        hit.matched = True
+    move = _GROUP_MOVE.search(clause)
+    if "分组" in clause and move:
+        hit.root["groupId"] = None
+        hit.subject = clause[: move.start()]
+        hit.matched = True
+
+
+def _catalog(clause: str) -> dict | None:
+    """从一句原话里取出页面操作。认不出就返回 None，交给调用方决定追问。"""
+    hit = _CatalogHit()
+    _catalog_bindings(clause, hit)
+    _catalog_chart(clause, hit)
+    _catalog_display(clause, hit)
+    _catalog_page(clause, hit)
+    if not hit.matched:
+        return None
+    return {
+        "root": hit.root,
+        "config": hit.config,
+        "allow": hit.allow,
+        "any_of": hit.any_of,
+        "top": hit.top,
+        "top_any": hit.top_any,
+        "subject": hit.subject,
+    }
+
+
+def _bind(
+    grant: _Grant, stored: dict[str, dict], *, root: dict, config: dict, allow: set, any_of: set, subject: str, creating: bool, previous: set[str]
+) -> set[str] | None:
+    if _PAGE.search(subject.strip()):
+        return previous
+    targets = _targets(subject, stored, False)
+    if targets is None:
+        grant.unclear = True
+        return None
+    if not targets and _IMPLICIT.fullmatch(subject):
+        targets = {_NEW} if creating and not previous else previous or (set(stored) if len(stored) == 1 else set())
+    elif not targets and creating:
+        targets = {_NEW}
+    if not targets:
+        grant.unclear = True
+        return None
+    _remember(grant.edits, targets, root, config, allow, any_of)
+    return targets
+
+
+def _requested(text: str, stored: dict[str, dict], title: str, *, screen: bool) -> _Grant:
+    grant = _Grant()
+    grant.create = _creating(text)
+    previous: set[str] = set()
+    for raw in re.split(r"[，,；;。\n]", text):
+        parts = _NEGATIVE.split(raw, maxsplit=1)
+        clause = parts[0].strip()
+        if len(parts) > 1:
+            veto_text = parts[1]
+            for phrase, fields in _VETOES:
+                if phrase in veto_text:
+                    grant.veto.update(fields)
+        if not clause:
+            continue
+        rename = _RENAME.search(clause) if "数据源" not in clause and "标题颜色" not in clause and "标题色" not in clause else None
+        remove = _REMOVE.search(clause)
+        sizes = list(_SIZE.finditer(clause))
+        catalog = None if (rename and (not remove or rename.start() < remove.start())) or sizes else _catalog(clause)
+        if rename and (not remove or rename.start() < remove.start()):
+            subject = clause[: rename.start()]
+            value = rename[1].strip(" “”。「」《》\"'")
+            if _PAGE.search(subject.strip()):
+                if screen:
+                    grant.top["decorations"] = {"title": value or None}
+                else:
+                    grant.top["name"] = value or None
+                continue
+            root = {title: value or None}
+            bound = _bind(grant, stored, root=root, config={}, allow=set(), any_of=set(), subject=subject, creating=grant.create, previous=previous)
+        elif sizes:
+            subject = clause[: sizes[0].start()]
+            root = {"h" if match[1] == "高" else "w": int(match[2]) for match in sizes}
+            bound = _bind(grant, stored, root=root, config={}, allow=set(), any_of=set(), subject=subject, creating=grant.create, previous=previous)
+        elif catalog:
+            grant.top.update(catalog["top"])
+            grant.top_any.update(catalog["top_any"])
+            if not any(catalog[key] for key in ("root", "config", "allow", "any_of")):
+                continue
+            subject = catalog["subject"] if catalog["subject"] is not None else clause
+            if catalog["subject"] is None:
+                for phrase, _chart in _CHARTS:
+                    index = clause.find(phrase)
+                    if index >= 0:
+                        subject = clause[:index]
+                        break
+                else:
+                    for phrase in (
+                        "图表类型",
+                        "图例",
+                        "筛选",
+                        "过滤",
+                        "数据源",
+                        "标题颜色",
+                        "标题色",
+                        "颜色",
+                        "主题",
+                        "小数",
+                        "单位",
+                        "阈值",
+                        "滚动",
+                        "位置",
+                        "坐标",
+                        "描述",
+                        "图标",
+                        "刷新",
+                        "背景",
+                    ):
+                        index = clause.find(phrase)
+                        if index >= 0:
+                            subject = clause[:index]
+                            break
+            bound = _bind(
+                grant,
+                stored,
+                root=catalog["root"],
+                config=catalog["config"],
+                allow=catalog["allow"],
+                any_of=catalog["any_of"],
+                subject=subject,
+                creating=grant.create,
+                previous=previous,
+            )
+        elif remove:
+            subject = clause[: remove.start()] + " " + clause[remove.end() :]
+            if _PAGE.search(subject.strip()):
+                continue
+            targets = _targets(subject, stored, True)
+            if targets is None:
+                grant.unclear = True
+                return grant
+            if not targets:
+                continue
+            _remember(grant.edits, targets, {"removed": True}, {}, set(), set())
+            bound = targets
+        else:
+            continue
+        if grant.unclear or bound is None:
+            return grant
+        if bound and _NEW not in bound:
+            previous = bound
+    return grant
+
+
+def _stored_value(stored: dict | None, field: str):
+    if not isinstance(stored, dict):
+        return _MISSING
+    if field in stored:
+        return stored[field]
+    config = stored.get("valueConfig")
+    if isinstance(config, dict) and field in config:
+        return config[field]
+    return _MISSING
+
+
+def _present(item: dict, field: str):
+    if field in item:
+        return item[field]
+    config = item.get("valueConfig")
+    if isinstance(config, dict) and field in config:
+        return config[field]
+    return _MISSING
+
+
+def _proposal_source(item: dict):
+    source = _present(item, "dataSource")
+    return source if source is not _MISSING else None
+
+
+def _unchanged(stored: dict | None, field: str, value) -> bool:
+    current = _stored_value(stored, field)
+    if current is not _MISSING and current == value:
+        return True
+    if field == "kind" and value == "widget" and current is _MISSING:
+        return True
+    return False
+
+
+def _same_source(item: dict, stored: dict | None) -> bool:
+    proposed = _proposal_source(item)
+    current = _stored_value(stored, "dataSource")
+    return proposed is not None and current is not _MISSING and proposed == current
+
+
+def _binding_ok(required: dict, item: dict, stored: dict | None) -> bool:
+    granted = set(required) | set(required.get("__config") or ()) | set(required.get("__allow") or ())
+    if "dataSource" in granted:
+        return True
+    return "chartType" in granted and _same_source(item, stored)
+
+
+def _value_ok(item: dict, field: str, expected, *, title: str) -> bool:
+    got = _present(item, field)
+    if got is _MISSING:
+        return False
+    if expected is None:
+        return True
+    if got != expected:
+        return False
+    return field != title or isinstance(got, str)
+
+
+def _check_required(item: dict, required: dict, title: str) -> str | None:
+    config = required.get("__config") or {}
+    any_of = set(required.get("__any") or ())
+    for field, expected in list(required.items()) + list(config.items()):
+        if isinstance(field, str) and field.startswith("__"):
+            continue
+        if not _value_ok(item, field, expected, title=title):
+            return field
+    if any_of and all(_present(item, field) is _MISSING for field in any_of):
+        return next(iter(any_of))
+    return None
+
+
+def _extra_field(item: dict, required: dict, stored: dict | None, field: str, value) -> bool:
+    if field in required or field in (required.get("__allow") or ()):
+        return False
+    if _unchanged(stored, field, value):
+        return False
+    if field in _BINDING_KEYS and _binding_ok(required, item, stored):
+        return False
+    if field in (required.get("__config") or {}):
+        return False
+    if field in (required.get("__any") or ()):
+        return False
+    return True
+
+
+def _scope_gate(proposal: dict, text: str, canvas: dict | None, key: str, screen: bool, title: str):
+    """返回 (stored, grant, early)。early 为 ("done", 结果) 时调用方直接返回该结果。"""
+    items = [*(proposal.get(key) or []), *(proposal.get("groups") or [])]
+    if any(not isinstance(item, dict) for item in items):
+        return None, None, ("done", _refused(key))
+    removed = any(item.get("removed") for item in items)
+    if removed and not _REMOVE.search(text):
+        return None, None, ("done", _refused("removed"))
+    bare = _UNQUALIFIED_SIZE.fullmatch(text)
+    if bare and not any(int(bare[1]) in (item.get("h"), item.get("w")) for item in items):
+        return None, None, ("done", _refused("h/w"))
+    if bare and not canvas:
+        return None, None, ("done", None)
+    canvas = canvas or {}
+    current = [*(canvas.get("items" if screen else "widgets") or []), *(canvas.get("groups") or [])]
+    stored = {_id(item): item for item in current if isinstance(item, dict) and _id(item)}
+    grant = _requested(text, stored, title, screen=screen)
+    if not stored and not removed:
+        if grant.unclear or (not grant.create and not grant.edits and not grant.top and not grant.top_any and _meaningful(proposal, key)):
+            return None, None, ("done", _refused("target", "instruction_unclear"))
+        return None, None, ("done", None)
+    if grant.unclear:
+        return None, None, ("done", _refused("target", "instruction_unclear"))
+    if not grant.edits and not grant.top and not grant.top_any and not grant.create:
+        if removed or _meaningful(proposal, key):
+            return None, None, ("done", _refused("removed" if removed else "target", "write_scope" if removed else "instruction_unclear"))
+        return None, None, ("done", None)
+    return stored, grant, None
+
+
+def _check_top_scope(proposal: dict, grant: _Grant, structural: set[str]) -> dict | None:
+    for field, value in proposal.items():
+        if field in structural or value in ([], {}):
+            continue
+        if field in grant.veto:
+            return _refused(field)
+        expected = grant.top.get(field, _MISSING)
+        if expected is _MISSING and field not in grant.top_any:
+            return _refused(field)
+        if isinstance(expected, dict):
+            if (
+                not isinstance(value, dict)
+                or any(name not in expected for name in value)
+                or any(value.get(name) != item for name, item in expected.items())
+            ):
+                return _refused(field)
+    if grant.top_any and not any(proposal.get(field) not in (None, [], {}) for field in grant.top_any):
+        if not grant.edits and not grant.create:
+            return _refused(next(iter(grant.top_any)))
+    for field, expected in grant.top.items():
+        if expected is None and proposal.get(field) in (None, [], {}):
+            return _refused(field)
+    return None
+
+
+def _check_scope_item(item: dict, grant: _Grant, stored: dict[str, dict], *, screen: bool, title: str) -> dict | None:
+    ident = _id(item)
+    current_item = stored.get(ident)
+    required = grant.edits.get(ident)
+    if required is None and ident not in stored and (grant.create or not stored):
+        return None
+    if required is None:
+        if current_item and _only_unchanged(item, current_item):
+            return None
+        return _refused("id" if screen else "i")
+    for field, value in item.items():
+        if field in ("id", "i") and value == ident:
+            continue
+        if field in grant.veto and not _unchanged(current_item, field, value):
+            return _refused(field)
+        if field == "valueConfig" and isinstance(value, dict):
+            for name, inner in value.items():
+                if name in grant.veto and not _unchanged(current_item, name, inner):
+                    return _refused(name)
+                if _extra_field(item, required, current_item, name, inner):
+                    return _refused(name)
+            continue
+        if _extra_field(item, required, current_item, field, value):
+            return _refused(field)
+    mismatch = _check_required(item, required, title)
+    if mismatch:
+        return _refused(mismatch)
+    grant.edits.pop(ident, None)
+    return None
+
+
+def validate_analysis_write_scope(proposal: dict, *, surface: str, canvas: dict | None, utterance: str) -> dict | None:
+    """清单里的操作才能落到已有组件上。新建整张图只放行新组件。"""
+    text = user_utterance(utterance)
+    screen = surface == "screen"
+    key, title = ("items", "title") if screen else ("layout", "name")
+    stored, grant, early = _scope_gate(proposal, text, canvas, key, screen, title)
+    if early:
+        return early[1]
+    items = [*(proposal.get(key) or []), *(proposal.get("groups") or [])]
+
+    refusal = _check_top_scope(proposal, grant, {"schemaVersion", key, "groups", "screenId"})
+    if refusal:
+        return refusal
+    for item in items:
+        refusal = _check_scope_item(item, grant, stored, screen=screen, title=title)
+        if refusal:
+            return refusal
+    leftover = [ident for ident in grant.edits if ident != _NEW]
+    if leftover:
+        return _refused("target")
+    if _NEW in grant.edits and grant.create and not any(_id(item) not in stored for item in items):
+        return _refused("target")
+    return None
+
+
+def _only_unchanged(item: dict, stored: dict) -> bool:
+    for field, value in item.items():
+        if field in ("id", "i"):
+            continue
+        if field == "valueConfig" and isinstance(value, dict):
+            if any(not _unchanged(stored, name, inner) for name, inner in value.items()):
+                return False
+            continue
+        if not _unchanged(stored, field, value):
+            return False
+    return True
+
+
+def _meaningful(proposal: dict, key: str) -> bool:
+    structural = {"schemaVersion", key, "groups", "screenId"}
+    if any(field not in structural and value not in ([], {}) for field, value in proposal.items()):
+        return True
+    return any(isinstance(item, dict) for item in (proposal.get(key) or []) + (proposal.get("groups") or []))

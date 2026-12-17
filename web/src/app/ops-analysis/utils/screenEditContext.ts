@@ -1,3 +1,4 @@
+import type { CanvasWriteReceipt } from './analysisTurnNotice';
 import { PAGE_CONTEXT_TEXT_BUDGET } from '@/components/ai-page-context/types';
 import type { AiContextSection } from '@/components/ai-page-context/types';
 import type { FilterValue } from '@/app/ops-analysis/types/dashBoard';
@@ -11,6 +12,7 @@ export type ScreenContextMode = 'view' | 'edit' | 'share' | 'playback';
 
 export interface ScreenEditSnapshotInput {
   screenId?: string | number;
+  lastWrite?: CanvasWriteReceipt;
   name?: string;
   mode?: ScreenContextMode;
   viewSets: ScreenViewSets;
@@ -97,6 +99,7 @@ export const screenContextSections = (input: ScreenEditSnapshotInput): AiContext
         screenId: input.screenId ?? '',
         mode: input.mode || 'view',
         items: targets,
+        lastWrite: input.lastWrite,
       }),
     },
   ];

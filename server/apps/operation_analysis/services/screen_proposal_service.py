@@ -123,7 +123,10 @@ def screen_canvas_from_page_context(page_context) -> dict | None:
         compact_item = _compact_item(item)
         if compact_item:
             items.append(compact_item)
-    return {"screenId": screen_id, "mode": mode, "items": items}
+    canvas = {"screenId": screen_id, "mode": mode, "items": items}
+    if isinstance(compact, dict) and str(compact.get("screenId")) == str(screen_id) and isinstance(compact.get("lastWrite"), dict):
+        canvas["lastWrite"] = compact["lastWrite"]
+    return canvas
 
 
 def _skip(item, reason: str, *, kept: bool, detail: str | None = None) -> dict:

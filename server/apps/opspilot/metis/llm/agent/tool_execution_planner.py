@@ -958,25 +958,25 @@ def _publish_analysis_temperature(config: dict | None, status: str | None) -> No
 
 def _prior_analysis_turn_text(config: dict | None) -> str:
     from apps.operation_analysis.services.analysis_ai_harness import prior_turn_text, recall_analysis_turn
+    from apps.opspilot.services.skill_channel_tool_organization import TOOL_ACTOR_KEY
     from apps.opspilot.utils.pending_question import resolve_conversation_key_from_mapping
 
-    configurable = (config or {}).get("configurable")
-    if not isinstance(configurable, dict):
+    configurable = (config or {}).get("configurable") or {}
+    # 渠道组织在执行工具时才绑定。提前绑定有写库副作用，也不能回退到网页身份。
+    if configurable.get(TOOL_ACTOR_KEY):
         return ""
-    identity = configurable.get("caller_identity") if isinstance(configurable.get("caller_identity"), dict) else {}
-    record = recall_analysis_turn(
-        resolve_conversation_key_from_mapping(configurable),
-        {
-            "user": identity.get("username") or identity.get("user") or "",
-            "team": identity.get("team_id") if identity.get("team_id") is not None else identity.get("team"),
-        },
-    )
+    identity = configurable.get("caller_identity")
+    if not isinstance(identity, dict) or not identity.get("username") or not identity.get("team_id"):
+        return ""
+    record = recall_analysis_turn(resolve_conversation_key_from_mapping(configurable), identity)
+    extra = getattr(configurable.get("graph_request"), "extra_config", None) or configurable.get("extra_config") or {}
+    for surface in ("screen", "dashboard"):
+        canvas = extra.get(surface + "_canvas")
+        if isinstance(canvas, dict):
+            return prior_turn_text(record, canvas=canvas, surface=surface)
     return prior_turn_text(record)
 
 
-_DASHBOARD_SEARCH_TOOL = "search_data_sources"
-_DASHBOARD_PREPARE_TOOL = "prepare_dashboard_proposal"
-_SCREEN_PREPARE_TOOL = "prepare_screen_proposal"
 _DASHBOARD_PREPARE_OBJECTIVE = (
     "只改用户这句话点名的配置，调用 prepare_dashboard_proposal。"
     "点名的宽度写 w，高度写 h，其余配置写进对应字段。"
@@ -988,19 +988,6 @@ _DASHBOARD_PREPARE_OBJECTIVE = (
 _SCREEN_PREPARE_OBJECTIVE = "只改用户这句话点名的大屏配置，调用 prepare_screen_proposal。位置用像素 x、y、w、h。不要写 groups 或 groupId。没点名的组件、位置、尺寸、背景和筛选都不要写。"
 
 
-def _message_is_screen_canvas(user_message: str) -> bool:
-    """页面快照渲染进规划原文时的栏目标题。结构化画布优先看 extra_config.screen_canvas。"""
-    text = str(user_message or "")
-    return "大屏编辑状态" in text or "大屏组件编号" in text
-
-
-def _open_screen_canvas(extra) -> bool:
-    canvas = extra.get("screen_canvas") if isinstance(extra, dict) else None
-    if not isinstance(canvas, dict) or canvas.get("screenId") in (None, ""):
-        return False
-    return canvas.get("mode") not in {"share", "playback"}
-
-
 def ensure_dashboard_prepare_follows_search(
     plan: ToolExecutionPlan,
     available_names: set[str],
@@ -1008,22 +995,24 @@ def ensure_dashboard_prepare_follows_search(
     max_steps: int,
     user_message: str = "",
     screen_canvas: bool = False,
+    on_canvas: bool = False,
 ) -> ToolExecutionPlan:
     """按本轮意图决定要不要在检索后补方案。询问步骤保留。"""
     from apps.operation_analysis.services.analysis_ai_harness import gate_analysis_tool_plan
 
     before = {tool for step in plan.steps for tool in step.tools}
-    screen = screen_canvas or _message_is_screen_canvas(user_message)
+    screen = screen_canvas or (not on_canvas and ("## 大屏编辑状态" in user_message or "## 大屏组件编号" in user_message))
     fixed = gate_analysis_tool_plan(
         plan,
         message=user_message,
         available_names=available_names,
         screen_canvas=screen,
+        on_canvas=on_canvas,
         max_steps=max_steps,
     )
     added = {tool for step in fixed.steps for tool in step.tools} - before
     prepare_tool = next((tool for tool in ("prepare_screen_proposal", "prepare_dashboard_proposal") if tool in added), "")
-    if prepare_tool:
+    if prepare_tool and "search_data_sources" in before:
         logger.debug(
             "event=dashboard_prepare_step_appended search_tool=%s prepare_tool=%s",
             "search_data_sources",
@@ -2220,6 +2209,7 @@ class ToolExecutionPlanner:
         conversation_messages: Sequence[Any] | None = None,
         ppt_master_packages: Sequence[Any] | None = None,
         screen_canvas: bool = False,
+        on_canvas: bool = False,
     ) -> ToolExecutionPlan:
         if not isinstance(payload, dict):
             raise ToolPlanningError("规划模型未返回 JSON 对象")
@@ -2270,6 +2260,7 @@ class ToolExecutionPlanner:
             max_steps=self._max_steps,
             user_message=user_message,
             screen_canvas=screen_canvas,
+            on_canvas=on_canvas,
         )
         plan = enforce_list_metrics_with_query(plan, available_names, max_tools_per_step=self._max_tools_per_step)
         plan = colocate_mlops_predict_with_monitor_query(plan, available_names, max_tools_per_step=self._max_tools_per_step)
@@ -2532,8 +2523,9 @@ class ToolExecutionPlanner:
         packages = [item for item in (skill_packages or []) if isinstance(item, dict)]
         configurable = (config or {}).get("configurable") or {}
         graph_request = configurable.get("graph_request")
-        request_extra = getattr(graph_request, "extra_config", None) or {}
-        open_screen = _open_screen_canvas(request_extra)
+        request_extra = getattr(graph_request, "extra_config", None) or configurable.get("extra_config") or {}
+        open_screen = isinstance(request_extra.get("screen_canvas"), dict)
+        on_canvas = open_screen or isinstance(request_extra.get("dashboard_canvas"), dict)
         unattended = isinstance(request_extra, dict) and request_extra.get("unattended") is True
         pending = request_extra.get("pending_question") or {}
         after_lookup = bool(completed_steps) and not failure
@@ -2562,11 +2554,9 @@ class ToolExecutionPlanner:
         if not lookup_tools and source:
             lookup_tools = self._tools_describing_source(tools, source)
         source_plan = None
-        canvas_edit = False
-        if any(_tool_name(tool) == _DASHBOARD_PREPARE_TOOL for tool in tools):
-            from apps.operation_analysis.services.analysis_ai_harness import classify_analysis_turn
+        from apps.operation_analysis.services.analysis_ai_harness import is_analysis_task
 
-            canvas_edit = classify_analysis_turn(user_message) != "none"
+        canvas_edit = is_analysis_task(user_message, {_tool_name(tool) for tool in tools}, request_extra)
         if (free_reply or conversation_followup) and not completed_steps and not failure and not canvas_edit:
             model_started = monotonic_ms()
             source, lookup_tools, source_plan = await self._source_lookup_tools(tools, conversation_messages, user_message, config=config)
@@ -2591,7 +2581,7 @@ class ToolExecutionPlanner:
             unattended=unattended,
             choosing_source=choosing_source or after_lookup,
         )
-        prior_turn = _prior_analysis_turn_text(config)
+        prior_turn = _prior_analysis_turn_text(config) if canvas_edit else ""
         if prior_turn:
             task_prompt = f"{task_prompt}\n\n{prior_turn}"
         primary_messages = [
@@ -2655,6 +2645,7 @@ class ToolExecutionPlanner:
                     conversation_messages=conversation_messages,
                     ppt_master_packages=ppt_master_packages,
                     screen_canvas=open_screen,
+                    on_canvas=on_canvas,
                 )
 
             plan = normalize(payload, lookup_tools or tools)

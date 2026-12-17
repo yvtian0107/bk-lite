@@ -3259,13 +3259,12 @@ def dashboard_canvas_targets(page_context) -> dict | None:
     """
     compact = _canvas_from_section(page_context, "dashboard-canvas-targets")
     if isinstance(compact, dict) and isinstance(compact.get("widgets"), list):
-        return _with_locked_mode(
-            {
-                "widgets": _canvas_entries(compact.get("widgets")),
-                "groups": _canvas_entries(compact.get("groups")),
-            },
-            page_context,
-        )
+        targets = {"widgets": _canvas_entries(compact.get("widgets")), "groups": _canvas_entries(compact.get("groups"))}
+        if compact.get("dashboardId") not in (None, "", "current"):
+            targets["dashboardId"] = compact["dashboardId"]
+            if isinstance(compact.get("lastWrite"), dict):
+                targets["lastWrite"] = compact["lastWrite"]
+        return _with_locked_mode(targets, page_context)
     snapshot = _canvas_from_section(page_context, "dashboard-edit-state")
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("layout"), list):
         return None
@@ -3959,6 +3958,8 @@ def _identity_delta(item: dict, stored_widgets) -> dict | None:
     if any(key not in _IDENTITY_KEYS for key in item):
         return None
     prepared = {"i": ident}
+    if "title" in item:
+        prepared["name"] = item["title"]
     for key in ("name", "description", "x", "y", "w", "h", "groupId"):
         if key in item:
             prepared[key] = item[key]
