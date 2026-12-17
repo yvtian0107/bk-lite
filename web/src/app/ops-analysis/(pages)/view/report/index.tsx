@@ -538,19 +538,25 @@ const Report = forwardRef<ReportRef, ReportProps>(({
     setConfigOpen(true);
   };
 
+  const syncSectionFilters = (filters: UnifiedFilterDefinition[]) => {
+    setFilterValues((current) => syncFilterValuesWithDefinitions(filters, current));
+    setAppliedFilterValues((current) => syncFilterValuesWithDefinitions(filters, current));
+    setAppliedFilterDefinitions(filters);
+  };
+
   const confirmComponentConfig = (values: WidgetConfig) => {
+    const confirmedSectionId = addingComponent ? createSectionId() : editingSectionId;
+    if (!confirmedSectionId) return;
     const withSection = addingComponent
-      ? appendReportSection(draftViewSets, { id: createSectionId(), valueConfig: values })
-      : editingSectionId
-        ? updateReportSection(draftViewSets, editingSectionId, values)
-        : draftViewSets;
-    const synced = syncReportFiltersFromSections(withSection, dataSourceManager.dataSources);
+      ? appendReportSection(draftViewSets, { id: confirmedSectionId, valueConfig: values })
+      : updateReportSection(draftViewSets, confirmedSectionId, values);
+    const synced = syncReportFiltersFromSections(withSection, dataSourceManager.dataSources, confirmedSectionId);
     const nextIds = withSection.sections
       .map((section) => section.valueConfig.dataSource)
       .filter((id): id is string | number => id !== undefined);
 
     setDraftViewSets(synced);
-    setFilterValues((previous) => syncFilterValuesWithDefinitions(synced.filters, previous));
+    syncSectionFilters(synced.filters);
 
     const requestCanvasId = selectedReport?.data_id;
     void loadCanvasDataSources(nextIds).then((loadedDataSources) => {
@@ -562,7 +568,7 @@ const Report = forwardRef<ReportRef, ReportProps>(({
           selectedReportIdRef.current,
         );
         if (next === previous) return previous;
-        setFilterValues((current) => syncFilterValuesWithDefinitions(next.filters, current));
+        syncSectionFilters(next.filters);
         return next;
       });
     });
@@ -584,7 +590,7 @@ const Report = forwardRef<ReportRef, ReportProps>(({
       .filter((id): id is string | number => id !== undefined);
 
     setDraftViewSets(synced);
-    setFilterValues((previous) => syncFilterValuesWithDefinitions(synced.filters, previous));
+    syncSectionFilters(synced.filters);
 
     const requestCanvasId = selectedReport?.data_id;
     void loadCanvasDataSources(nextIds).then((loadedDataSources) => {
@@ -596,7 +602,7 @@ const Report = forwardRef<ReportRef, ReportProps>(({
           selectedReportIdRef.current,
         );
         if (next === previous) return previous;
-        setFilterValues((current) => syncFilterValuesWithDefinitions(next.filters, current));
+        syncSectionFilters(next.filters);
         return next;
       });
     });
@@ -616,7 +622,7 @@ const Report = forwardRef<ReportRef, ReportProps>(({
           dataSourceManager.dataSources,
         );
         setDraftViewSets(next);
-        setFilterValues((previous) => syncFilterValuesWithDefinitions(next.filters, previous));
+        syncSectionFilters(next.filters);
       },
     });
   };
@@ -974,7 +980,7 @@ const Report = forwardRef<ReportRef, ReportProps>(({
           surface="report"
           dataSourceManager={dataSourceManager}
           filterDefinitions={draftViewSets.filters}
-          unifiedFilterValues={filterValues}
+          unifiedFilterValues={appliedFilterValues}
           canRepairOptionSource={hasPermission(['EditChart'])}
           onConfirm={confirmComponentConfig}
           onClose={() => {

@@ -1519,7 +1519,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           pendingNewWidgetGroupId,
         )
         : [...layout, newWidget];
-      const nextDefinitions = buildFiltersFromLayout(nextLayout, definitions);
+      const nextDefinitions = buildFiltersFromLayout(nextLayout, definitions, newWidget.i);
       const syncedLayout = syncLayoutFilterBindings(
         nextLayout,
         nextDefinitions,
@@ -2025,7 +2025,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           return item;
         });
 
-        const nextDefinitions = buildFiltersFromLayout(nextLayout, definitions);
+        const nextDefinitions = buildFiltersFromLayout(nextLayout, definitions, editedWidgetId);
         const syncedLayout = syncLayoutFilterBindings(
           nextLayout,
           nextDefinitions,
@@ -2522,7 +2522,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           builtinNamespaceId={namespaceDraftId}
           dataSourceManager={dataSourceManager}
           filterDefinitions={definitions}
-          unifiedFilterValues={filterValues}
+          unifiedFilterValues={appliedFilterValues}
           canRepairOptionSource={hasPermission(['EditChart'])}
           dataVariables={dataVariables}
           onCreateDataVariable={handleCreateDataVariable}
