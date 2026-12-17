@@ -3244,8 +3244,42 @@ class ToolsNodes(
                     raise
                 return {"messages": new_messages}
 
+            from apps.operation_analysis.services.analysis_ai_harness import (
+                CANVAS_WRITE_TOOLS,
+                DASHBOARD_PREPARE_TOOL,
+                SCREEN_PREPARE_TOOL,
+                analysis_sampling_plan,
+                classify_analysis_turn,
+                is_analysis_task,
+            )
+
+            analysis_names = {str(getattr(tool, "name", "") or "") for tool in registered_tools}
+            sampling_state = None
+            sampling_fallback = None
+            planner_request = graph_request
+            if is_analysis_task(planning_question, analysis_names, extra_config):
+                status, sampled = analysis_sampling_plan(
+                    getattr(graph_request, "model", "") or "",
+                    getattr(graph_request, "vendor_type", "") or "",
+                )
+                sampling_state = {"temperature": status}
+                if status == "lowered":
+                    planner_request = graph_request.model_copy(update={"temperature": sampled})
+
+                    def build_plain_client(source=graph_request):
+                        plain = source.model_copy(update={"temperature": None})
+                        return self.get_llm_client(
+                            plain,
+                            disable_stream=True,
+                            isolated=True,
+                            timeout=PLANNER_LLM_TIMEOUT_SECONDS,
+                            max_retries=PLANNER_LLM_MAX_RETRIES,
+                        )
+
+                    sampling_fallback = build_plain_client
+
             planner_llm = self.get_llm_client(
-                graph_request,
+                planner_request,
                 disable_stream=True,
                 isolated=True,
                 timeout=PLANNER_LLM_TIMEOUT_SECONDS,
@@ -3260,6 +3294,8 @@ class ToolsNodes(
             planner = ToolExecutionPlanner(
                 planner_llm,
                 accumulator=(token_usage_accumulator if isinstance(token_usage_accumulator, TokenUsageAccumulator) else None),
+                sampling_state=sampling_state,
+                sampling_fallback=sampling_fallback,
             )
 
             async def _emit_planned_execution_status(phase: str, **payload: Any) -> None:
@@ -3319,14 +3355,21 @@ class ToolsNodes(
                     goal=str(plan.goal or "")[:200],
                 )
 
-            if any(getattr(tool, "name", "") == "resolve_dashboard_data_origin" for tool in registered_tools):
+            if "resolve_dashboard_data_origin" in analysis_names and classify_analysis_turn(planning_question) not in {
+                "read_only",
+                "catalog",
+                "unsupported",
+            }:
                 from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import apply_dashboard_origin_turn, origin_turn_plan_tools
 
                 origin_turn = apply_dashboard_origin_turn(config)
                 if isinstance(origin_turn, dict):
                     action = str(origin_turn.get("action") or "")
                     current_tools = [list(step.tools or []) for step in plan.steps]
-                    updated_tools = origin_turn_plan_tools(current_tools, action)
+                    prepare_tool = SCREEN_PREPARE_TOOL if isinstance(extra_config.get("screen_canvas"), dict) else DASHBOARD_PREPARE_TOOL
+                    updated_tools = origin_turn_plan_tools(current_tools, action, prepare_tool=prepare_tool)
+                    if prepare_tool not in analysis_names:
+                        updated_tools = [step for step in updated_tools if prepare_tool not in step]
                     if updated_tools != current_tools:
                         objectives = [step.objective for step in plan.steps]
                         plan.steps = [
@@ -3791,7 +3834,7 @@ class ToolsNodes(
                             unattended=not can_ask,
                         )
                     saved_origin = deep_config["configurable"].get("_dashboard_origin_turn_result")
-                    preparing = "prepare_dashboard_proposal" in (step.tools or [])
+                    preparing = bool(CANVAS_WRITE_TOOLS.intersection(step.tools))
                     if isinstance(saved_origin, dict) and saved_origin.get("action") == "saved" and preparing:
                         saved_ids = [
                             str(item.get("dataSource"))
@@ -3804,11 +3847,7 @@ class ToolsNodes(
                             if isinstance(item, dict) and item.get("chartType")
                         ]
                         step_guidance += (
-                            "\n本轮已经按用户确认保存数据源。dataSource 只能用 "
-                            + "、".join(saved_ids)
-                            + "。图表只用 "
-                            + "、".join(saved_charts)
-                            + "。不要改用更早披露的旧数据源。"
+                            "\n本轮已经按用户确认保存数据源。dataSource 只能用 " + "、".join(saved_ids) + "。图表只用 " + "、".join(saved_charts) + "。不要改用更早披露的旧数据源。"
                         )
                     if "alerts_list_alerts" in step.tools:
                         step_guidance += "\n查询活跃或未关闭的告警，调用 alerts_list_alerts 时明确传 status='active'。" "空参数查询会包含已恢复与关闭的工单，其 count 不能作为活跃数。按查询返回的数据汇总。"

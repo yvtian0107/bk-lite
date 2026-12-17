@@ -1,3 +1,4 @@
+import type { CanvasWriteReceipt } from './analysisTurnNotice';
 import { PAGE_CONTEXT_TEXT_BUDGET } from '@/components/ai-page-context/types';
 import type { AiContextSection } from '@/components/ai-page-context/types';
 import type { FilterValue } from '@/app/ops-analysis/types/dashBoard';
@@ -11,6 +12,7 @@ export type ScreenContextMode = 'view' | 'edit' | 'share' | 'playback';
 
 export interface ScreenEditSnapshotInput {
   screenId?: string | number;
+  lastWrite?: CanvasWriteReceipt;
   name?: string;
   mode?: ScreenContextMode;
   viewSets: ScreenViewSets;
@@ -44,7 +46,7 @@ const itemName = (item: ScreenItem) => {
 const serializeEditSnapshot = (input: ScreenEditSnapshotInput) => JSON.stringify({
   snapshotVersion: '1.0',
   screenId: input.screenId ?? '',
-  mode: input.mode === 'edit' ? 'edit' : 'view',
+  mode: input.mode || 'view',
   name: input.name || '',
   viewport: input.viewSets.viewport,
   items: input.viewSets.items,
@@ -55,10 +57,10 @@ const serializeEditSnapshot = (input: ScreenEditSnapshotInput) => JSON.stringify
 
 /**
  * 当前大屏用一个版本化 JSON 快照进入 page_context。
- * 分享页和轮播不发布可写快照。换一张大屏就换成那张的内容。
+ * 分享页和轮播也发布快照，并带上只读 mode，后端据此拒绝写入。
+ * 换一张大屏就换成那张的内容。
  */
 export const screenContextSections = (input: ScreenEditSnapshotInput): AiContextSection[] => {
-  if (input.mode === 'share' || input.mode === 'playback') return [];
   if (input.screenId == null || input.screenId === '') return [];
   let content = serializeEditSnapshot(input);
   if (content.length > PAGE_CONTEXT_TEXT_BUDGET - DISPLAY_RESERVE) {
@@ -95,8 +97,9 @@ export const screenContextSections = (input: ScreenEditSnapshotInput): AiContext
       priority: 110,
       content: JSON.stringify({
         screenId: input.screenId ?? '',
-        mode: input.mode === 'edit' ? 'edit' : 'view',
+        mode: input.mode || 'view',
         items: targets,
+        lastWrite: input.lastWrite,
       }),
     },
   ];

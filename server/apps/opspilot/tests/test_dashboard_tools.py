@@ -7,6 +7,8 @@ import yaml
 
 from apps.opspilot.metis.llm.tools.tools_loader import ToolsLoader
 
+_DASHBOARD_CANVAS = {"dashboardId": 426, "mode": "edit", "widgets": []}
+
 
 def _config(team_id=7):
     return {
@@ -18,8 +20,16 @@ def _config(team_id=7):
                 "include_children": False,
             },
             "messages": [{"role": "user", "content": "这段页面文字不得被工具读取"}],
+            "extra_config": {"dashboard_canvas": dict(_DASHBOARD_CANVAS)},
         }
     }
+
+
+def _build_config(team_id=7):
+    """已打开空画布，且这句话是在新建图表。用来走通方案工具，而不是在测空指令。"""
+    config = _config(team_id)
+    config["configurable"]["user_message"] = "新建一个告警折线图"
+    return config
 
 
 def test_dashboard_toolkit_is_loaded_only_when_selected():
@@ -159,23 +169,27 @@ def test_prepare_returns_page_action_without_dispatching_or_caching(monkeypatch)
             "proposal": proposal,
             "team_id": 7,
             "user_info": {"user": "alice", "domain": "default", "team": 7, "include_children": False},
-            "utterance": "",
-            "current_utterance": "",
+            "utterance": "新建一个告警折线图",
+            "current_utterance": "新建一个告警折线图",
             "conversation_key": "",
+            "canvas": {"dashboardId": 426, "mode": "edit", "widgets": []},
         }
         return {"ok": True, "proposal": prepared}
 
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
-    result = prepare_dashboard_proposal.func(proposal, "dashboard_426", _config())
+    result = prepare_dashboard_proposal.func(proposal, "dashboard_426", _build_config())
 
     assert result["success"] is True
+    turn = result["data"].pop("turn")
+    assert turn["review"] == "unchecked"
+    assert "这次没有核对" in turn["notice"]
     assert result["data"] == {
         "ok": True,
         "proposal": prepared,
         "pageAction": {
             "name": "dashboard_config_apply",
             "value": {
-                "dashboardId": "dashboard_426",
+                "dashboardId": "426",
                 "proposal": prepared,
             },
         },
@@ -186,7 +200,7 @@ def test_prepare_returns_page_action_without_dispatching_or_caching(monkeypatch)
 
 class _JudgeRequest:
     model = "judge"
-    extra_config = {"response_format": {"type": "json_object"}}
+    extra_config = {"response_format": {"type": "json_object"}, "dashboard_canvas": {"dashboardId": 426, "mode": "edit", "widgets": []}}
 
     def model_copy(self, update=None):
         copied = _JudgeRequest()
@@ -238,14 +252,15 @@ def test_instruction_gap_is_not_applied(monkeypatch):
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage", fake_judge)
     result = prepare_dashboard_proposal.func(proposal, "current", _instruction_config())
 
-    assert result["data"]["ok"] is False
-    assert result["data"]["reason"] == "instruction_gap"
-    assert result["data"]["pending"] == [{"missing": ["折线和柱状叠在一起", "高度用 8"]}]
-    assert "pageAction" not in result["data"]
-    assert "不要问用户" in result["_next_step_hint"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "语义对照仅供参考" in result["_next_step_hint"]
     assert "折线和柱状叠在一起" in result["_next_step_hint"]
     assert "高度用 8" in result["_next_step_hint"]
-    assert "不要把原话抄进" in result["_next_step_hint"]
+    assert result["data"]["turn"]["outcome"] == "prepared"
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "语义对照仅供参考" in result["data"]["turn"]["notice"]
 
 
 def test_height_already_written_as_number_is_applied(monkeypatch):
@@ -296,9 +311,10 @@ def test_wrong_height_number_is_still_blocked(monkeypatch):
     )
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
-    assert result["data"]["reason"] == "instruction_gap"
-    assert result["data"]["pending"] == [{"missing": ["20个单位"]}]
+    assert result["data"]["ok"] is False
+    assert result["data"]["reason"] == "write_scope"
     assert "pageAction" not in result["data"]
+    assert result["data"]["pending"][0]["fields"] == ["h/w"]
 
 
 def test_full_width_and_height_40_are_applied(monkeypatch):
@@ -308,7 +324,7 @@ def test_full_width_and_height_40_are_applied(monkeypatch):
     proposal["layout"][0]["w"] = 24
     proposal["layout"][0]["h"] = 40
     config = _instruction_config()
-    sentence = "调整一下这个组件的宽高，宽占满画布宽度，高40个单位"
+    sentence = "新建一个告警折线图，调整一下这个组件的宽高，宽占满画布宽度，高40个单位"
     config["configurable"]["user_message"] = sentence
     request = _JudgeRequest()
     request.user_message = sentence
@@ -336,7 +352,7 @@ def test_wording_without_a_concrete_value_does_not_block(monkeypatch):
     proposal["layout"][0]["h"] = 12
     proposal["layout"][0]["valueConfig"]["overlayRightAxis"] = True
     config = _instruction_config()
-    sentence = "把右轴打开，再高一点"
+    sentence = "新建一个告警折线图，把右轴打开，再高一点"
     config["configurable"]["user_message"] = sentence
     request = _JudgeRequest()
     request.user_message = sentence
@@ -381,9 +397,10 @@ def test_named_missing_value_still_blocks(monkeypatch):
     )
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
-    assert result["data"]["reason"] == "instruction_gap"
-    assert result["data"]["pending"] == [{"missing": ["折线和柱状叠在一起"]}]
-    assert "pageAction" not in result["data"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "折线和柱状叠在一起" in result["_next_step_hint"]
 
 
 _OVERLAY_SQL = (
@@ -478,8 +495,11 @@ def test_different_sql_or_address_still_blocks(monkeypatch, origin):
     )
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
-    assert result["data"]["reason"] == "instruction_gap"
-    assert "pageAction" not in result["data"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "语义对照仅供参考" in result["_next_step_hint"]
+    assert "localhost:5432/bk_lite" in result["_next_step_hint"] or "SELECT" in result["_next_step_hint"]
 
 
 def test_named_height_or_chart_type_still_blocks_when_origin_matches(monkeypatch):
@@ -515,11 +535,12 @@ def test_named_height_or_chart_type_still_blocks_when_origin_matches(monkeypatch
     )
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
-    assert result["data"]["reason"] == "instruction_gap"
-    missing = result["data"]["pending"][0]["missing"]
-    assert "柱状图" in missing
-    assert "高度用 8" in missing
-    assert "用 PostgreSQL，地址 localhost:5432/bk_lite，高度用 8" in missing
+    assert result["data"]["ok"] is True
+    assert result["data"]["turn"]["review"] == "advisory"
+    hint = result["_next_step_hint"]
+    assert "柱状图" in hint
+    assert "高度用 8" in hint
+    assert "用 PostgreSQL，地址 localhost:5432/bk_lite，高度用 8" in hint
 
 
 def _coverage_result(monkeypatch, proposal, sentence, origins, missing, *, current=None, history=None):
@@ -619,10 +640,10 @@ def test_unmet_nats_chart_still_blocks_after_an_earlier_postgres_request(monkeyp
         history=_nats_then_postgres_history(),
     )
 
-    assert result["data"]["reason"] == "instruction_gap"
-    missing = result["data"]["pending"][0]["missing"]
-    assert "折线图" in missing
-    assert all("PostgreSQL" not in item for item in missing)
+    assert result["data"]["ok"] is True
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "折线图" in result["_next_step_hint"]
+    assert "PostgreSQL" not in result["_next_step_hint"]
 
 
 @pytest.mark.parametrize("current", ["确认", "1", "第一个"])
@@ -646,7 +667,7 @@ def test_earlier_origin_sentence_is_satisfied_on_a_later_turn(monkeypatch, curre
 
 def test_prometheus_address_does_not_block_but_a_missing_query_does(monkeypatch):
     proposal = _bar_on_source(9)
-    sentence = "用 Prometheus，地址 http://127.0.0.1:9090，查询 rate(node_cpu)"
+    sentence = "新建一个告警折线图，用 Prometheus，地址 http://127.0.0.1:9090，查询 rate(node_cpu)"
     result = _coverage_result(
         monkeypatch,
         proposal,
@@ -658,16 +679,17 @@ def test_prometheus_address_does_not_block_but_a_missing_query_does(monkeypatch)
         ],
     )
 
-    assert result["data"]["reason"] == "instruction_gap"
-    missing = result["data"]["pending"][0]["missing"]
-    assert missing == ["查询 rate(node_cpu)"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "查询 rate(node_cpu)" in result["_next_step_hint"]
+    assert "127.0.0.1:9090" not in result["_next_step_hint"]
 
 
 @pytest.mark.parametrize(
     ("sentence", "origin", "quotes"),
     [
         (
-            "用 MySQL，地址 10.0.0.8:3306/app，SQL 用：SELECT id FROM tickets",
+            "新建一个告警折线图，用 MySQL，地址 10.0.0.8:3306/app，SQL 用：SELECT id FROM tickets",
             {"id": 2, "source_type": "mysql", "address": "10.0.0.8:3306/app", "sql": "SELECT id FROM tickets"},
             [
                 {"quote": "用 MySQL，地址 10.0.0.8:3306/app", "expected": "10.0.0.8:3306/app"},
@@ -675,7 +697,7 @@ def test_prometheus_address_does_not_block_but_a_missing_query_does(monkeypatch)
             ],
         ),
         (
-            "用 REST，地址 https://api.example.com，路径 /orders",
+            "新建一个告警折线图，用 REST，地址 https://api.example.com，路径 /orders",
             {"id": 3, "source_type": "rest_api", "address": "https://api.example.com", "path": "/orders"},
             [
                 {"quote": "用 REST，地址 https://api.example.com", "expected": "https://api.example.com"},
@@ -683,7 +705,7 @@ def test_prometheus_address_does_not_block_but_a_missing_query_does(monkeypatch)
             ],
         ),
         (
-            '用 Elasticsearch，地址 http://es.internal:9200，索引 logs，查询内容 {"query":{"match_all":{}}}',
+            '新建一个告警折线图，用 Elasticsearch，地址 http://es.internal:9200，索引 logs，查询内容 {"query":{"match_all":{}}}',
             {
                 "id": 4,
                 "source_type": "elasticsearch",
@@ -698,7 +720,7 @@ def test_prometheus_address_does_not_block_but_a_missing_query_does(monkeypatch)
             ],
         ),
         (
-            "接 NATS，接口 orders.list，命名空间 订单空间",
+            "新建一个告警折线图，接 NATS，接口 orders.list，命名空间 订单空间",
             {"id": 5, "source_type": "nats", "rest_api": "orders.list", "namespaces": ["订单空间", "orders"]},
             [
                 {"quote": "接口 orders.list", "expected": "orders.list"},
@@ -715,7 +737,7 @@ def test_matching_origin_facts_are_not_widget_gaps(monkeypatch, sentence, origin
 
 
 def test_mismatched_rest_path_namespace_or_index_still_blocks(monkeypatch):
-    sentence = "用 REST，地址 https://api.example.com，路径 /orders"
+    sentence = "新建一个告警折线图，用 REST，地址 https://api.example.com，路径 /orders"
     result = _coverage_result(
         monkeypatch,
         _bar_on_source(3),
@@ -724,8 +746,9 @@ def test_mismatched_rest_path_namespace_or_index_still_blocks(monkeypatch):
         [{"quote": "路径 /orders", "expected": "/orders"}],
     )
 
-    assert result["data"]["reason"] == "instruction_gap"
-    assert result["data"]["pending"][0]["missing"] == ["路径 /orders"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "路径 /orders" in result["_next_step_hint"]
 
 
 def test_choice_reply_is_checked_against_the_original_dashboard_sentence(monkeypatch):
@@ -757,9 +780,10 @@ def test_choice_reply_is_checked_against_the_original_dashboard_sentence(monkeyp
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage", fake_judge)
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
-    assert result["data"]["reason"] == "instruction_gap"
-    assert "pageAction" not in result["data"]
-    assert "放在图表分组里" in result["error"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "放在图表分组里" in result["_next_step_hint"]
 
 
 def test_delete_group_is_checked_against_that_sentence(monkeypatch):
@@ -768,7 +792,7 @@ def test_delete_group_is_checked_against_that_sentence(monkeypatch):
 
     proposal = _legal_line()
     config = _instruction_config()
-    sentence = "删掉分组，但是保留现在的图表"
+    sentence = "新建一个告警折线图，删掉分组，但是保留现在的图表"
     config["configurable"]["user_message"] = sentence
     request = _JudgeRequest()
     request.user_message = sentence
@@ -780,7 +804,7 @@ def test_delete_group_is_checked_against_that_sentence(monkeypatch):
         return {"ok": True, "proposal": proposal}
 
     def fake_judge(judge_request, prompt):
-        assert "删掉分组，但是保留现在的图表" in prompt
+        assert "新建一个告警折线图，删掉分组，但是保留现在的图表" in prompt
         assert "放在图表分组里" not in prompt
         return '{"covered": true}'
 
@@ -802,7 +826,7 @@ def test_rejected_proposal_is_a_step_failure(monkeypatch):
         "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
         lambda method, **kwargs: {"ok": False, "reason": "instruction_gap", "pending": [{"missing": ["删掉分组"]}]},
     )
-    result = prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": []}, "current", _config())
+    result = prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": []}, "current", _build_config())
 
     assert result["data"]["ok"] is False
     assert "方案未写入画布" in result["error"]
@@ -816,7 +840,7 @@ def test_same_source_composed_tells_the_model_to_use_overlay(monkeypatch):
         return {"ok": False, "reason": "same_source_composed", "pending": [{"index": 0, "chartType": "composedLineBar", "dataSource": 224}]}
 
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
-    result = prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": []}, "current", _config())
+    result = prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": []}, "current", _build_config())
 
     assert result["data"]["reason"] == "same_source_composed"
     assert "overlayFields" in result["_next_step_hint"]
@@ -857,9 +881,10 @@ def test_instruction_with_several_answers_asks_the_user(monkeypatch):
     )
     result = prepare_dashboard_proposal.func(proposal, "current", _instruction_config())
 
-    assert result["data"]["reason"] == "instruction_unclear"
-    assert "pageAction" not in result["data"]
-    assert "request_user_choice" in result["_next_step_hint"]
+    assert result["data"]["ok"] is True
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "advisory"
+    assert "语义对照仅供参考" in result["_next_step_hint"]
 
 
 def test_coverage_failure_keeps_the_legal_proposal(monkeypatch):
@@ -879,6 +904,8 @@ def test_coverage_failure_keeps_the_legal_proposal(monkeypatch):
 
     assert result["data"]["ok"] is True
     assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["review"] == "unchecked"
+    assert "这次没有核对" in result["_next_step_hint"]
 
 
 def test_auto_scroll_skip_tells_the_model_to_use_the_screen_canvas(monkeypatch):
@@ -896,10 +923,10 @@ def test_auto_scroll_skip_tells_the_model_to_use_the_screen_canvas(monkeypatch):
         }
 
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
-    result = prepare_dashboard_proposal.func(proposal, "current", _config())
+    result = prepare_dashboard_proposal.func(proposal, "current", _build_config())
     hint = result["_next_step_hint"]
     assert "大屏画布" in hint
-    assert "其余配置已写入" in hint
+    assert "其余配置保留在方案中" in hint
     assert "没有放进将要应用的方案" not in hint
     assert result["data"]["pageAction"]["value"]["skips"][0]["reason"] == "dashboard-no-auto-scroll"
 
@@ -914,7 +941,7 @@ def test_auto_scroll_skip_tells_the_model_to_use_the_screen_canvas(monkeypatch):
         }
 
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", mixed_run)
-    mixed = prepare_dashboard_proposal.func(proposal, "current", _config())
+    mixed = prepare_dashboard_proposal.func(proposal, "current", _build_config())
     assert "没有放进将要应用的方案" in mixed["_next_step_hint"]
     assert "大屏画布" in mixed["_next_step_hint"]
 
@@ -933,10 +960,10 @@ def test_invalid_options_source_skip_does_not_say_the_widget_was_left_out(monkey
         }
 
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
-    result = prepare_dashboard_proposal.func(proposal, "current", _config())
+    result = prepare_dashboard_proposal.func(proposal, "current", _build_config())
     hint = result["_next_step_hint"]
     assert "optionsSource 已去掉" in hint
-    assert "其它 inputConfig 仍写入" in hint
+    assert "其它 inputConfig 仍保留" in hint
     assert "没有放进将要应用的方案" not in hint
     assert result["data"]["pageAction"]["value"]["skips"][0]["reason"] == "options-source-invalid"
 
@@ -958,7 +985,7 @@ def test_static_options_and_component_switch_skips_do_not_say_the_widget_was_lef
         }
 
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
-    hint = prepare_dashboard_proposal.func(proposal, "current", _config())["_next_step_hint"]
+    hint = prepare_dashboard_proposal.func(proposal, "current", _build_config())["_next_step_hint"]
     assert "这次的 optionsSource 已去掉" in hint
     assert "组件内切换没有写上" in hint
     assert "没有放进将要应用的方案" not in hint
@@ -1037,14 +1064,22 @@ def test_search_plan_without_prepare_gets_an_apply_step(caplog):
         goal=sentinel,
         steps=[ToolExecutionStep(objective="检索告警数据源", tools=["search_data_sources", "request_user_choice"])],
     )
+    unclear = ensure_dashboard_prepare_follows_search(
+        plan,
+        {"search_data_sources", "prepare_dashboard_proposal", "request_user_choice"},
+        max_steps=4,
+        user_message="那个改一下",
+    )
+    assert [step.tools for step in unclear.steps] == [["search_data_sources", "request_user_choice"]]
     with caplog.at_level(logging.DEBUG, logger="opspilot"):
         fixed = ensure_dashboard_prepare_follows_search(
             plan,
             {"search_data_sources", "prepare_dashboard_proposal", "request_user_choice"},
             max_steps=4,
+            user_message="柱状图开启叠加",
         )
     assert [step.tools for step in fixed.steps] == [
-        ["search_data_sources"],
+        ["search_data_sources", "request_user_choice"],
         ["prepare_dashboard_proposal"],
     ]
     records = [record for record in caplog.records if record.msg == template]
@@ -1063,9 +1098,10 @@ def test_search_plan_without_prepare_gets_an_apply_step(caplog):
             fixed,
             {"search_data_sources", "prepare_dashboard_proposal", "request_user_choice"},
             max_steps=4,
+            user_message="柱状图开启叠加",
         )
     assert [step.tools for step in unchanged.steps] == [
-        ["search_data_sources"],
+        ["search_data_sources", "request_user_choice"],
         ["prepare_dashboard_proposal"],
     ]
     assert not any(record.msg == template for record in caplog.records)
@@ -1085,6 +1121,7 @@ def test_search_plan_without_prepare_gets_an_apply_step(caplog):
     )
     assert [step.tools for step in asked.steps] == [
         ["search_data_sources"],
+        ["request_user_choice"],
         ["prepare_dashboard_proposal"],
     ]
 
@@ -1126,7 +1163,7 @@ def test_success_hint_does_not_claim_grouping_without_group_ids(monkeypatch):
         return {"ok": True, "proposal": proposal, "pending": []}
 
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
-    result = prepare_dashboard_proposal.func(proposal, "current", _config())
+    result = prepare_dashboard_proposal.func(proposal, "current", _build_config())
     hint = result["_next_step_hint"]
     assert result["success"] is True
     assert "没有写上对应 groupId 的组件不要说已经分好组" in hint
@@ -1150,10 +1187,10 @@ def test_unmatched_group_skip_says_the_widget_did_not_join(monkeypatch):
         }
 
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
-    result = prepare_dashboard_proposal.func(proposal, "current", _config())
+    result = prepare_dashboard_proposal.func(proposal, "current", _build_config())
     hint = result["_next_step_hint"]
     assert "没有进组" in hint
-    assert "其余配置已写入" in hint
+    assert "其余配置保留在方案中" in hint
     assert "没有放进将要应用的方案" not in hint
     assert result["data"]["pageAction"]["value"]["skips"][0]["reason"] == "group-unmatched"
 
@@ -1256,13 +1293,14 @@ def test_prepare_flattens_nested_rows_before_validation(monkeypatch):
             ],
         },
         "current",
-        _config(),
+        _build_config(),
     )
 
-    widget = seen["proposal"]["layout"][0]
-    assert widget["valueConfig"]["dataSource"] == 218
-    assert "children" not in widget
-    assert result["data"]["pageAction"]["value"]["proposal"]["layout"][0]["name"] == "实例总量"
+    assert seen == {}
+    assert result["success"] is False
+    assert result["data"]["reason"] == "schema"
+    assert "children" in result["data"]["fields"] or "type" in result["data"]["fields"]
+    assert "不要按这份方案" in result["error"]
 
 
 def test_unknown_datasource_returns_real_sources_without_echoing_the_proposal(monkeypatch):
@@ -1289,7 +1327,7 @@ def test_unknown_datasource_returns_real_sources_without_echoing_the_proposal(mo
             "layout": [{"name": "实例总量", "valueConfig": {"chartType": "single", "dataSource": 1, "selectedFields": ["instance_total"]}}],
         },
         "current",
-        _config(),
+        _build_config(),
     )
 
     assert result["data"]["ok"] is False
@@ -1316,7 +1354,7 @@ def test_unknown_field_hint_lists_the_real_field_names(monkeypatch):
             "layout": [{"valueConfig": {"chartType": "single", "dataSource": 218, "selectedFields": ["CI数量"]}}],
         },
         "current",
-        _config(),
+        _build_config(),
     )
 
     assert "instance_count" in result["_next_step_hint"]
@@ -1329,10 +1367,12 @@ def test_prepare_schema_failure_tells_the_model_the_proposal_shape(monkeypatch):
 
     rejected = {"ok": False, "reason": "schema", "pending": []}
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", lambda method, **kwargs: rejected)
-    result = prepare_dashboard_proposal.func({"title": "概览", "panels": []}, "current", _config())
+    result = prepare_dashboard_proposal.func({"title": "概览", "panels": []}, "current", _build_config())
 
     assert result["success"] is False
-    assert result["data"] == rejected
+    assert result["data"]["reason"] == "schema"
+    assert "title" in result["data"]["fields"]
+    assert "panels" in result["data"]["fields"]
     assert "不要按这份方案" in result["error"]
     assert "pageAction" not in result["data"]
     hint = result["_next_step_hint"]
@@ -1347,10 +1387,12 @@ def test_prepare_does_not_emit_page_action_when_validation_is_pending(monkeypatc
 
     pending = {"ok": False, "reason": "pending", "pending": [{"reason": "required_param"}]}
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", lambda method, **kwargs: pending)
-    result = prepare_dashboard_proposal.func({"schemaVersion": "1.0"}, "current", _config())
+    result = prepare_dashboard_proposal.func({"schemaVersion": "1.0"}, "current", _build_config())
 
     assert result["success"] is False
-    assert result["data"] == pending
+    assert result["data"]["reason"] == "pending"
+    assert result["data"]["pending"] == pending["pending"]
+    assert result["data"]["turn"]["entries"][0]["action"] == "ask_user"
     assert "不要按这份方案" in result["error"]
     assert "pageAction" not in result["data"]
     assert "required_param" in result["_next_step_hint"]
@@ -1503,7 +1545,7 @@ def test_saved_origin_rebinds_proposal_away_from_the_old_source(monkeypatch):
     class Request:
         graph_user_message = "是"
         user_message = "是"
-        extra_config = {"choice_reply_text": "是"}
+        extra_config = {"choice_reply_text": "是", "dashboard_canvas": dict(_DASHBOARD_CANVAS)}
 
     config["configurable"]["graph_request"] = Request()
     config["configurable"]["_dashboard_origin_turn_result"] = {
@@ -1789,7 +1831,7 @@ def test_real_tool_end_preserves_json_page_action(monkeypatch, as_tool_call):
         tool_input = {"proposal": proposal}
         if as_tool_call:
             tool_input = {"type": "tool_call", "id": "apply-1", "name": "prepare_dashboard_proposal", "args": tool_input}
-        return [event async for event in prepare_dashboard_proposal.astream_events(tool_input, config=_config(), version="v2")]
+        return [event async for event in prepare_dashboard_proposal.astream_events(tool_input, config=_build_config(), version="v2")]
 
     events = asyncio.run(collect())
     event = next(event for event in events if event["event"] == "on_tool_end")
@@ -1821,12 +1863,39 @@ def test_success_hint_survives_execution_result_compaction(monkeypatch):
         "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
         lambda method, **kwargs: {"ok": True, "proposal": proposal},
     )
-    result = prepare_dashboard_proposal.func(proposal, "current", _config())
+    result = prepare_dashboard_proposal.func(proposal, "current", _build_config())
     message = ToolMessage(content=json.dumps(result, ensure_ascii=False), tool_call_id="apply-1", name="prepare_dashboard_proposal")
     compacted = compact_planned_execution_messages([message], max_tool_chars=1500)
     assert result["_next_step_hint"] in compacted[0].content
     retry = SimpleNamespace(tool_call={"id": "apply-2", "name": "prepare_dashboard_proposal", "args": {}}, messages=compacted)
     assert terminal_success_denial(retry) is not None
+
+
+def test_write_scope_stops_after_two_failures_or_the_same_proposal():
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    from apps.opspilot.metis.llm.middleware.tool_runtime import write_scope_retry_denial
+
+    refused = json.dumps({"ok": False, "reason": "write_scope", "pending": [{"fields": ["layout.valueConfig.chartType"]}]})
+    first = {"id": "call-1", "name": "prepare_dashboard_proposal", "args": {"proposal": {"layout": [{"i": "c1", "h": 9}]}}}
+    changed = {"id": "call-2", "name": "prepare_dashboard_proposal", "args": {"proposal": {"layout": [{"i": "c1", "h": 10}]}}}
+    same = {"id": "call-2", "name": "prepare_dashboard_proposal", "args": first["args"]}
+    history = [
+        AIMessage(content="", tool_calls=[first]),
+        ToolMessage(content=refused, tool_call_id="call-1", name="prepare_dashboard_proposal", status="error"),
+    ]
+    assert write_scope_retry_denial(SimpleNamespace(tool_call=changed, messages=history)) is None
+    assert "已经因为超出授权" in write_scope_retry_denial(SimpleNamespace(tool_call=same, messages=history)).content
+    history.extend(
+        [
+            AIMessage(content="", tool_calls=[changed]),
+            ToolMessage(content=refused, tool_call_id="call-2", name="prepare_dashboard_proposal", status="error"),
+        ]
+    )
+    third = {"id": "call-3", "name": "prepare_dashboard_proposal", "args": {"proposal": {"layout": [{"i": "c1", "h": 11}]}}}
+    assert "已经两次超出" in write_scope_retry_denial(SimpleNamespace(tool_call=third, messages=history)).content
 
 
 @pytest.mark.parametrize("layout", [None, {}, "widgets"])
@@ -1841,7 +1910,7 @@ def test_missing_or_invalid_layout_cannot_emit_an_empty_canvas_action(monkeypatc
         "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
         lambda method, **kwargs: prepare(kwargs["proposal"], []),
     )
-    result = prepare_dashboard_proposal.func(proposal, "current", _config())
+    result = prepare_dashboard_proposal.func(proposal, "current", _build_config())
     assert result["data"]["ok"] is False
     assert "pageAction" not in result["data"]
     assert "layout" in result["_next_step_hint"]
@@ -1855,7 +1924,7 @@ def test_explicit_empty_layout_still_supports_removing_widgets(monkeypatch):
         "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
         lambda method, **kwargs: prepare(kwargs["proposal"], []),
     )
-    result = prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": []}, "current", _config())
+    result = prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": []}, "current", _build_config())
     assert result["data"]["pageAction"]["value"]["proposal"]["layout"] == []
 
 
@@ -2407,7 +2476,12 @@ def test_later_turn_time_preset_overrides_the_written_one(monkeypatch):
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
     config = _config()
     config["configurable"]["user_message"] = "最近30天"
-    config["configurable"]["graph_request"] = _HistoryRequest([{"event": "user", "message": "最近7天"}])
+    config["configurable"]["graph_request"] = _HistoryRequest(
+        [
+            {"event": "user", "message": "新建一个告警折线图"},
+            {"event": "user", "message": "最近7天"},
+        ]
+    )
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
     assert result["success"] is True
@@ -2445,7 +2519,7 @@ def test_rejected_time_value_tells_the_model_to_explain(monkeypatch):
 
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
     config = _config()
-    config["configurable"]["user_message"] = "时间范围用下个世纪"
+    config["configurable"]["user_message"] = "新建一个告警折线图。时间范围用下个世纪"
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
     assert result["success"] is False
@@ -2476,7 +2550,8 @@ def test_empty_chart_search_does_not_hand_over_option_lists(monkeypatch):
     result = search_data_sources.func([{"text": "叠加图验收", "purpose": "visualization", "chartType": "line"}], _config())
 
     assert result["success"] is True
-    assert result["data"] == {"candidates": []}
+    assert result["data"]["candidates"] == []
+    assert "optionSources" not in result["data"]
     assert "可出图" in result["_next_step_hint"]
     assert "17" not in result["_next_step_hint"]
 

@@ -11,11 +11,27 @@ import json
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
 from apps.core.logger import opspilot_logger as logger
+from apps.operation_analysis.services.analysis_ai_harness import (
+    CANVAS_WRITE_TOOLS,
+    DASHBOARD_GRID_CONTRACT,
+    DASHBOARD_LOCKED_MODES,
+    INTENT_TOOL_RULE,
+    SCREEN_GEOMETRY_CONTRACT,
+    SCREEN_LOCKED_MODES,
+    build_turn_record,
+    classify_analysis_turn,
+    follow_up_for_reason,
+    merge_analysis_notice,
+    notice_for,
+    validate_proposal_envelope,
+)
+from apps.operation_analysis.services.analysis_write_scope import validate_analysis_write_scope
 from apps.opspilot.metis.llm.tools.rpc_identity import resolve_rpc_user_info
 from apps.opspilot.services.skill_channel_tool_organization import OrganizationChoiceRequired
 from apps.rpc.base import AppClient, RpcClient
@@ -43,9 +59,9 @@ _SEARCH_HINT = (
     "没有特别要求时，single 和 gauge 的 h 用 3，line、bar、pie、topN、table 的 h 用 4。用户指定某个组件高度时，按该数字写 h。"
     "candidates[].query 是这条数据源可展示的查询。"
     "这次返回的不是完整目录。用户已经给出接口时，必须再调用 resolve_dashboard_data_origin 按接口核对已有源，不能因为这几条里没有该接口就问要不要新增。"
-    "没有点名地址、SQL、接口或数据源全名的模糊搭盘，不要调用 resolve_dashboard_data_origin。有候选就直接配置。"
+    "没有点名地址、SQL、接口或数据源全名的模糊搭盘，不要调用 resolve_dashboard_data_origin。" + INTENT_TOOL_RULE + "搭建或修改且没有点名多条来源时，有候选就直接配置。"
     "用户已经给出新地址、新 SQL 或新接口，而这批候选表达不了时，才调用 resolve_dashboard_data_origin。先问是否新增，用户同意并且必填项齐了再确认保存。用户没确认不要说已经新增。"
-    "不要反复检索，不要只写文字，不要让用户手工添加。"
+    "不要反复检索。询问、目录、数据源还没保存和不支持的能力不要写画布。"
 )
 _INPUT_CONTROL_HINT = (
     "参数控件可以是下拉 control=select，或单选 control=radio。自由文本不要写 optionsSource。单选不要写 multiple。"
@@ -68,7 +84,8 @@ _DATASOURCE_MISS_HINT = (
 )
 _PROPOSAL_APPLIED_HINT = (
     "方案已校验通过，已返回当前画布的应用动作。不要再次调用 prepare_dashboard_proposal。"
-    "本轮搭盘步骤已完成。说明只根据返回 proposal 里实际写上的配置，用组件和数据源名称简短说明，不要写数据源数字 id。"
+    "等待页面反馈，不要声称已经写入或保存。说明只根据返回 proposal 里实际写上的配置，用组件和数据源名称简短说明，不要写数据源数字 id。"
+    "本轮对用户只能说方案已交给当前页面，是否改上画布以页面提示为准。"
     "原话或数据源说明里有、但方案里没有的配置，不要说成已经配上。"
     "方案里没有 x、y、w、h，就表示位置和尺寸没改，不要说成已经移动或改了大小。"
     "filledParams 是这次替没写值的必填参数补上的值。fromUtterance 为 true 表示原话对上了选项：单选是唯一一个，多选是对上的那些。"
@@ -336,7 +353,9 @@ def _search_choice_hint(utterance: str, candidates: list[dict]) -> str:
     decision = origin_decision(utterance or "", utterance or "", candidates)
     if decision["status"] == "wait":
         return "用户指定了来源，这些候选有多条对得上。先列出名称和 query，等用户选定。" "选定前不要调用 prepare_dashboard_proposal，不要写入画布。"
-    return "用户没有指定具体来源时，检索后直接配置，不要因为相关数据源有多条就让用户选。按这份目录调用一次 prepare_dashboard_proposal，页面会写入画布。"
+    if classify_analysis_turn(utterance) in {"build", "revise"}:
+        return "用户没有指定具体来源时，检索后直接配置，不要因为相关数据源有多条就让用户选。按这份目录调用一次 prepare_dashboard_proposal，页面会写入画布。"
+    return INTENT_TOOL_RULE
 
 
 def _public_search_result(result: dict, *, catalog: bool = False, utterance: str = "") -> dict:
@@ -367,30 +386,6 @@ def _public_search_result(result: dict, *, catalog: bool = False, utterance: str
             hint += _OPTION_SOURCE_HINT
     payload["_next_step_hint"] = hint
     return payload
-
-
-def _flatten_layout(proposal: dict) -> dict:
-    layout = proposal.get("layout")
-    if not isinstance(layout, list):
-        return proposal
-    flat: list = []
-
-    def visit(items):
-        for item in items:
-            if not isinstance(item, dict):
-                flat.append(item)
-                continue
-            children = item.get("children")
-            config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
-            if isinstance(children, list) and children and not config.get("chartType") and not config.get("sceneWidgetType"):
-                visit(children)
-                continue
-            flat.append(item)
-
-    visit(layout)
-    if flat == layout:
-        return proposal
-    return {**proposal, "layout": flat}
 
 
 def _names(values) -> str:
@@ -451,7 +446,7 @@ def _parse_coverage(raw: str, message: str) -> dict | None:
         return None
     if parsed.get("covered") is True:
         return {"covered": True, "missing": [], "ask_user": False}
-    if parsed.get("covered") is not False:
+    if parsed.get("covered") is not False or not isinstance(parsed.get("missing"), list):
         return None
     folded = _compact_quote(message)
     missing = []
@@ -1029,7 +1024,7 @@ def _instruction_gap_hint(result: dict) -> str:
         "组件标题用 fields[].title，说明用 fields[].description。"
         "chart_type 是该数据源允许的图表。一张盘要混用目录里实际支持的类型，不要全部做成 single。"
         "概览源最多两个 single 或 gauge，其余改用 pie、topN、line、table 的其他数据源。"
-        "用户在问有哪些数据源时，检索后直接用名称和说明回答，不要写出数据源数字 id，也不要调用 prepare_dashboard_proposal。"
+        "用户在问有哪些数据源时，检索后直接用名称和说明回答，不要写出数据源数字 id，也不要调用 prepare_dashboard_proposal。" + INTENT_TOOL_RULE + "意图不清时调用 request_user_choice 或直接提问，不要默认出方案。"
         "optionSources 是不出图的列表。参数是否用某条列表做下拉，由你按语义决定，并写入 inputConfig.optionsSource.sourceId。"
         "params[].options 是该参数自己的选项。dataSourceParams 的值必须是 options.items 的 value，或该选项源 labelField 对上的 valueField。"
         "options.queryParams 的值是要先写好的上游参数名。不能用其它接口返回的 id。"
@@ -1041,9 +1036,8 @@ def _instruction_gap_hint(result: dict) -> str:
         '时间范围的自定义存盘是长度为 2 的毫秒时间戳数组。日期范围的自定义存盘是 {rangeType:"custom", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。'
         "返回的不是完整目录。用户已经给出接口、地址或 SQL 时，必须再调用 resolve_dashboard_data_origin 按这些信息核对已有源。"
         "不能因为这几条里没有该接口就问要不要新增。"
-        "没有点名地址、SQL、接口或数据源全名的模糊搭盘，不要调用 resolve_dashboard_data_origin。有候选就直接配置。"
-        "一个能用的都没有时，说明没有适配数据源并询问是否新增。用户只说新增但没给数据源信息时，继续问信息。"
-        "没有指定具体来源时，检索后调用 prepare_dashboard_proposal 直接配置，不要因为相关数据源有多条就让用户选。"
+        "没有点名地址、SQL、接口或数据源全名的模糊搭盘，不要调用 resolve_dashboard_data_origin。"
+        "一个能用的都没有时，说明没有适配数据源并询问是否新增。用户只说新增但没给数据源信息时，继续问信息。" + INTENT_TOOL_RULE + "搭建或修改且没有点名多条来源时，不要因为相关数据源有多条就让用户选。"
         "指定了来源且有多条对得上时，先列出名称和 query，等用户选定，选定前不要写入画布。"
     )
 )
@@ -1082,14 +1076,36 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
         # 执行上下文只保留结果开头。目录必须完整落在这个窗口里，否则模型会改去猜 id。
         payload = _public_search_result(result, catalog=catalog, utterance=utterance)
         _attach_organization_choices(payload, caller)
-        return payload
+        return _annotate_search(payload, config, caller, utterance, catalog)
     if catalog:
         payload = _ok({"candidates": [], "catalog": True})
         payload["_next_step_hint"] = _CATALOG_EMPTY_HINT
-        return payload
+        return _annotate_search(payload, config, caller, utterance, catalog)
     payload = _ok({"candidates": []})
     payload["_next_step_hint"] = _search_miss_hint(utterance)
-    return payload
+    return _annotate_search(payload, config, caller, utterance, catalog)
+
+
+def _annotate_search(payload: dict, config, caller, utterance: str, catalog: bool) -> dict:
+    """把上一轮结构化结果带进检索提示。搭建和修改仍由随后的方案工具记本轮结果。"""
+    from apps.operation_analysis.services.analysis_ai_harness import prior_turn_text, recall_analysis_turn
+
+    surface = "screen" if _screen_canvas(config) else "dashboard"
+    canvas = _screen_canvas(config) or _dashboard_canvas(config)
+    prior = prior_turn_text(recall_analysis_turn(_conversation_key(config), _analysis_actor(caller)), canvas=canvas, surface=surface)
+    if prior:
+        hint = str(payload.get("_next_step_hint") or "")
+        payload["_next_step_hint"] = f"{hint}{prior}" if hint else prior
+    intent = "catalog" if catalog else classify_analysis_turn(utterance)
+    if intent in {"build", "revise"}:
+        return payload
+    record = build_turn_record(
+        intent=intent if intent != "none" else "clarify",
+        surface=surface,
+        outcome="noted",
+        temperature=_analysis_temperature(config),
+    )
+    return _finish_analysis_payload(payload, record, caller, config)
 
 
 def _applied_with_skips_hint(skipped) -> str:
@@ -1107,15 +1123,15 @@ def _applied_with_skips_hint(skipped) -> str:
     if reasons - noted:
         parts.append("部分组件因缺必填没有放进将要应用的方案，原因在 skipped，页面也会提示。" "其余已经返回页面应用动作。不要把被跳过的组件原样再提交。")
     if "dashboard-no-auto-scroll" in reasons:
-        parts.append("仪表盘没有自动滚动。autoScroll 和 scrollSeconds 已去掉，组件其余配置已写入。" "用户若点名要自动滚动，告诉他要到大屏画布里使用，不要再写这两项。")
+        parts.append("仪表盘没有自动滚动。autoScroll 和 scrollSeconds 已去掉，组件其余配置保留在方案中。" "用户若点名要自动滚动，告诉他要到大屏画布里使用，不要再写这两项。")
     if "options-source-invalid" in reasons:
-        parts.append("选项源不在检索结果里，或 valueField、labelField 不是该源字段。" "这次的 optionsSource 已去掉，control 等其它 inputConfig 仍写入。不要再提交这个无效来源。")
+        parts.append("选项源不在检索结果里，或 valueField、labelField 不是该源字段。" "这次的 optionsSource 已去掉，control 等其它 inputConfig 仍保留。不要再提交这个无效来源。")
     if "static-options-invalid" in reasons:
-        parts.append("自定义选项为空、缺 label 或 value，或选项值重复。" "这次的 optionsSource 已去掉，其它 inputConfig 仍写入。不要再交这份选项。")
+        parts.append("自定义选项为空、缺 label 或 value，或选项值重复。" "这次的 optionsSource 已去掉，其它 inputConfig 仍保留。不要再交这份选项。")
     if reasons & {"component-switch-unsupported", "component-switch-extra", "component-switch-control"}:
-        parts.append("组件内切换没有写上。这种图不能用、控件不是下拉或单选，或筛选参数不能开。" "其它配置已写入。不写 componentSwitch 会保留画布上的开关，关掉要写 false。")
+        parts.append("组件内切换没有写上。这种图不能用、控件不是下拉或单选，或筛选参数不能开。" "其它配置保留在方案中。不写 componentSwitch 会保留画布上的开关，关掉要写 false。")
     if "group-unmatched" in reasons:
-        parts.append("groupId 对不上分组编号，也不是这次新建分组的唯一名称。" "这项已去掉，组件没有进组，其余配置已写入。不要说这个组件已经分好组。")
+        parts.append("groupId 对不上分组编号，也不是这次新建分组的唯一名称。" "这项已去掉，组件没有进组，其余配置保留在方案中。不要说这个组件已经分好组。")
     return "".join(parts)
 
 
@@ -1200,9 +1216,62 @@ def _proposal_next_hint(result: dict):
     return None
 
 
+def _analysis_temperature(config: RunnableConfig | None) -> str | None:
+    configurable = _configurable(config)
+    request = configurable.get("graph_request")
+    extra = getattr(request, "extra_config", None) if request is not None else None
+    if isinstance(extra, dict) and extra.get("analysis_temperature") in {"lowered", "unchanged"}:
+        return extra["analysis_temperature"]
+    status = configurable.get("analysis_temperature")
+    return status if status in {"lowered", "unchanged"} else None
+
+
+def _analysis_actor(caller) -> dict:
+    if not isinstance(caller, dict):
+        return {}
+    return {"user": caller.get("user") or "", "team": caller.get("team") if caller.get("team") is not None else ""}
+
+
+def _coverage_review(coverage: dict | None) -> tuple[str, list]:
+    """对照没跑成是未核对。跑成了只作提示，不决定能不能写入。"""
+    if not isinstance(coverage, dict):
+        return "unchecked", []
+    if coverage.get("covered") is False:
+        quotes = []
+        for item in coverage.get("missing") or []:
+            if isinstance(item, str) and item.strip():
+                quotes.append(item.strip())
+            elif isinstance(item, dict) and str(item.get("quote") or "").strip():
+                quotes.append(str(item["quote"]).strip())
+        return "advisory", quotes
+    return "checked", []
+
+
+def _finish_analysis_payload(payload: dict, record: dict, caller, config) -> dict:
+    from apps.operation_analysis.services.analysis_ai_harness import remember_analysis_turn
+
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        data = {}
+        payload["data"] = data
+    data["turn"] = record
+    notice = str(record.get("notice") or "")
+    hint = merge_analysis_notice(str(payload.get("_next_step_hint") or payload.get("error") or ""), notice)
+    if hint:
+        payload["_next_step_hint"] = hint
+    if payload.get("success") is False and hint:
+        payload["error"] = hint
+    canvas = _screen_canvas(config) if record["surface"] == "screen" else _dashboard_canvas(config)
+    target = (canvas or {}).get(record["surface"] + "Id")
+    if target is not None:
+        record["targetId"] = str(target)
+    remember_analysis_turn(_conversation_key(config), _analysis_actor(caller), record)
+    return payload
+
+
 @tool(
     description=(
-        "校验并应用运营分析仪表盘方案。通过后页面直接写入当前画布，不要再次调用。"
+        "校验运营分析仪表盘方案。通过后由页面尝试应用到编辑态，不要再次调用。"
         'proposal.schemaVersion 固定为 "1.0"。layout 是扁平组件数组，禁止 row、children。'
         "dataSource 只能填 search_data_sources 返回的数字 id，或 resolve_dashboard_data_origin 在用户确认并保存后返回的数字 id。字段只能填该数据源 fields 里的 name。"
         "dataSourceParams 的值必须来自该参数自己的选项。静态用选项里的 value，动态用选项源 labelField 对上的 valueField。"
@@ -1260,8 +1329,7 @@ def _proposal_next_hint(result: dict):
         "nodeGraph 的 identityMode 为 ip 或 service。source、target、value 必填，service 还要 targetPort。"
         "topologyMap 只写数据源、查询参数、filterBindings 和标题链接，没有字段角色。"
         "interaction、singleStyle、scalarCalc、filterBindings 写了就覆盖，不写就保留。名称和说明可写，标题可以插入筛选变量。"
-        "图表类型和数据源都不变时，没写的键留在画布上，即使改了字段角色或 descriptionField。换图表类型或换数据源才整份替换。"
-        "画布 24 列，同一行宽度之和不得超过 24。已有坐标能放进 24 列就原样保留。"
+        "图表类型和数据源都不变时，没写的键留在画布上，即使改了字段角色或 descriptionField。换图表类型或换数据源才整份替换。" + DASHBOARD_GRID_CONTRACT + "已有坐标能放进 24 列就原样保留。"
         "只写用户这句话点名的配置。没点名的图表字段、位置和宽高都不要写，省略的键留在画布上。"
         "点名的宽度写 w，高度写 h。新组件没写坐标时不要填 0 或 8，页面会排到空位。"
         "用户没提分组时，不要改已有组件原来属于哪一组。"
@@ -1285,82 +1353,13 @@ def prepare_dashboard_proposal(
     dashboard_id: str = "current",
     config: RunnableConfig = None,
 ) -> dict:
-    caller = _caller(config)
-    if isinstance(caller, ValueError):
-        return _fail(str(caller))
-    from apps.operation_analysis.services.dashboard_proposal_service import is_datasource_catalog_question
-    from apps.opspilot.metis.llm.tools.search_terms import user_message_from_config
-
-    if is_datasource_catalog_question(user_message_from_config(config)):
-        return _fail("当前问题是在查询数据源目录。根据检索候选直接回答名称、说明、图表和参数，不要生成或应用仪表盘方案。")
-    if not isinstance(proposal, dict):
-        return _fail("proposal 必须是对象")
-    saved_origin = _configurable(config).get("_dashboard_origin_turn_result")
-    if isinstance(saved_origin, dict) and saved_origin.get("action") == "saved":
-        proposal = _bind_saved_origin(proposal, saved_origin)
-    proposal = _flatten_layout(proposal)
-    target_dashboard_id = str(dashboard_id or "current")
-    try:
-        rpc_kwargs = {
-            "proposal": proposal,
-            "team_id": caller["team"],
-            "user_info": caller,
-            "utterance": _dashboard_instruction(config),
-            "current_utterance": user_message_from_config(config),
-            "conversation_key": _conversation_key(config),
-        }
-        canvas = _dashboard_canvas(config)
-        if canvas:
-            rpc_kwargs["canvas"] = canvas
-        result = _run_dashboard_rpc("prepare_dashboard_proposal", **rpc_kwargs)
-    except OrganizationChoiceRequired:
-        raise
-    except Exception as exc:
-        _log_rpc_failure("prepare_dashboard_proposal", exc)
-        return _fail(str(exc))
-    if not isinstance(result, dict):
-        return _fail("运营分析返回了无效的校验结果")
-
-    prepared = result.get("proposal")
-    origins = result.get("origins") if isinstance(result.get("origins"), list) else []
-    if result.get("ok") is True and isinstance(prepared, dict):
-        coverage = _instruction_coverage(_dashboard_instruction(config), prepared, config, origins)
-        if coverage and coverage.get("covered") is False:
-            reason = "instruction_unclear" if coverage.get("ask_user") else "instruction_gap"
-            result = {"ok": False, "reason": reason, "pending": [{"missing": coverage["missing"]}]}
-            prepared = None
-    if isinstance(result, dict):
-        result.pop("origins", None)
-    if result.get("ok") is True and isinstance(prepared, dict):
-        value = {"dashboardId": target_dashboard_id, "proposal": prepared}
-        if result.get("skipped"):
-            value["skips"] = result["skipped"]
-        result = {
-            **result,
-            "pageAction": {"name": "dashboard_config_apply", "value": value},
-        }
-    hint = _proposal_next_hint(result)
-    if result.get("ok") is True and result.get("filledParams") and hint and "fromUtterance" not in hint:
-        hint += "filledParams 里 fromUtterance 为 false 的是单选对上多个或完全对不上、用了数据源声明的默认值。回复要写出 alias 和 label，并说明这是声明默认，不是用户指定的。"
-    data = result if result.get("ok") is True else _model_failure(result)
-    # 成功结果保留完整 pageAction 给页面。失败结果去掉回显的 proposal。
-    # 外层 success 仍为 true 时，结束语会把没写入的方案说成已经提交。
-    if result.get("ok") is True:
-        payload = {"_next_step_hint": hint, **_ok(data)} if hint else _ok(data)
-        return payload
-    notice = hint or "方案未写入画布。"
-    if "方案未写入" not in notice and "方案未应用" not in notice:
-        notice = "方案未写入画布。" + notice
-    if "不要按这份方案" not in notice:
-        notice += "回复只能说明没有写入和原因，不要按这份方案说已经分组、已经提交或已经改好。"
-    return {"success": False, "error": notice, "_next_step_hint": notice, "data": data}
+    return _prepare_analysis("dashboard", proposal, dashboard_id, config)
 
 
 _SCREEN_PROPOSAL_HINT = (
-    "校验并写入当前打开的运营分析大屏。仪表盘用 prepare_dashboard_proposal，不要用本工具改仪表盘。"
+    "校验当前打开的运营分析大屏方案，交给页面尝试应用。仪表盘用 prepare_dashboard_proposal，不要用本工具改仪表盘。"
     'proposal.schemaVersion 为 "1.0"。组件放在 items，不要写 layout。'
-    "大屏没有分组，不要写 groups 或 groupId。"
-    "位置和大小是画布像素 x、y、w、h，可写 zIndex。只写用户点名的项。"
+    "大屏没有分组，不要写 groups 或 groupId。" + SCREEN_GEOMETRY_CONTRACT + "可写 zIndex。只写用户点名的项。"
     "没点名的组件、位置、尺寸、背景、主题和筛选不要写，省略的键留在画布上。"
     "图表、文本、时钟、标题、装饰和形状都可以改位置。"
     "text、clock、titleFrame、decoration、shape 用对应 kind。"
@@ -1385,54 +1384,125 @@ def prepare_screen_proposal(
     screen_id: str = "current",
     config: RunnableConfig = None,
 ) -> dict:
+    return _prepare_analysis("screen", proposal, screen_id, config)
+
+
+def _analysis_turn_intent(config, screen: bool, utterance: str):
+    """返回 (intent, instruction, saved, saved_source)。"""
+    intent = classify_analysis_turn(utterance)
+    saved = _configurable(config).get("_dashboard_origin_turn_result")
+    saved_source = isinstance(saved, dict) and saved.get("action") == "saved" and bool(saved.get("widgets"))
+    instruction = utterance
+    if saved_source and intent == "none":
+        intent = "build"
+    elif intent == "none" and utterance and not screen:
+        instruction = _dashboard_instruction(config)
+        if instruction != utterance:
+            intent = classify_analysis_turn(instruction)
+    return intent, instruction, saved, saved_source
+
+
+def _analysis_target(canvas, config, surface: str, screen: bool):
+    """返回 (target, 拒绝原因)。拒绝原因为 None 时目标可用。"""
+    if canvas and canvas.get("mode") in (SCREEN_LOCKED_MODES if screen else DASHBOARD_LOCKED_MODES):
+        return None, f"{surface}_locked"
+    target = (canvas or {}).get(f"{surface}Id")
+    if not screen:
+        editing_id = _editing_dashboard_id(config)
+        if editing_id and target and str(editing_id) != str(target):
+            return None, "dashboard_target"
+        target = target or editing_id
+    if not canvas or isinstance(target, bool) or not isinstance(target, (int, str)) or str(target).strip() in ("", "current"):
+        return None, f"{surface}_missing"
+    return target, None
+
+
+def _analysis_rpc(method: str, kwargs: dict):
+    try:
+        result = _run_dashboard_rpc(method, **kwargs)
+    except OrganizationChoiceRequired:
+        raise
+    except Exception as exc:
+        _log_rpc_failure(method, exc)
+        return None
+    return result if isinstance(result, dict) else None
+
+
+def _prepare_analysis(surface, proposal, requested, config):
+    from apps.opspilot.metis.llm.tools.search_terms import user_message_from_config
+
     caller = _caller(config)
     if isinstance(caller, ValueError):
         return _fail(str(caller))
-    from apps.operation_analysis.services.dashboard_proposal_service import is_datasource_catalog_question
-    from apps.operation_analysis.services.screen_proposal_service import screen_target_matches
-    from apps.opspilot.metis.llm.tools.search_terms import user_message_from_config
+    screen = surface == "screen"
+    canvas = _screen_canvas(config) if screen else _dashboard_canvas(config)
+    utterance = user_message_from_config(config)
+    intent, instruction, saved, saved_source = _analysis_turn_intent(config, screen, utterance)
+    temperature = _analysis_temperature(config)
 
-    if is_datasource_catalog_question(user_message_from_config(config)):
-        return _fail("当前问题是在查询数据源目录。根据检索候选直接回答名称、说明、图表和参数，不要生成或应用大屏方案。")
-    if not isinstance(proposal, dict):
-        return _fail("proposal 必须是对象")
-    canvas = _screen_canvas(config)
-    requested = str(screen_id or "current")
-    if isinstance(canvas, dict) and not screen_target_matches(requested, canvas):
-        notice = "这份方案不是当前打开的大屏，没有写入。不要说已经改好。"
-        return {"success": False, "error": notice, "_next_step_hint": notice, "data": {"ok": False, "reason": "screen_target"}}
-    try:
-        result = _run_dashboard_rpc(
-            "prepare_screen_proposal",
-            proposal=proposal,
-            team_id=caller["team"],
-            user_info=caller,
-            utterance=user_message_from_config(config),
-            canvas=canvas,
+    def refuse(reason, result=None, hint=""):
+        data = _model_failure(result) if result else {"ok": False, "reason": reason}
+        data["action"] = follow_up_for_reason(reason)
+        if result and result.get("fields"):
+            data["fields"] = result["fields"]
+        record = build_turn_record(
+            intent=intent, surface=surface, outcome="refused", temperature=temperature, reasons=[reason], fields=data.get("fields")
         )
-    except Exception as exc:
-        _log_rpc_failure("prepare_screen_proposal", exc)
-        return _fail(str(exc))
-    if not isinstance(result, dict):
-        return _fail("运营分析返回了无效的校验结果")
+        notice = hint or notice_for(reason)
+        notice += "回复只能说明没有写入和原因，不要按这份方案说已经分组、已经提交或已经改好。"
+        return _finish_analysis_payload({"success": False, "error": notice, "data": data}, record, caller, config)
+
+    if intent == "catalog":
+        return refuse("intent_blocked", hint=_CATALOG_HINT)
+    if intent not in ("build", "revise"):
+        return refuse("instruction_unclear" if intent in ("clarify", "none") else "intent_blocked")
+    target, denied = _analysis_target(canvas, config, surface, screen)
+    if denied:
+        return refuse(denied)
+    invalid = validate_proposal_envelope(proposal, surface)
+    if invalid:
+        return refuse("schema", invalid, invalid["hint"] + ("" if screen else _PROPOSAL_SCHEMA_HINT))
+    accepted = ("current", str(target), f"{surface}_{target}")
+    if str(requested or "current") not in accepted or (screen and str(proposal.get("screenId", "current")) not in accepted):
+        return refuse(f"{surface}_target")
+    if saved_source:
+        proposal = _bind_saved_origin(proposal, saved, "items" if screen else "layout")
+    kwargs = {"proposal": proposal, "team_id": caller["team"], "user_info": caller, "utterance": instruction, "canvas": canvas}
+    if not screen:
+        kwargs.update(current_utterance=utterance, conversation_key=_conversation_key(config))
+    result = _analysis_rpc(f"prepare_{surface}_proposal", kwargs)
+    if result is None:
+        return refuse("rpc_failed")
+    if result.get("ok") is not True:
+        reason = result.get("reason") or "rpc_failed"
+        hint = _proposal_next_hint(result) if not screen else notice_for(reason)
+        if hint and "方案未写入" not in hint and "方案未应用" not in hint:
+            hint = "方案未写入画布。" + hint
+        return refuse(reason, result, hint)
     prepared = result.get("proposal")
-    if result.get("ok") is True and isinstance(prepared, dict):
-        value = {"screenId": prepared.get("screenId") or requested, "proposal": prepared}
-        if result.get("skipped"):
-            value["skips"] = result["skipped"]
-        result = {**result, "pageAction": {"name": "screen_config_apply", "value": value}}
-        hint = "已写入当前大屏编辑画布。只说明这次实际写入的内容。"
-        if result.get("skipped"):
-            hint = "已写入当前大屏编辑画布。跳过的条目没有写入，回复要说明原因，不要说那些也改好了。"
-        return {"_next_step_hint": hint, **_ok(result)}
-    reason = result.get("reason")
-    if reason == "screen_locked":
-        notice = "分享页和轮播播放不能改大屏。不要说已经改好。"
-    elif reason == "screen_missing":
-        notice = "当前没有打开的大屏，方案没有写入。"
-    else:
-        notice = "方案未写入大屏。回复只能说明没有写入和原因，不要说已经改好。"
-    return {"success": False, "error": notice, "_next_step_hint": notice, "data": _model_failure(result)}
+    if not isinstance(prepared, dict):
+        return refuse("rpc_failed")
+    if screen and str(prepared.get("screenId")) != str(target):
+        return refuse("screen_target")
+    violation = validate_analysis_write_scope(prepared, surface=surface, canvas=canvas, utterance=instruction)
+    if violation:
+        return refuse(violation["reason"], violation)
+
+    origins = result.pop("origins", None)
+    review, advisory = "not_requested", []
+    if not screen:
+        review, advisory = _coverage_review(_instruction_coverage(instruction, prepared, config, origins or []))
+    skips = result.get("skipped") or []
+    value = {f"{surface}Id": str(target), "proposal": prepared}
+    if skips:
+        value["skips"] = skips
+    result["pageAction"] = {"name": f"{surface}_config_apply", "value": value}
+    hint = "只说明大屏方案中准备应用的内容和跳过的原因。不要再次调用，也不要说已经修改或已经保存。是否改上画布以页面提示为准。" if screen else _proposal_next_hint(result)
+    record = build_turn_record(
+        intent=intent, surface=surface, outcome="prepared", review=review, temperature=temperature, skips=skips, advisory=advisory
+    )
+    record.update(proposalId=uuid4().hex, targetId=str(target))
+    return _finish_analysis_payload({"_next_step_hint": hint, **_ok(result)}, record, caller, config)
 
 
 _ORIGIN_HINTS = {
@@ -1441,7 +1511,7 @@ _ORIGIN_HINTS = {
     "saved": "已保存。用返回的 dataSource 调用 prepare_dashboard_proposal。页面取消只恢复画布，不会撤销这些数据源。",
     "choose": "把 choices 里的名称和 query 列给用户选。选定前不要调用 prepare_dashboard_proposal，也不要保存。",
     "configure": "这是模糊场景。直接用检索到的数据源调用 prepare_dashboard_proposal，不要因为有多条就让用户选，也不要进入新增。",
-    "search": "这是模糊搭盘。不要追问数据源类型，不要再次调用本工具。调用 search_data_sources。有可用源就 prepare_dashboard_proposal 直接配置。一个能用的都没有时，告诉用户没有适配数据源并询问是否新增。",
+    "search": "这是模糊搭盘。不要追问数据源类型，不要再次调用本工具。调用 search_data_sources。" + INTENT_TOOL_RULE + "一个能用的都没有时，告诉用户没有适配数据源并询问是否新增。",
     "offer": "告诉用户现在没有这个数据源，并询问是否新增。不要展示将保存的内容，不要调用 prepare_dashboard_proposal。用户明确同意新增后，再带上已有信息调用本工具。",
     "disclose": "先说明 choices 里可以复用或完全相同的名称和 query。用户要用已有的就复用。用户仍要求新建时，再说明一次新建。现在不要保存。",
     "ask": "只问 missing 里缺的内容，不要猜测，不要保存。",
@@ -1524,17 +1594,13 @@ def _with_origin_tool(tools: list[list[str]]) -> list[list[str]]:
     return [["resolve_dashboard_data_origin"], *tools]
 
 
-def origin_turn_plan_tools(step_tools: list[list[str]], action: str) -> list[list[str]]:
-    """确认之前不要把方案写上画布。保存之后才准备写入。来源结果要进本轮步骤，用户才看得到。"""
-    tools = [list(item) for item in step_tools]
-    if action == "saved":
-        tools = _with_origin_tool(tools)
-        if not any("prepare_dashboard_proposal" in item for item in tools):
-            tools.append(["prepare_dashboard_proposal"])
-        return tools
-    if action in {"confirm", "ask", "disclose", "offer", "choose"}:
-        kept = [item for item in tools if "prepare_dashboard_proposal" not in item]
-        return _with_origin_tool(kept)
+def origin_turn_plan_tools(step_tools: list[list[str]], action: str, prepare_tool: str | None = "prepare_dashboard_proposal") -> list[list[str]]:
+    if action not in {"saved", "confirm", "ask", "disclose", "offer", "choose"}:
+        return step_tools
+    kept = [[name for name in step if name not in CANVAS_WRITE_TOOLS] for step in step_tools]
+    tools = _with_origin_tool([step for step in kept if step])
+    if action == "saved" and prepare_tool in CANVAS_WRITE_TOOLS:
+        tools.append([prepare_tool])
     return tools
 
 
@@ -1575,11 +1641,11 @@ def _layout_source(item: dict):
     return item.get("dataSource")
 
 
-def _bind_saved_origin(proposal: dict, saved: dict) -> dict:
+def _bind_saved_origin(proposal: dict, saved: dict, key: str = "layout") -> dict:
     widgets = [item for item in saved.get("widgets") or [] if isinstance(item, dict)]
     ids = [item.get("dataSource") for item in widgets if item.get("dataSource")]
     charts = {str(item.get("chartType")) for item in widgets if item.get("chartType")}
-    layout = proposal.get("layout") if isinstance(proposal, dict) else None
+    layout = proposal.get(key) if isinstance(proposal, dict) else None
     if not ids or not isinstance(layout, list):
         return proposal
     kept = []
@@ -1601,7 +1667,7 @@ def _bind_saved_origin(proposal: dict, saved: dict) -> dict:
         kept.append(copied)
     if not kept:
         return proposal
-    return {**proposal, "layout": kept}
+    return {**proposal, key: kept}
 
 
 @tool(

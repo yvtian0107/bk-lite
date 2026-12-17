@@ -223,3 +223,9 @@ test('canvas targets stay a short id list when the full snapshot is too long to 
   assert.equal(targets.content.includes('selectedFields'), false);
   assert.equal(full.content.startsWith('{'), false);
 });
+
+test('compact dashboard targets identify the canvas and the actual page outcome', () => {
+  const lastWrite = { proposalId: 'req-1', outcome: 'noop' as const };
+  const targets = buildDashboardCanvasTargetsSection([], 'edit', 7, lastWrite);
+  assert.deepEqual(JSON.parse(targets.content), { dashboardId: 7, widgets: [], groups: [], lastWrite });
+});
