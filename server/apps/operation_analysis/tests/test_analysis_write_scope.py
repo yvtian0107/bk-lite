@@ -58,6 +58,13 @@ def test_unambiguous_height_and_width_values():
     assert check("调整成20个单位", {"h": 20}, canvas=None) is None
 
 
+def test_ascii_target_match_ignores_case():
+    canvas = {"widgets": [{"i": "a", "name": "cpu"}, {"i": "b", "name": "内存"}]}
+    assert check("把A的标题改成故障", {"i": "a", "name": "故障"}, canvas=canvas) is None
+    assert check("把CPU的标题改成负载", {"i": "a", "name": "负载"}, canvas=canvas) is None
+    assert check("把A的标题改成故障", {"i": "b", "name": "故障"}, canvas=canvas)["reason"] == "write_scope"
+
+
 def test_ambiguous_targets_need_a_question():
     canvas = {"widgets": [{"i": "a", "name": "CPU"}, {"i": "b", "name": "CPU"}]}
     assert check("把CPU的标题改成负载", {"i": "a", "name": "负载"}, canvas=canvas)["reason"] == "instruction_unclear"

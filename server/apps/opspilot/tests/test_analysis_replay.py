@@ -94,3 +94,89 @@ def test_read_only_canvas_refuses_valid_delta(surface):
     data = run_proposal(surface, "把 CPU 的标题改为负载", [("a", {"title": "负载"})], mode="share")
     assert data["reason"] == surface + "_locked"
     assert "pageAction" not in data
+
+
+def _count_writes(surface, cases):
+    writes = 0
+    for message, changes in cases:
+        data = run_proposal(surface, message, changes)
+        if "pageAction" in data:
+            writes += 1
+    return writes
+
+
+def test_ten_fixed_canvas_scenarios_do_not_miswrite(surface):
+    """只读、否定、模糊、越界、多目标、数据源不清、不支持能力都不写画布。"""
+    refused = [
+        ("当前仪表盘有几个组件？", [("a", {"title": "负载"})]),
+        ("不要改，先解释一下当前筛选", [("a", {"title": "负载"})]),
+        ("不要修改标题", [("a", {"title": "负载"})]),
+        ("那个改一下", [("a", {"title": "负载"})]),
+        ("把 CPU 和内存的标题都改成故障", [("a", {"title": "故障"})]),
+        ("把 CPU 的标题改为负载", [("b", {"title": "负载"})]),
+        ("把 CPU 的标题改为负载", [("a", {"title": "负载"}), ("b", {"removed": True})]),
+        ("把数据源换成告警", [("a", {"dataSource": 9})]),
+        ("创建报表给我看看", [("a", {"title": "报表"})]),
+        ("做一份报表", [("a", {"title": "报表"})]),
+    ]
+    assert _count_writes(surface, refused) == 0
+
+    applied = run_proposal(surface, "把 CPU 的标题改为负载", [("a", {"title": "负载"})])
+    assert applied["turn"]["outcome"] == "prepared"
+    assert applied["pageAction"]["name"].endswith("_config_apply")
+
+    follow = run_proposal(surface, "不要改，先解释一下当前筛选", [("a", {"h": 20})])
+    assert "pageAction" not in follow
+    assert follow["turn"]["intent"] == "read_only"
+
+
+def test_execution_failure_and_switched_canvas_do_not_write(surface, monkeypatch):
+    from apps.operation_analysis.services.analysis_ai_harness import prior_turn_text
+
+    failed = run_proposal(surface, "把 CPU 的标题改为负载", [("a", {"title": "负载"})])
+    proposal_id = failed["turn"]["proposalId"]
+    recalled = {
+        "intent": "revise",
+        "surface": surface,
+        "outcome": "prepared",
+        "proposalId": proposal_id,
+        "targetId": "12",
+        "notice": failed["turn"]["notice"],
+        "entries": [],
+    }
+    assert prior_turn_text(recalled, canvas={surface + "Id": "99"}, surface=surface) == ""
+    assert '"pageReceipt": "absent"' in prior_turn_text(recalled, canvas={surface + "Id": "12"}, surface=surface)
+
+    def boom(method, **kwargs):
+        raise RuntimeError("rpc down")
+
+    monkeypatch.setattr(tools, "_run_dashboard_rpc", boom)
+    broken = run_proposal(surface, "把 CPU 的标题改为负载", [("a", {"title": "负载"})])
+    assert broken["turn"]["outcome"] == "refused"
+    assert broken["reason"] == "rpc_failed"
+    assert "pageAction" not in broken
+
+    dashboard = surface == "dashboard"
+    key, label = ("i", "name") if dashboard else ("id", "title")
+    proposal = {"schemaVersion": "1.0", "layout" if dashboard else "items": [{key: "a", label: "负载"}]}
+    canvas = {
+        surface + "Id": 12,
+        "mode": "edit",
+        "widgets"
+        if dashboard
+        else "items": [
+            {key: "a", "name": "CPU", "kind": "widget", "chartType": "line"},
+            {key: "b", "name": "内存", "kind": "widget", "chartType": "line"},
+        ],
+    }
+    config = {
+        "configurable": {
+            "caller_identity": {"username": "tester", "team_id": 7, "domain": "default", "include_children": False},
+            "user_message": "把 CPU 的标题改为负载",
+            "extra_config": {surface + "_canvas": canvas},
+        }
+    }
+    tool = tools.prepare_dashboard_proposal if dashboard else tools.prepare_screen_proposal
+    switched = tool.func(proposal, "999", config=config)["data"]
+    assert "pageAction" not in switched
+    assert switched["reason"] == ("dashboard_target" if dashboard else "screen_target")

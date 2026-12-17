@@ -65,28 +65,40 @@ def _creating(text: str) -> bool:
     return bool(_CREATE.search(_RENAME.sub(blank, text)))
 
 
+def _alias_key(alias: str) -> str:
+    return alias.casefold() if alias.isascii() else alias
+
+
 def _targets(subject: str, stored: dict[str, dict], deleting: bool) -> set[str] | None:
-    """只匹配动作的主语，防止新标题中提到另一组件时放宽范围。"""
-    aliases = {}
+    """只匹配动作的主语。ASCII 编号和名称忽略大小写，防止新标题提到另一组件。"""
+    grouped: dict[str, set[str]] = {}
+    samples: dict[str, str] = {}
     for ident, item in stored.items():
         for alias in (ident, item.get("name")):
-            if isinstance(alias, str) and alias:
-                aliases.setdefault(alias, set()).add(ident)
-    targets = set()
-    for alias in sorted(aliases, key=len, reverse=True):
-        if alias not in subject:
-            continue
-        pattern = re.escape(alias)
-        if alias.isascii():
+            if not isinstance(alias, str) or not alias:
+                continue
+            key = _alias_key(alias)
+            grouped.setdefault(key, set()).add(ident)
+            samples.setdefault(key, alias)
+    found: set[str] = set()
+    remaining = subject
+    for key in sorted(grouped, key=len, reverse=True):
+        sample = samples[key]
+        flags = 0
+        pattern = re.escape(sample)
+        if sample.isascii():
             pattern = rf"(?<![\w-]){pattern}(?![\w-])"
-        subject, matches = re.subn(pattern, " ", subject, flags=re.ASCII)
-        if matches:
-            if len(aliases[alias]) != 1:
-                return None
-            targets.update(aliases[alias])
-    if deleting and not _REMOVE_FILLER.fullmatch(subject):
+            flags = re.IGNORECASE | re.ASCII
+        remaining, count = re.subn(pattern, " ", remaining, flags=flags)
+        if not count:
+            continue
+        idents = grouped[key]
+        if len(idents) != 1:
+            return None
+        found.update(idents)
+    if deleting and not _REMOVE_FILLER.fullmatch(remaining):
         return set()
-    return targets
+    return found
 
 
 def _slot(edits: dict, target: str) -> dict:
@@ -125,6 +137,7 @@ class _CatalogHit:
         self.top: dict = {}
         self.top_any: set[str] = set()
         self.subject = None
+        self.cut = None
         self.matched = False
 
     def permit(self, allow_keys, any_keys=None) -> None:
@@ -132,25 +145,36 @@ class _CatalogHit:
         self.any_of.update(allow_keys if any_keys is None else any_keys)
         self.matched = True
 
+    def note(self, clause: str, phrase: str) -> None:
+        index = clause.find(phrase)
+        if index >= 0 and (self.cut is None or index < self.cut):
+            self.cut = index
+
 
 def _catalog_bindings(clause: str, hit: _CatalogHit) -> None:
     if "标题颜色" in clause or "标题色" in clause:
         hit.config["titleColor"] = None
         hit.matched = True
+        hit.note(clause, "标题颜色" if "标题颜色" in clause else "标题色")
     elif "颜色" in clause or "主题" in clause:
         hit.permit(_COLOR_KEYS)
+        hit.note(clause, "颜色" if "颜色" in clause else "主题")
     if "图例" in clause:
         hit.config["showLegend"] = None
         hit.matched = True
+        hit.note(clause, "图例")
     if "筛选" in clause or "过滤" in clause or "时间范围" in clause:
         hit.root["filterBindings"] = None
         hit.matched = True
+        hit.note(clause, next(phrase for phrase in ("筛选", "过滤", "时间范围") if phrase in clause))
     if "数据源" in clause:
         hit.config["dataSource"] = None
         hit.allow.add("dataSource")
         hit.matched = True
+        hit.note(clause, "数据源")
     if "字段" in clause or "维度" in clause or ("指标" in clause and "指标卡" not in clause):
         hit.permit({"selectedFields", "dimensionField", "valueField", "valueFields", "seriesField"})
+        hit.note(clause, next(phrase for phrase in ("字段", "维度", "指标") if phrase in clause))
 
 
 def _catalog_chart(clause: str, hit: _CatalogHit) -> None:
@@ -158,16 +182,23 @@ def _catalog_chart(clause: str, hit: _CatalogHit) -> None:
         if phrase in clause:
             hit.root["chartType"] = chart
             hit.matched = True
+            hit.note(clause, phrase)
             break
     if _TABLE_CHART.search(clause):
         hit.root["chartType"] = "table"
         hit.matched = True
+        hit.note(clause, "表格")
     elif "图表类型" in clause and "chartType" not in hit.root:
         hit.root["chartType"] = None
         hit.matched = True
+        hit.note(clause, "图表类型")
     if "表格配置" in clause or "表头" in clause:
         hit.config["tableConfig"] = None
         hit.matched = True
+        hit.note(clause, "表格配置" if "表格配置" in clause else "表头")
+
+
+_DISPLAY_NOTES = ("小数", "单位", "换算", "阈值", "参考线", "右轴", "叠加", "滚动", "位置", "坐标", "描述", "图标", "堆叠", "排序", "条数", "只看前", "量程")
 
 
 def _catalog_display(clause: str, hit: _CatalogHit) -> None:
@@ -201,15 +232,21 @@ def _catalog_display(clause: str, hit: _CatalogHit) -> None:
         hit.matched = True
     if "量程" in clause:
         hit.permit({"gaugeMin", "gaugeMax"})
+    for phrase in _DISPLAY_NOTES:
+        if phrase in clause:
+            hit.note(clause, phrase)
 
 
 def _catalog_page(clause: str, hit: _CatalogHit) -> None:
     if "刷新" in clause:
         hit.top["refreshInterval"] = None
         hit.matched = True
-    if "背景" in clause or "视口" in clause or "分辨率" in clause or "装饰" in clause:
-        hit.top_any.update({"decorations", "viewport"})
-        hit.matched = True
+        hit.note(clause, "刷新")
+    for phrase in ("背景", "视口", "分辨率", "装饰"):
+        if phrase in clause:
+            hit.top_any.update({"decorations", "viewport"})
+            hit.matched = True
+            hit.note(clause, phrase)
     move = _GROUP_MOVE.search(clause)
     if "分组" in clause and move:
         hit.root["groupId"] = None
@@ -234,6 +271,7 @@ def _catalog(clause: str) -> dict | None:
         "top": hit.top,
         "top_any": hit.top_any,
         "subject": hit.subject,
+        "cut": hit.cut,
     }
 
 
@@ -296,38 +334,8 @@ def _requested(text: str, stored: dict[str, dict], title: str, *, screen: bool) 
             if not any(catalog[key] for key in ("root", "config", "allow", "any_of")):
                 continue
             subject = catalog["subject"] if catalog["subject"] is not None else clause
-            if catalog["subject"] is None:
-                for phrase, _chart in _CHARTS:
-                    index = clause.find(phrase)
-                    if index >= 0:
-                        subject = clause[:index]
-                        break
-                else:
-                    for phrase in (
-                        "图表类型",
-                        "图例",
-                        "筛选",
-                        "过滤",
-                        "数据源",
-                        "标题颜色",
-                        "标题色",
-                        "颜色",
-                        "主题",
-                        "小数",
-                        "单位",
-                        "阈值",
-                        "滚动",
-                        "位置",
-                        "坐标",
-                        "描述",
-                        "图标",
-                        "刷新",
-                        "背景",
-                    ):
-                        index = clause.find(phrase)
-                        if index >= 0:
-                            subject = clause[:index]
-                            break
+            if catalog["subject"] is None and catalog["cut"] is not None:
+                subject = clause[: catalog["cut"]]
             bound = _bind(
                 grant,
                 stored,
@@ -454,13 +462,15 @@ def _scope_gate(proposal: dict, text: str, canvas: dict | None, key: str, screen
     if removed and not _REMOVE.search(text):
         return None, None, ("done", _refused("removed"))
     bare = _UNQUALIFIED_SIZE.fullmatch(text)
-    if bare and not any(int(bare[1]) in (item.get("h"), item.get("w")) for item in items):
+    bare_number = int(bare.group(1)) if bare else None
+    bare_matched = bare_number is not None and any(isinstance(item, dict) and bare_number in (item.get("h"), item.get("w")) for item in items)
+    if bare and not bare_matched:
         return None, None, ("done", _refused("h/w"))
-    if bare and not canvas:
-        return None, None, ("done", None)
     canvas = canvas or {}
     current = [*(canvas.get("items" if screen else "widgets") or []), *(canvas.get("groups") or [])]
     stored = {_id(item): item for item in current if isinstance(item, dict) and _id(item)}
+    if bare and bare_matched and not stored and not removed:
+        return None, None, ("done", None)
     grant = _requested(text, stored, title, screen=screen)
     if not stored and not removed:
         if grant.unclear or (not grant.create and not grant.edits and not grant.top and not grant.top_any and _meaningful(proposal, key)):

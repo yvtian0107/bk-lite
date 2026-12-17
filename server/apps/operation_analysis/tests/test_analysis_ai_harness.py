@@ -17,6 +17,7 @@ from apps.operation_analysis.services.analysis_ai_harness import (
     classify_analysis_turn,
     follow_up_for_reason,
     gate_analysis_tool_plan,
+    merge_analysis_notice,
     prior_turn_text,
     recall_analysis_turn,
     remember_analysis_turn,
@@ -62,6 +63,12 @@ NAMES = {
         ("生成一份报表", "unsupported"),
         ("把关系拓扑的标题改一下", "revise"),
         ("把组件放进分组", "revise"),
+        ("不要改，先解释一下当前筛选", "read_only"),
+        ("不要创建仪表盘", "read_only"),
+        ("不要创建仪表盘，只看数据源目录", "read_only"),
+        ("新建一个 CPU 折线图", "build"),
+        ("创建报表给我看看", "unsupported"),
+        ("做一份报表", "unsupported"),
     ],
 )
 def test_turn_intent_is_fixed_before_tools(utterance, intent):
@@ -202,6 +209,8 @@ def test_identity_delta_passes_and_locked_dashboard_does_not():
 def test_every_known_reason_has_one_follow_up_and_a_sentence_without_the_code():
     from apps.operation_analysis.services.analysis_ai_harness import REASON_ACTIONS, notice_for
 
+    assert "prepared" not in REASON_ACTIONS
+
     for reason, action in REASON_ACTIONS.items():
         assert follow_up_for_reason(reason) == action
         assert action in {"ask_user", "retry", "skip", "stop"}
@@ -218,9 +227,15 @@ def test_every_known_reason_has_one_follow_up_and_a_sentence_without_the_code():
         reasons=["dashboard_locked"],
     )
     assert record["entries"] == [{"reason": "dashboard_locked", "action": "stop"}]
+    assert record["temperature"] == "unchanged"
     assert "这次没有核对" in record["notice"]
-    assert "本轮未改温度" in record["notice"]
+    assert "本轮未改温度" not in record["notice"]
+    assert "temperature" not in record["notice"]
     assert "dashboard_locked" not in record["notice"]
+    skip_notices = {reason: notice_for(reason) for reason, action in REASON_ACTIONS.items() if action == "skip"}
+    assert len(skip_notices) == 30
+    assert len(set(skip_notices.values())) == len(skip_notices)
+    assert all("请查看跳过原因" not in text for text in skip_notices.values())
 
 
 @override_settings(CACHES=LOC_MEM)
@@ -238,27 +253,32 @@ def test_turn_cache_failure_keeps_the_call_and_omits_the_error_text(monkeypatch,
 
     monkeypatch.setattr("django.core.cache.cache", BrokenCache())
     record = build_turn_record(intent="revise", surface="dashboard", outcome="applied")
-    store_template = "event=analysis_turn_store_failed failed_stage=cache error_type=%s"
-    with caplog.at_level(logging.ERROR, logger="operation_analysis"):
+    store_template = "event=analysis_turn_store_failed correlation_id=%s failed_stage=cache error_type=%s"
+    with caplog.at_level(logging.WARNING, logger="operation_analysis"):
         remember_analysis_turn("conversation-1", {"user": "alice", "team": 7}, record)
     store_records = [item for item in caplog.records if item.msg == store_template]
     assert len(store_records) == 1
-    assert store_records[0].args == ("RuntimeError",)
+    assert store_records[0].args[1] == "RuntimeError"
+    assert store_records[0].levelno == logging.WARNING
     assert store_records[0].exc_info is None
-    assert store_records[0].getMessage() == "event=analysis_turn_store_failed failed_stage=cache error_type=RuntimeError"
+    assert store_records[0].getMessage().startswith("event=analysis_turn_store_failed correlation_id=")
+    assert store_records[0].getMessage().endswith("failed_stage=cache error_type=RuntimeError")
     assert secret not in caplog.text
     caplog.clear()
-    load_template = "event=analysis_turn_load_failed failed_stage=cache error_type=%s"
-    with caplog.at_level(logging.ERROR, logger="operation_analysis"):
+    load_template = "event=analysis_turn_load_failed correlation_id=%s failed_stage=cache error_type=%s"
+    with caplog.at_level(logging.WARNING, logger="operation_analysis"):
         assert recall_analysis_turn("conversation-1", {"user": "alice", "team": 7}) is None
     load_records = [item for item in caplog.records if item.msg == load_template]
     assert len(load_records) == 1
-    assert load_records[0].args == ("RuntimeError",)
+    assert load_records[0].args[1] == "RuntimeError"
+    assert load_records[0].levelno == logging.WARNING
     assert load_records[0].exc_info is None
-    assert load_records[0].getMessage() == "event=analysis_turn_load_failed failed_stage=cache error_type=RuntimeError"
+    assert load_records[0].getMessage().startswith("event=analysis_turn_load_failed correlation_id=")
+    assert load_records[0].getMessage().endswith("failed_stage=cache error_type=RuntimeError")
     assert secret not in caplog.text
 
 
+@override_settings(CACHES=LOC_MEM)
 def test_structured_turn_is_readable_on_the_next_plan():
     from apps.opspilot.metis.llm.agent.tool_execution_planner import _prior_analysis_turn_text
 
@@ -271,6 +291,34 @@ def test_structured_turn_is_readable_on_the_next_plan():
     config = {"configurable": {"conversation_key": "conversation-1", "caller_identity": {"username": "alice", "team_id": 7}}}
     assert "上一轮结构化结果" in _prior_analysis_turn_text(config)
     assert _prior_analysis_turn_text({"configurable": {"conversation_key": "other", "caller_identity": {"username": "alice", "team_id": 7}}}) == ""
+
+
+def test_tool_error_does_not_repeat_the_same_notice():
+    reason = "这次没有写入画布。本轮没有授权修改画布。不要调用方案工具。"
+    hint = "本轮没有授权修改画布。不要调用方案工具。回复只能说明没有写入和原因。"
+    merged = merge_analysis_notice(hint, reason)
+    assert merged.count("本轮没有授权修改画布。不要调用方案工具。") == 1
+    assert merged.count("这次没有写入画布。") == 1
+
+
+def test_prepared_without_a_page_receipt_is_not_treated_as_applied_or_retried():
+    from apps.operation_analysis.services.analysis_ai_harness import REASON_ACTIONS
+
+    record = build_turn_record(intent="revise", surface="dashboard", outcome="prepared", temperature="lowered")
+    record["proposalId"] = "p1"
+    record["targetId"] = "12"
+    absent = prior_turn_text(record, canvas={"dashboardId": "12"}, surface="dashboard")
+    assert '"pageReceipt": "absent"' in absent
+    assert "applied" not in absent
+    assert record["entries"] == []
+    assert "prepared" not in REASON_ACTIONS
+    applied = prior_turn_text(
+        record,
+        canvas={"dashboardId": "12", "lastWrite": {"proposalId": "p1", "outcome": "applied"}},
+        surface="dashboard",
+    )
+    assert '"pageReceipt": "applied"' in applied
+    assert prior_turn_text(record, canvas={"dashboardId": "99", "lastWrite": {"proposalId": "p1", "outcome": "applied"}}, surface="dashboard") == ""
 
 
 def test_sampling_lowers_temperature_and_retries_when_the_gateway_rejects_it():

@@ -27,6 +27,7 @@ from apps.operation_analysis.services.analysis_ai_harness import (
     build_turn_record,
     classify_analysis_turn,
     follow_up_for_reason,
+    merge_analysis_notice,
     notice_for,
     validate_proposal_envelope,
 )
@@ -1255,9 +1256,7 @@ def _finish_analysis_payload(payload: dict, record: dict, caller, config) -> dic
         payload["data"] = data
     data["turn"] = record
     notice = str(record.get("notice") or "")
-    hint = str(payload.get("_next_step_hint") or payload.get("error") or "")
-    if notice and notice not in hint:
-        hint = f"{hint}{notice}" if hint else notice
+    hint = merge_analysis_notice(str(payload.get("_next_step_hint") or payload.get("error") or ""), notice)
     if hint:
         payload["_next_step_hint"] = hint
     if payload.get("success") is False and hint:

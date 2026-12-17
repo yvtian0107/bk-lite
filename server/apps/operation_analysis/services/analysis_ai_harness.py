@@ -134,6 +134,39 @@ REASON_ACTIONS = {
     "group-unmatched": "skip",
 }
 
+_SKIP_NOTICES = {
+    "radar-required": "雷达缺少指标或成对的数组字段，这张没有写入。",
+    "card-title-required": "卡片缺少标题，这张没有写入。",
+    "card-leading-required": "卡片前导字段为空，这一项没有写入。",
+    "query-failed": "有一侧没有查到数据，这张合成图没有写入。",
+    "no-overlap": "两类目没有交集，这张合成图没有写入。",
+    "filter-remove-ignored": "筛选定义不能删除，这一项仍保留。",
+    "filter-unmatched": "筛选对不上组件上的参数，没有加上。",
+    "dashboard-no-auto-scroll": "仪表盘没有自动滚动，这项已去掉；需要滚动请到大屏。",
+    "screen-chart-unsupported": "大屏编辑器没有这种图表，这张没有写入。",
+    "screen-scroll-unsupported": "这种图表没有自动滚动，滚动设置没有写入。",
+    "screen-no-groups": "大屏没有分组，分组没有写入。",
+    "screen-target-unknown": "对不上当前大屏上的组件，没有写入。",
+    "screen-viewport-invalid": "画布尺寸、背景或主题不合法，这一项没有写入。",
+    "screen-chrome-invalid": "装饰配置不合法，这一项没有写入。",
+    "screen-widget-rejected": "组件不符合大屏编辑器的要求，没有写入。",
+    "overlay-series-conflict": "叠加改成多列后不能再保留系列字段，叠加没有改上，原配置仍在。",
+    "query-concat": "查询入参只能整段引用，不能和字面量拼接，这条上游没有改上。",
+    "query-self": "查询入参不能引用自己，这条上游没有改上。",
+    "query-missing": "引用的参数不存在，这条上游没有改上。",
+    "query-type": "引用的参数不能作为筛选值，这条上游没有改上。",
+    "query-ambiguous": "同名筛选有多条，请按来源选定具体一项；这条上游没有改上。",
+    "query-cycle": "查询入参存在循环，这条上游没有改上。",
+    "query-depth": "查询入参依赖超过 3 级，这条上游没有改上。",
+    "query-invalid": "查询入参值无效，这条上游没有改上。",
+    "options-source-invalid": "选项来源无效，下拉来源没有写入。",
+    "static-options-invalid": "自定义选项不完整或选项值重复，选项没有写入。",
+    "component-switch-unsupported": "这种图不能用组件内切换，没有写上。",
+    "component-switch-extra": "每个组件最多一个组件内切换，多出来的没有写上。",
+    "component-switch-control": "只有下拉或单选才能开启组件内切换，没有写上。",
+    "group-unmatched": "分组对不上，组件没有进入该分组。",
+}
+
 _NOTICES = {
     "write_scope": "方案超出了本轮授权或与明确要求不符。只提交点名组件和字段，按要求修正后再试。",
     "intent_blocked": "本轮没有授权修改画布。不要调用方案工具。",
@@ -170,16 +203,24 @@ _NOTICES = {
     "partial": "页面只应用了部分改动，请根据当前画布检查遗漏。",
     "noop": "页面反馈画布没有发生变化。",
     "refused": "这次没有写入画布。",
+    **_SKIP_NOTICES,
 }
 
 _DATASOURCE_OBJECT_RE = re.compile(r"(?:新增|新建|添加|另建|单独建|再建|建一条|建一个).{0,24}(?:数据源|连接)")
-_UNSUPPORTED_ANALYSIS_RE = re.compile(r"网络拓扑|架构图|导出|另存|(?:做|生成).{0,6}(?:一份|一张)?报表|报表(?:配置|生成|搭建)")
+_UNSUPPORTED_ANALYSIS_RE = re.compile(r"网络拓扑|架构图|导出|另存|(?:做|生成|创建|新建|出).{0,8}(?:一份|一张)?报表|报表(?:配置|生成|搭建)")
+_CHART_BUILD_RE = re.compile(r"(?:新建|创建|新增|添加|增加|搭建|加一个|加个|再加|做一张|做个).{0,32}(?:折线图|折线|柱状图|柱形图|饼图|环形图|指标卡|雷达图|表格|图表|组件|卡片)")
 _VAGUE_EDIT_RE = re.compile(r"^(?:请|帮我|麻烦)?(?:把)?(?:那个|这个|它|这边|那里)?(?:图表|组件|图)?(?:再)?(?:改一下|调整一下|弄一下|处理一下|改改|看看)(?:吧|啊|呀|就行|就可以了)?$")
-_QUESTION_RE = re.compile(r"怎么|如何|多少|几个|哪些|什么|为什么|能否|是否|[?？]|(?:吗|呢)[。！!]*$|只(?:想)?(?:看|问|告诉|解释|查询)|^(?:请)?(?:查看|查询|介绍|解释|告诉我)")
+_QUESTION_RE = re.compile(r"怎么|如何|多少|几个|哪些|什么|为什么|能否|是否|[?？]|(?:吗|呢)[。！!]*$|只(?:想)?(?:看|问|告诉|解释|查询)|^(?:请)?(?:查看|查询|介绍|解释|告诉我)|(?:解释|说明|介绍)一下")
 _NEGATED_RE = re.compile(r"(?:不要|不想|无需|禁止|不用|先别|别|不允许|不[改动删])[^，,。；;！!？?\n]*")
 _CANVAS_RE = re.compile(r"仪表盘|大屏|看板|图表|组件|画布|数据源|搭盘")
 _CANVAS_EDIT_RE = re.compile(r"图例|叠加|分组|高度|宽度|列宽|背景|滚动|标题|筛选|小数|阈值|单位|换算|颜色|主题|换掉|替换|右轴")
+_SETTLED_REVISE_RE = re.compile(
+    r"(?:标题|名字|名称).{0,8}(?:改成|改为|换成|设为|写成|为)\s*\S|(?:高|宽)度?.{0,8}\d+|(?:改成|改为|换成|设为)\s*(?:柱状图|柱形图|折线图|饼图|环形图|表格|指标卡)|筛选.{0,8}(?:改成|改为|换成|设为|为)\s*\S"
+)
+_MULTI_SUBJECT_RE = re.compile(r"(?:和|与|、).{0,16}(?:的)?(?:标题|高度|宽度|名字|名称|图)")
+_NAMED_CLAUSE_RE = re.compile(r"把\s*.{1,24}?的")
 _ENVELOPE_ITEM_RE = ("children", "row", "panels")
+_PAGE_RECEIPTS = frozenset({"applied", "partial", "noop", "refused"})
 
 
 def analysis_instruction(message: str) -> str:
@@ -188,16 +229,13 @@ def analysis_instruction(message: str) -> str:
     return user_utterance(message).partition("## 大屏编辑状态")[0].partition("## 大屏组件编号")[0].strip()
 
 
-def classify_analysis_turn(message: str) -> str:
-    """只根据用户原话判断本轮允许的操作，页面数据不授予写权限。"""
+def _positive_clause(utterance: str) -> str:
+    return _NEGATED_RE.sub("", utterance).strip("，,。；;！! \n")
+
+
+def _classify_positive(positive: str, utterance: str) -> str:
     from apps.operation_analysis.services.dashboard_proposal_service import classify_dashboard_request, is_datasource_catalog_question
 
-    utterance = analysis_instruction(message)
-    if not utterance:
-        return "none"
-    positive = _NEGATED_RE.sub("", utterance).strip("，,。；;！! \n")
-    if not positive:
-        return "read_only"
     if is_datasource_catalog_question(positive):
         return "catalog"
     if _QUESTION_RE.search(positive):
@@ -206,6 +244,8 @@ def classify_analysis_turn(message: str) -> str:
         return "unsupported"
     if _DATASOURCE_OBJECT_RE.search(positive):
         return "add_datasource"
+    if _CHART_BUILD_RE.search(positive):
+        return "build"
     if _VAGUE_EDIT_RE.fullmatch(positive):
         return "clarify"
     kind = classify_dashboard_request(positive)
@@ -213,7 +253,30 @@ def classify_analysis_turn(message: str) -> str:
         return "build"
     if kind != "none" or _CANVAS_EDIT_RE.search(positive):
         return "revise"
-    return "read_only" if positive != utterance and _NEGATED_RE.search(utterance) else "none"
+    if positive != utterance and _NEGATED_RE.search(utterance):
+        return "read_only"
+    return "none"
+
+
+def classify_analysis_turn(message: str) -> str:
+    """只根据用户原话判断本轮允许的操作，页面数据不授予写权限。"""
+    utterance = analysis_instruction(message)
+    if not utterance:
+        return "none"
+    positive = _positive_clause(utterance)
+    if not positive:
+        return "read_only"
+    return _classify_positive(positive, utterance)
+
+
+def _settled_revise(instruction: str) -> bool:
+    """唯一目标上的明确字段修改。换数据源、多目标或没写清改什么都不是。"""
+    positive = _positive_clause(instruction)
+    if "数据源" in positive or not _SETTLED_REVISE_RE.search(positive):
+        return False
+    if _MULTI_SUBJECT_RE.search(positive):
+        return False
+    return len(_NAMED_CLAUSE_RE.findall(positive)) <= 1
 
 
 def is_analysis_task(message: str, available_names: set[str], extra: dict) -> bool:
@@ -232,9 +295,30 @@ def follow_up_for_reason(reason: str) -> str:
 
 
 def notice_for(reason: str) -> str:
+    text = _NOTICES.get(str(reason or ""))
+    if text:
+        return text
     if follow_up_for_reason(reason) == "skip":
-        return "方案已跳过部分配置，请查看跳过原因。"
-    return _NOTICES.get(str(reason or ""), "请检查失败原因后再继续。")
+        return "这项配置已跳过。"
+    return "请检查失败原因后再继续。"
+
+
+def merge_analysis_notice(hint: str, notice: str) -> str:
+    """工具错误里已经写过的句子不再拼一次。"""
+    if not notice:
+        return hint
+    if not hint:
+        return notice
+    if notice in hint:
+        return hint
+    extra = notice
+    for text in sorted((item for item in _NOTICES.values() if item), key=len, reverse=True):
+        if text in hint and text in extra:
+            extra = extra.replace(text, "", 1)
+    extra = extra.strip()
+    if not extra or extra in hint:
+        return hint
+    return f"{hint}{extra}"
 
 
 def _actor_material(actor: dict | None) -> tuple[str, str]:
@@ -289,11 +373,16 @@ def prior_turn_text(record: dict | None, *, canvas: dict | None = None, surface:
         if not canvas or str(canvas.get(f"{surface}Id")) != str(record["targetId"]):
             return ""
     if record.get("outcome") == "prepared":
-        receipt = (canvas or {}).get("lastWrite")
-        if isinstance(receipt, dict) and record.get("proposalId") and receipt.get("proposalId") == record["proposalId"]:
-            outcome = receipt.get("outcome")
-            if outcome in ("applied", "partial", "noop", "refused"):
-                record = {**record, "outcome": outcome, "notice": _NOTICES[outcome]}
+        receipt = canvas.get("lastWrite") if isinstance(canvas, dict) else None
+        outcome = receipt.get("outcome") if isinstance(receipt, dict) else None
+        matched = (
+            isinstance(receipt, dict) and record.get("proposalId") and receipt.get("proposalId") == record["proposalId"] and outcome in _PAGE_RECEIPTS
+        )
+        if matched:
+            record = {**record, "outcome": outcome, "notice": _NOTICES[outcome], "pageReceipt": outcome}
+        else:
+            # 没有页面回执时仍是 prepared，不把它当成失败去 retry，也不升级成已写入。
+            record = {**record, "pageReceipt": "absent"}
     return "上一轮结构化结果：\n" + json.dumps(record, ensure_ascii=False)
 
 
@@ -486,7 +575,11 @@ def gate_analysis_tool_plan(plan, *, message: str, available_names: set[str], sc
         return plan.model_copy(update={"steps": steps[:max_steps]})
 
     if intent not in {"build", "revise"}:
-        blocked = CANVAS_WRITE_TOOLS if intent == "add_datasource" else CANVAS_WRITE_TOOLS | {ORIGIN_TOOL}
+        blocked = set(CANVAS_WRITE_TOOLS)
+        if intent != "add_datasource":
+            blocked.add(ORIGIN_TOOL)
+        if intent == "unsupported":
+            blocked.add(SEARCH_TOOL)
         kept = _without_tools(plan, blocked)
         if intent == "catalog" and SEARCH_TOOL in available_names and SEARCH_TOOL not in planned:
             kept.insert(0, ToolExecutionStep(objective="检索当前组织可见的数据源目录", tools=[SEARCH_TOOL]))
@@ -497,9 +590,10 @@ def gate_analysis_tool_plan(plan, *, message: str, available_names: set[str], sc
     prepare_tool = SCREEN_PREPARE_TOOL if screen_canvas else DASHBOARD_PREPARE_TOOL
     objective = _SCREEN_PREPARE_OBJECTIVE if screen_canvas else _DASHBOARD_PREPARE_OBJECTIVE
     prepare = ToolExecutionStep(objective=objective, tools=[prepare_tool])
-    # 已经说清的修改只走当前画布的方案工具。换数据源仍允许先检索。
-    direct = intent == "revise" and "数据源" not in _NEGATED_RE.sub("", instruction)
-    kept = _without_tools(plan, ANALYSIS_TOOLS if direct else CANVAS_WRITE_TOOLS)
-    if prepare_tool in available_names and (direct or planned & (CANVAS_WRITE_TOOLS | {SEARCH_TOOL})):
+    # 说清了唯一目标的修改只留当前画布方案。换数据源、多目标或没写清时可以检索，并保留已有提问。
+    settled = intent == "revise" and _settled_revise(instruction)
+    blocked = set(ANALYSIS_TOOLS | {CHOICE_TOOL}) if settled else set(CANVAS_WRITE_TOOLS)
+    kept = _without_tools(plan, blocked)
+    if prepare_tool in available_names and (settled or planned & (CANVAS_WRITE_TOOLS | {SEARCH_TOOL})):
         kept.append(prepare)
     return finish(kept)

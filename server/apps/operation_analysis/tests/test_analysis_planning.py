@@ -43,6 +43,9 @@ async def _replay(message, *steps, names=ANALYSIS, extra=None, max_steps=4):
         "不要删除 CPU 组件",
         "能不能告诉我如何设置大屏背景",
         "不要新增一个 MySQL 数据源",
+        "不要改，先解释一下当前筛选",
+        "不要创建仪表盘",
+        "不要创建仪表盘，只看数据源目录",
     ],
 )
 async def test_read_only_does_not_prepare_a_canvas_or_acquire_a_source(message):
@@ -50,10 +53,11 @@ async def test_read_only_does_not_prepare_a_canvas_or_acquire_a_source(message):
     assert await _replay(message, [SEARCH], [DASHBOARD, ORIGIN]) == [[SEARCH]]
 
 
-@pytest.mark.parametrize("message", ["帮我导出这张仪表盘", "生成一份报表", "做一张网络拓扑"])
+@pytest.mark.parametrize("message", ["帮我导出这张仪表盘", "生成一份报表", "做一张网络拓扑", "创建报表给我看看", "做一份报表"])
 async def test_unsupported_request_does_not_prepare_a_canvas(message):
     assert classify_analysis_turn(message) == "unsupported"
     assert await _replay(message, [SCREEN, ORIGIN]) == []
+    assert await _replay(message, [SEARCH], [DASHBOARD]) == []
 
 
 @pytest.mark.parametrize("message", ["把 CPU 标题改成故障", "把高度改成20", "只改标题为故障，不要修改数据源", "把主机改成柱状图", "把筛选改成今天"])
@@ -61,6 +65,19 @@ async def test_unsupported_request_does_not_prepare_a_canvas(message):
 async def test_simple_edit_plan_is_independent_of_candidate(message, canvas, expected):
     for candidate in ([], [[SEARCH]], [[DASHBOARD]], [[SCREEN]], [[SEARCH, SCREEN, DASHBOARD]]):
         assert await _replay(message, *candidate, extra=canvas) == [[expected]]
+
+
+async def test_new_chart_is_a_build_and_can_search_before_prepare():
+    assert classify_analysis_turn("新建一个 CPU 折线图") == "build"
+    canvas = {"dashboard_canvas": {"dashboardId": 7}}
+    assert await _replay("新建一个 CPU 折线图", [SEARCH], extra=canvas) == [[SEARCH], [DASHBOARD]]
+
+
+async def test_settled_revise_collapses_to_the_current_canvas_tool():
+    canvas = {"dashboard_canvas": {"dashboardId": 7}}
+    assert await _replay("把 CPU 标题改成故障", [SEARCH, ASK], [SCREEN], extra=canvas) == [[DASHBOARD]]
+    assert await _replay("柱状图开启叠加", [SEARCH, ASK], extra=canvas) == [[SEARCH, ASK], [DASHBOARD]]
+    assert await _replay("把 CPU 和内存的标题都改成故障", [ASK], [DASHBOARD], extra=canvas) == [[ASK], [DASHBOARD]]
 
 
 async def test_datasource_revision_can_still_search_before_prepare():
