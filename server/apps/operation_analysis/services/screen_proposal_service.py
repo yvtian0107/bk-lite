@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 SCHEMA_VERSION = "1.0"
 ROW_SCROLL_CHARTS = frozenset({"table", "topN", "eventTable", "cardList", "multiValue"})
@@ -126,6 +127,9 @@ def screen_canvas_from_page_context(page_context) -> dict | None:
     canvas = {"screenId": screen_id, "mode": mode, "items": items}
     if isinstance(compact, dict) and str(compact.get("screenId")) == str(screen_id) and isinstance(compact.get("lastWrite"), dict):
         canvas["lastWrite"] = compact["lastWrite"]
+    selected = compact.get("selectedItemId") if isinstance(compact, dict) else None
+    if isinstance(selected, str) and selected:
+        canvas["selectedId"] = selected
     return canvas
 
 
@@ -249,7 +253,19 @@ def _geometry_item(item: dict, chart: str) -> dict:
     return prepared
 
 
-def _prepare_data_widget(item: dict, chart: str, briefs, kept: bool, skips: list) -> dict | None:
+def _dashboard_widget(stored: dict | None, ident: str) -> dict | None:
+    if not isinstance(stored, dict):
+        return None
+    config = stored.get("valueConfig") if isinstance(stored.get("valueConfig"), dict) else {}
+    widget = {"i": stored.get("id") or ident, "name": stored.get("title") or stored.get("name") or ""}
+    if config:
+        widget["valueConfig"] = config
+    return widget
+
+
+def _prepare_data_widget(
+    item: dict, chart: str, briefs, kept: bool, skips: list, *, utterance: str = "", option_rows=None, stored: dict | None = None
+) -> dict | None:
     from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal
 
     config = dict(item.get("valueConfig") or {})
@@ -257,6 +273,8 @@ def _prepare_data_widget(item: dict, chart: str, briefs, kept: bool, skips: list
     cleaned = {key: value for key, value in config.items() if key not in SCROLL_KEYS}
     cleaned["chartType"] = chart
     ident = item.get("id") or "screen-widget"
+    existing = _dashboard_widget(stored, ident)
+    canvas = {"widgets": [existing]} if existing else None
     prepared = prepare_dashboard_proposal(
         {
             "schemaVersion": SCHEMA_VERSION,
@@ -269,16 +287,25 @@ def _prepare_data_widget(item: dict, chart: str, briefs, kept: bool, skips: list
             ],
         },
         briefs,
+        option_rows=option_rows,
+        utterance=utterance,
+        canvas=canvas,
     )
     if not isinstance(prepared, dict) or prepared.get("ok") is not True:
-        skips.append(
-            _skip(
-                item,
-                "screen-widget-rejected",
-                kept=kept,
-                detail=str((prepared or {}).get("reason") or "rejected"),
-            )
+        pending = (prepared or {}).get("pending") if isinstance(prepared, dict) else None
+        required = (
+            isinstance(pending, list) and pending and all(isinstance(entry, dict) and entry.get("reason") == "required_param" for entry in pending)
         )
+        reason = "param-required" if required else "screen-widget-rejected"
+        skip = _skip(item, reason, kept=kept, detail=str((prepared or {}).get("reason") or "rejected"))
+        if required:
+            skip["missing"] = [entry.get("name") for entry in pending if entry.get("name")]
+            choices = next((entry.get("choices") for entry in pending if entry.get("choices")), None)
+            if choices:
+                skip["choices"] = choices
+        if isinstance(pending, list) and pending:
+            skip["pending"] = pending
+        skips.append(skip)
         if kept and any(key in item for key in GEOMETRY_KEYS):
             return _geometry_item(item, chart)
         return None
@@ -302,7 +329,10 @@ def _prepare_data_widget(item: dict, chart: str, briefs, kept: bool, skips: list
     return result
 
 
-def _prepare_item(item: dict, canvas_items: list[dict], briefs, skips: list) -> dict | None:
+_AGAIN_RE = re.compile(r"再加|再来|另外加|再新增|再建")
+
+
+def _prepare_item(item: dict, canvas_items: list[dict], briefs, skips: list, *, utterance: str = "", option_rows=None) -> dict | None:
     if not isinstance(item, dict):
         skips.append({"reason": "screen-chrome-invalid", "kept": False})
         return None
@@ -315,6 +345,16 @@ def _prepare_item(item: dict, canvas_items: list[dict], briefs, skips: list) -> 
     item = retargeted
     stored = _stored_item(item, canvas_items)
     kept = stored is not None
+    title = str(item.get("title") or item.get("name") or "").strip()
+    if (
+        stored is None
+        and item.get("removed") is not True
+        and title
+        and not _AGAIN_RE.search(utterance or "")
+        and any(str(existing.get("title") or existing.get("name") or "").strip() == title for existing in canvas_items)
+    ):
+        skips.append(_skip(item, "duplicate-widget", kept=False))
+        return None
     if item.get("removed") is True:
         if not kept:
             skips.append(_skip(item, "screen-target-unknown", kept=False))
@@ -330,7 +370,7 @@ def _prepare_item(item: dict, canvas_items: list[dict], briefs, skips: list) -> 
     config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
     touches_data = any(key in config for key in _DATA_KEYS) or (not kept and chart)
     if kind in {"", "widget"} and chart and touches_data:
-        return _prepare_data_widget(item, chart, briefs, kept, skips)
+        return _prepare_data_widget(item, chart, briefs, kept, skips, utterance=utterance, option_rows=option_rows, stored=stored)
     if kind in {"", "widget"} and chart and _scroll_request(config):
         if chart not in ROW_SCROLL_CHARTS:
             skips.append(_skip(item, "screen-scroll-unsupported", kept=kept))
@@ -439,9 +479,8 @@ def screen_target_matches(requested, canvas: dict) -> bool:
     return text == str(screen_id) or text == f"screen_{screen_id}"
 
 
-def prepare_screen_proposal(proposal: dict, briefs: list[dict], canvas=None, utterance: str = "") -> dict:
+def prepare_screen_proposal(proposal: dict, briefs: list[dict], canvas=None, utterance: str = "", option_rows=None) -> dict:
     """校验大屏方案。写不进去的条目记入 skipped，其余留下。"""
-    del utterance
     if not isinstance(canvas, dict):
         return {"ok": False, "reason": "screen_missing", "pending": []}
     if canvas.get("mode") in {"share", "playback"}:
@@ -458,7 +497,7 @@ def prepare_screen_proposal(proposal: dict, briefs: list[dict], canvas=None, utt
         skips.append({"reason": "screen-no-groups", "kept": False})
     items = []
     for raw in proposal.get("items") or []:
-        prepared = _prepare_item(raw, canvas_items, briefs, skips)
+        prepared = _prepare_item(raw, canvas_items, briefs, skips, utterance=utterance, option_rows=option_rows)
         if prepared:
             items.append(prepared)
     finished = {"schemaVersion": SCHEMA_VERSION, "screenId": canvas.get("screenId")}

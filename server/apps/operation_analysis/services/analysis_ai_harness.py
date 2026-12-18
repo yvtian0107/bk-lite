@@ -16,7 +16,8 @@ from apps.core.logger import operation_analysis_logger as logger
 TOOL_SAMPLING_TEMPERATURE = 0.2
 TURN_CACHE_TTL = 12 * 60 * 60
 
-INTENTS = ("read_only", "clarify", "catalog", "build", "revise", "add_datasource", "unsupported")
+INTENTS = ("read_only", "clarify", "catalog", "build", "revise", "redesign", "add_datasource", "unsupported")
+WRITE_INTENTS = frozenset({"build", "revise", "redesign"})
 REVIEW_STATES = ("checked", "unchecked", "advisory", "not_requested")
 
 DASHBOARD_PREPARE_TOOL = "prepare_dashboard_proposal"
@@ -29,7 +30,9 @@ ANALYSIS_TOOLS = CANVAS_WRITE_TOOLS | {SEARCH_TOOL, ORIGIN_TOOL}
 
 DASHBOARD_GRID_CONTRACT = "画布 24 列，同一行宽度之和不得超过 24。"
 SCREEN_GEOMETRY_CONTRACT = "位置和大小是画布像素 x、y、w、h。"
-INTENT_TOOL_RULE = "检索之后是否调用方案工具由本轮意图决定：只有搭建或修改已有内容才调用方案工具；" "询问、只看目录、数据源还没保存、以及不支持的能力都不要调用。" "不要为了补方案去掉 request_user_choice。"
+INTENT_TOOL_RULE = (
+    "检索之后是否调用方案工具由本轮意图决定：只有搭建、修改或已授权的重新设计才调用当前画布的方案工具；" "询问、否定、取消、只看目录、数据源还没保存，以及不支持的能力都不要调用。" "已经说清要展示的内容时不要把选指标交回用户。只有目标不唯一，或统计口径会改变结果时，才保留提问。"
+)
 
 DASHBOARD_TOP_LEVEL = frozenset(
     {
@@ -132,6 +135,9 @@ REASON_ACTIONS = {
     "component-switch-extra": "skip",
     "component-switch-control": "skip",
     "group-unmatched": "skip",
+    "legend_follows_data": "skip",
+    "duplicate-widget": "skip",
+    "param-required": "ask_user",
 }
 
 _SKIP_NOTICES = {
@@ -191,6 +197,9 @@ _NOTICES = {
     "pending": "还有必填项没写上，向用户询问缺的那几项。",
     "awaiting_choice": "指定的来源有多条对得上。先列出名称和查询，等用户选定，选定前不要写入画布。",
     "instruction_unclear": "这句话有多种解法。先问清要哪一种，不要猜。",
+    "legend_follows_data": "折线图和饼图的图例由数据系列决定，没有单独的开关。不要写 showLegend，也不要说已经关掉图例。",
+    "duplicate-widget": "画布上已经有同名组件，没有再新增一份。",
+    "param-required": "这一项还缺必填参数，其它已经交给页面的项不要再新增。",
     "param_value_rejected": "用户说的值不在可选项里。向用户说明，并把可选项列出来。",
     "dashboard_locked": "分享页、首页、轮播和订阅渲染不能改这张仪表盘。",
     "screen_locked": "分享页和轮播播放不能改这张大屏。",
@@ -213,12 +222,21 @@ _VAGUE_EDIT_RE = re.compile(r"^(?:请|帮我|麻烦)?(?:把)?(?:那个|这个|�
 _QUESTION_RE = re.compile(r"怎么|如何|多少|几个|哪些|什么|为什么|能否|是否|[?？]|(?:吗|呢)[。！!]*$|只(?:想)?(?:看|问|告诉|解释|查询)|^(?:请)?(?:查看|查询|介绍|解释|告诉我)|(?:解释|说明|介绍)一下")
 _NEGATED_RE = re.compile(r"(?:不要|不想|无需|禁止|不用|先别|别|不允许|不[改动删])[^，,。；;！!？?\n]*")
 _CANVAS_RE = re.compile(r"仪表盘|大屏|看板|图表|组件|画布|数据源|搭盘")
-_CANVAS_EDIT_RE = re.compile(r"图例|叠加|分组|高度|宽度|列宽|背景|滚动|标题|筛选|小数|阈值|单位|换算|颜色|主题|换掉|替换|右轴")
+_CANVAS_EDIT_RE = re.compile(r"图例|叠加|分组|高度|宽度|列宽|背景|滚动|标题|筛选|小数|阈值|单位|换算|颜色|主题|换掉|替换|右轴|大一点|放大|调大|缩小")
 _SETTLED_REVISE_RE = re.compile(
     r"(?:标题|名字|名称).{0,8}(?:改成|改为|换成|设为|写成|为)\s*\S|(?:高|宽)度?.{0,8}\d+|(?:改成|改为|换成|设为)\s*(?:柱状图|柱形图|折线图|饼图|环形图|表格|指标卡)|筛选.{0,8}(?:改成|改为|换成|设为|为)\s*\S"
 )
 _MULTI_SUBJECT_RE = re.compile(r"(?:和|与|、).{0,16}(?:的)?(?:标题|高度|宽度|名字|名称|图)")
 _NAMED_CLAUSE_RE = re.compile(r"把\s*.{1,24}?的")
+_CANCEL_RE = re.compile(r"^(?:请|帮我|那|先)?(?:停止|取消|算了|停下|不要了|先别动)(?:吧|啊|了)?[。！!]*$")
+_REDESIGN_RE = re.compile(r"重新设计|改版|换一种风格|更适合.{0,12}汇报")
+_PRODUCE_RE = re.compile(r"(?:帮我|请|麻烦|给(?:我)?)?(?:做|搭建|配置|制作|新建|创建|添加|增加|加)(?:一)?(?:个|张|份)?")
+_DELIVERABLE_RE = re.compile(r"概览|总览|分布|趋势|总数|数量|占比|排行|清单|明细|组件|图表|卡片|指标|大屏|仪表盘|看板")
+_BARE_MEASURE_RE = re.compile(r"数量|总数|计数")
+_MEASURE_QUALIFIER_RE = re.compile(r"未恢复|已恢复|启用|停用|按[\u4e00-\u9fffA-Za-z0-9]{1,12}(?:分组|统计)|最近|今天|本月|本周|新增|净增|增长")
+_CLAUSE_SPLIT_RE = re.compile(r"[、，,]|以及|(?<=[\u4e00-\u9fff])和(?=[\u4e00-\u9fff])")
+_REQUIREMENT_MARK_RE = re.compile(r"总数|数量|分布|趋势|占比|排行|清单|明细")
+_GENERIC_REQUIREMENT_RE = re.compile(r"资源|数据|展示|当前|一个|近一|个月|各|的|了")
 _ENVELOPE_ITEM_RE = ("children", "row", "panels")
 _PAGE_RECEIPTS = frozenset({"applied", "partial", "noop", "refused"})
 
@@ -253,20 +271,162 @@ def _classify_positive(positive: str, utterance: str) -> str:
         return "build"
     if kind != "none" or _CANVAS_EDIT_RE.search(positive):
         return "revise"
+    if _REDESIGN_RE.search(positive):
+        return "redesign"
+    if _PRODUCE_RE.search(positive) and _DELIVERABLE_RE.search(positive):
+        return "build"
     if positive != utterance and _NEGATED_RE.search(utterance):
         return "read_only"
     return "none"
 
 
-def classify_analysis_turn(message: str) -> str:
+def classify_analysis_turn(message: str, *, on_canvas: bool = False) -> str:
     """只根据用户原话判断本轮允许的操作，页面数据不授予写权限。"""
     utterance = analysis_instruction(message)
     if not utterance:
         return "none"
+    if _CANCEL_RE.match(utterance.strip()):
+        return "read_only"
     positive = _positive_clause(utterance)
     if not positive:
         return "read_only"
-    return _classify_positive(positive, utterance)
+    intent = _classify_positive(positive, utterance)
+    if intent == "none" and on_canvas and _REDESIGN_RE.search(positive):
+        return "redesign"
+    if intent == "none" and on_canvas and _PRODUCE_RE.search(positive) and _DELIVERABLE_RE.search(positive):
+        return "build"
+    return intent
+
+
+def _specific_requirements(utterance: str) -> list[str]:
+    pieces = [piece.strip() for piece in _CLAUSE_SPLIT_RE.split(analysis_instruction(utterance)) if piece.strip()]
+    marked = [piece for piece in pieces if _REQUIREMENT_MARK_RE.search(piece)]
+    return marked or [piece for piece in pieces if _DELIVERABLE_RE.search(piece)]
+
+
+def _drop_unsolicited_choice(intent: str, instruction: str) -> bool:
+    """已经授权自主完成，或要求本身写清了口径时，不再保留模型附带的追问。"""
+    if intent not in WRITE_INTENTS:
+        return False
+    if intent == "redesign":
+        return True
+    text = _positive_clause(instruction)
+    specific = _specific_requirements(text)
+    if len(specific) >= 2:
+        return True
+    if _MEASURE_QUALIFIER_RE.search(text):
+        return True
+    if _PRODUCE_RE.search(text) and re.search(r"概览|总览", text) and not _BARE_MEASURE_RE.search(text):
+        return True
+    return False
+
+
+def _canvas_switched(prior: dict, canvas: dict | None, surface: str | None) -> bool:
+    if surface and prior.get("surface") and surface != prior.get("surface"):
+        return True
+    target = prior.get("targetId")
+    if target is None or not isinstance(canvas, dict) or not surface:
+        return False
+    current = canvas.get(f"{surface}Id")
+    return current is not None and str(current) != str(target)
+
+
+def resolve_analysis_turn(
+    message: str,
+    *,
+    on_canvas: bool = False,
+    prior: dict | None = None,
+    canvas: dict | None = None,
+    surface: str | None = None,
+) -> dict:
+    """规划、工具和写范围共用这一份判断。短回答续接原任务，取消和换画布不继承写权限。"""
+    utterance = analysis_instruction(message)
+    if _CANCEL_RE.match(utterance.strip()) or (utterance and not _positive_clause(utterance)):
+        return {"intent": "read_only", "instruction": utterance, "delta": utterance, "continued": False}
+    remembered = prior if isinstance(prior, dict) else None
+    if remembered and _canvas_switched(remembered, canvas, surface):
+        remembered = None
+    intent = classify_analysis_turn(message, on_canvas=on_canvas)
+    can_continue = (
+        remembered
+        and remembered.get("intent") in WRITE_INTENTS
+        and remembered.get("instruction")
+        and remembered.get("awaiting")
+        and intent in {"none", "clarify"}
+        and not _PRODUCE_RE.search(utterance)
+        and not _CANVAS_EDIT_RE.search(utterance)
+        and len(utterance) <= 48
+    )
+    if can_continue:
+        instruction = f"{remembered['instruction']}\n{utterance}".strip()
+        return {"intent": remembered["intent"], "instruction": instruction, "delta": utterance, "continued": True, "prior": remembered}
+    return {"intent": intent, "instruction": utterance, "delta": utterance, "continued": False}
+
+
+def scope_utterance(resolved: dict, canvas: dict | None) -> str:
+    """续接时，原目标已经在画布上就只核对新的一句；还没写上时仍按完整任务授权。"""
+    if not resolved.get("continued"):
+        return str(resolved.get("instruction") or "")
+    prior = resolved.get("prior") if isinstance(resolved.get("prior"), dict) else {}
+    focus = [item for item in prior.get("focusIds") or [] if isinstance(item, str)]
+    stored = set()
+    if isinstance(canvas, dict):
+        for item in (canvas.get("items") or []) + (canvas.get("widgets") or []):
+            if isinstance(item, dict):
+                ident = item.get("id") or item.get("i")
+                if isinstance(ident, str):
+                    stored.add(ident)
+    if prior.get("gaps"):
+        return str(resolved.get("instruction") or "")
+    if focus and all(item in stored for item in focus):
+        return str(resolved.get("delta") or "")
+    if stored and not focus:
+        return str(resolved.get("delta") or "")
+    return str(resolved.get("instruction") or "")
+
+
+def _content_tokens(text: str) -> set[str]:
+    tokens = set()
+    compact = re.sub(r"[\s，。！？、的了]", "", str(text or ""))
+    for index in range(len(compact) - 1):
+        token = compact[index : index + 2]
+        if _GENERIC_REQUIREMENT_RE.fullmatch(token) or _REQUIREMENT_MARK_RE.fullmatch(token):
+            continue
+        if token in {"一个月", "近一", "资源", "数据", "展示", "当前", "各业"}:
+            continue
+        tokens.add(token)
+    return tokens
+
+
+def unmet_requirements(utterance: str, items: list) -> list[str]:
+    """从原话的各项要求核对结果。一个组件可以覆盖多项，只数图表不算完成。"""
+    clauses = [clause for clause in _specific_requirements(utterance) if _REQUIREMENT_MARK_RE.search(clause)]
+    if not clauses:
+        return []
+    widgets = [item for item in items or [] if isinstance(item, dict) and item.get("removed") is not True]
+    missing = []
+    for clause in clauses:
+        tokens = _content_tokens(clause)
+        covered = False
+        for item in widgets:
+            title = str(item.get("name") or item.get("title") or "")
+            if tokens and not any(token in title for token in tokens):
+                continue
+            if not tokens:
+                chart = str(item.get("chartType") or (item.get("valueConfig") or {}).get("chartType") or "")
+                if "分布" in clause and chart not in {"pie", "bar", "topN"}:
+                    continue
+                if re.search(r"趋势|增长", clause) and chart not in {"line", "bar"}:
+                    continue
+            if "分布" in clause and "费用" in title and "费用" not in clause:
+                continue
+            if re.search(r"增长|新增|净增", clause) and "变更" in title and not re.search(r"新增|增长|净增", title):
+                continue
+            covered = True
+            break
+        if not covered:
+            missing.append(clause)
+    return missing
 
 
 def _settled_revise(instruction: str) -> bool:
@@ -284,9 +444,12 @@ def is_analysis_task(message: str, available_names: set[str], extra: dict) -> bo
     if not available_names & ANALYSIS_TOOLS:
         return False
     text = analysis_instruction(message)
+    on_canvas = any(isinstance(extra.get(key), dict) for key in ("dashboard_canvas", "screen_canvas"))
+    intent = classify_analysis_turn(message, on_canvas=on_canvas)
+    if intent in WRITE_INTENTS or intent in {"clarify", "catalog", "add_datasource", "unsupported"}:
+        return True
     if _CANVAS_RE.search(text):
         return True
-    on_canvas = any(isinstance(extra.get(key), dict) for key in ("dashboard_canvas", "screen_canvas"))
     return on_canvas and bool(_CANVAS_EDIT_RE.search(text) or _VAGUE_EDIT_RE.fullmatch(text))
 
 
@@ -486,6 +649,10 @@ def build_turn_record(
     skips: list | None = None,
     fields: list | None = None,
     advisory: list | None = None,
+    instruction: str = "",
+    awaiting: bool = False,
+    focus_ids: list | None = None,
+    gaps: list | None = None,
 ) -> dict:
     entries = []
     for reason in reasons or []:
@@ -537,6 +704,15 @@ def build_turn_record(
     }
     if temperature in {"lowered", "unchanged"}:
         record["temperature"] = temperature
+    if instruction:
+        record["instruction"] = instruction
+    if awaiting:
+        record["awaiting"] = True
+    focus = [item for item in focus_ids or [] if isinstance(item, str) and item]
+    if focus:
+        record["focusIds"] = focus
+    if gaps:
+        record["gaps"] = list(gaps)
     return record
 
 
@@ -557,16 +733,34 @@ def _without_tools(plan, blocked: set[str]):
     return steps
 
 
-def gate_analysis_tool_plan(plan, *, message: str, available_names: set[str], screen_canvas: bool, max_steps: int, on_canvas: bool = False):
-    """只收敛运营分析步骤。追问优先于写入，未授权当前画布工具时不切换画布。"""
+def gate_analysis_tool_plan(
+    plan,
+    *,
+    message: str,
+    available_names: set[str],
+    screen_canvas: bool,
+    max_steps: int,
+    on_canvas: bool = False,
+    prior: dict | None = None,
+    canvas: dict | None = None,
+    surface: str | None = None,
+):
+    """只收敛运营分析步骤。写权限来自同一份意图判断，未授权时不切换画布。"""
     from apps.opspilot.metis.llm.agent.tool_execution_planner import _DASHBOARD_PREPARE_OBJECTIVE, _SCREEN_PREPARE_OBJECTIVE, ToolExecutionStep
 
     planned = _step_tools(plan.steps)
     if not available_names & ANALYSIS_TOOLS or (planned - {CHOICE_TOOL} and not planned & ANALYSIS_TOOLS):
         return plan
-    intent = classify_analysis_turn(message)
-    instruction = analysis_instruction(message)
-    if not planned & ANALYSIS_TOOLS:
+    resolved = resolve_analysis_turn(
+        message,
+        on_canvas=on_canvas or screen_canvas,
+        prior=prior,
+        canvas=canvas,
+        surface=surface or ("screen" if screen_canvas else "dashboard"),
+    )
+    intent = resolved["intent"]
+    instruction = resolved["instruction"]
+    if not planned & ANALYSIS_TOOLS and not resolved["continued"]:
         mixed = available_names - ANALYSIS_TOOLS - {CHOICE_TOOL}
         if intent == "none" or (mixed and not (on_canvas or screen_canvas or _CANVAS_RE.search(instruction))):
             return plan
@@ -574,26 +768,33 @@ def gate_analysis_tool_plan(plan, *, message: str, available_names: set[str], sc
     def finish(steps):
         return plan.model_copy(update={"steps": steps[:max_steps]})
 
-    if intent not in {"build", "revise"}:
+    if intent not in WRITE_INTENTS:
         blocked = set(CANVAS_WRITE_TOOLS)
         if intent != "add_datasource":
             blocked.add(ORIGIN_TOOL)
         if intent == "unsupported":
             blocked.add(SEARCH_TOOL)
         kept = _without_tools(plan, blocked)
+        if intent == "none" and not _DELIVERABLE_RE.search(instruction) and not _CANVAS_RE.search(instruction):
+            return finish(kept)
         if intent == "catalog" and SEARCH_TOOL in available_names and SEARCH_TOOL not in planned:
             kept.insert(0, ToolExecutionStep(objective="检索当前组织可见的数据源目录", tools=[SEARCH_TOOL]))
-        if intent in {"clarify", "none"} and CHOICE_TOOL in available_names and CHOICE_TOOL not in planned:
+        if intent in {"clarify", "none"} and CHOICE_TOOL in available_names and CHOICE_TOOL not in {tool for step in kept for tool in step.tools}:
             kept = kept[: max_steps - 1] + [ToolExecutionStep(objective="问清要改哪一项、改成什么，不要直接写画布", tools=[CHOICE_TOOL])]
         return finish(kept)
 
     prepare_tool = SCREEN_PREPARE_TOOL if screen_canvas else DASHBOARD_PREPARE_TOOL
     objective = _SCREEN_PREPARE_OBJECTIVE if screen_canvas else _DASHBOARD_PREPARE_OBJECTIVE
     prepare = ToolExecutionStep(objective=objective, tools=[prepare_tool])
-    # 说清了唯一目标的修改只留当前画布方案。换数据源、多目标或没写清时可以检索，并保留已有提问。
-    settled = intent == "revise" and _settled_revise(instruction)
+    settled = intent == "revise" and _settled_revise(resolved["delta"] if resolved["continued"] else instruction)
     blocked = set(ANALYSIS_TOOLS | {CHOICE_TOOL}) if settled else set(CANVAS_WRITE_TOOLS)
+    if _drop_unsolicited_choice(intent, instruction):
+        blocked.add(CHOICE_TOOL)
     kept = _without_tools(plan, blocked)
-    if prepare_tool in available_names and (settled or planned & (CANVAS_WRITE_TOOLS | {SEARCH_TOOL})):
+    choice_kept = CHOICE_TOOL in {tool for step in kept for tool in step.tools}
+    write_planned = bool(planned & (CANVAS_WRITE_TOOLS | {SEARCH_TOOL}))
+    # 只拦住「还没说清口径的新增」。已经点名的修改仍可带着模型原有的问题进入方案工具。
+    wait_for_measure = choice_kept and intent == "build" and not _drop_unsolicited_choice(intent, instruction)
+    if prepare_tool in available_names and (settled or resolved["continued"] or intent == "redesign" or (write_planned and not wait_for_measure)):
         kept.append(prepare)
     return finish(kept)

@@ -101,7 +101,7 @@ def test_intent_gates_tools_and_keeps_the_question():
         screen_canvas=False,
         max_steps=4,
     )
-    assert _tools(build) == [["search_data_sources", "request_user_choice"], ["prepare_dashboard_proposal"]]
+    assert _tools(build) == [["search_data_sources"], ["prepare_dashboard_proposal"]]
 
     revise = gate_analysis_tool_plan(
         _plan([("检索", ["search_data_sources"])]),
@@ -233,7 +233,7 @@ def test_every_known_reason_has_one_follow_up_and_a_sentence_without_the_code():
     assert "temperature" not in record["notice"]
     assert "dashboard_locked" not in record["notice"]
     skip_notices = {reason: notice_for(reason) for reason, action in REASON_ACTIONS.items() if action == "skip"}
-    assert len(skip_notices) == 30
+    assert len(skip_notices) == 32
     assert len(set(skip_notices.values())) == len(skip_notices)
     assert all("请查看跳过原因" not in text for text in skip_notices.values())
 

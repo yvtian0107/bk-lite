@@ -476,6 +476,118 @@ def _accepted_chart_types(raw) -> set[str] | None:
     return accepted or None
 
 
+def _demand_profile(text: str) -> dict:
+    """从一项需求判断计数、分布、增长，不把来源名称写死。"""
+    compact = str(text or "")
+    return {
+        "count": bool(re.search(r"总数|数量|计数|多少", compact)) and not re.search(r"分布|占比|构成", compact),
+        "distribution": bool(re.search(r"分布|占比|构成", compact)),
+        "grouped": bool(re.search(r"各|业务|分类|分组", compact)),
+        "relation": bool(re.search(r"关联|一跳", compact)),
+        "growth": bool(re.search(r"增长|新增|净增", compact)),
+        "trend": bool(re.search(r"趋势|走势", compact)),
+        "cost": bool(re.search(r"费用|成本|金额", compact)),
+    }
+
+
+def _source_profile(brief: dict) -> dict:
+    charts = set(brief.get("chart_type") or [])
+    blob = " ".join(
+        [
+            str(brief.get("name") or ""),
+            str(brief.get("desc") or ""),
+            " ".join(str(item) for item in charts),
+        ]
+    )
+    combined_changes = bool(re.search(r"新增、修改|修改和删除", blob))
+    return {
+        "count": bool(charts & {"single", "gauge"}) and bool(re.search(r"实例数|计数|总数|留空时是", blob)),
+        "distribution": bool(charts & {"pie", "bar", "topN", "multiValue"}) and bool(re.search(r"分布|分类|分组|类型|占比", blob)),
+        "cost": bool(re.search(r"费用|成本|金额", blob)),
+        "growth": bool(re.search(r"新增|增长|净增", blob)) and not combined_changes,
+        "all_changes": combined_changes,
+        "relation": bool(re.search(r"关联|一跳", blob)),
+        "trend": bool(charts & {"line", "bar"}),
+    }
+
+
+def _fit_adjustment(demand: dict, source: dict) -> int:
+    score = 0
+    if demand["count"] and source["count"]:
+        score += 36
+    if demand["count"] and source["cost"] and not demand["cost"]:
+        score -= 48
+    if demand["count"] and source["distribution"] and not demand["grouped"] and not demand["distribution"]:
+        score -= 12
+    if demand["count"] and source["relation"] and not demand["relation"]:
+        score -= 24
+    if demand["grouped"] and source["distribution"] and not source["cost"]:
+        score += 16
+    if demand["distribution"] and source["distribution"] and not source["cost"]:
+        score += 24
+    if demand["distribution"] and source["cost"] and not demand["cost"]:
+        score -= 48
+    if demand["growth"] and source["growth"]:
+        score += 28
+    if demand["growth"] and not source["growth"]:
+        score -= 36
+    if demand["growth"] and source["all_changes"]:
+        score -= 40
+    if demand["trend"] and source["trend"] and not demand["growth"]:
+        score += 8
+    return score
+
+
+def _named_group(text: str) -> str:
+    """「各业务数量」里的业务是统计维度。资源、实例这种泛称不是。"""
+    match = re.search(r"(?:各|每个|按)([\u4e00-\u9fff]{2,6}?)(?:的)?(?:资源|实例|数量|总数|计数)", str(text or ""))
+    if not match:
+        return ""
+    word = match.group(1)
+    if word in {"资源", "实例", "数据", "当前"}:
+        return ""
+    return word
+
+
+def _covers_named_group(brief: dict, word: str) -> bool:
+    name, _tags, field_names, body = _brief_search_text(brief)
+    return word in name or word in field_names or word in body
+
+
+def requirement_gap(utterance: str, briefs: list[dict]) -> str:
+    """口径会改变结果、又没有对应来源时，只指出这一项。"""
+    notes = []
+    word = _named_group(utterance)
+    if word and not any(isinstance(item, dict) and _covers_named_group(item, word) for item in briefs or []):
+        notes.append(f"按{word}统计这一项没有对应数据源，不能改用其它分类口径。")
+    demand = _demand_profile(utterance)
+    if demand["growth"] and not any(isinstance(item, dict) and _source_profile(item)["growth"] for item in briefs or []):
+        notes.append("增长或新增这一项没有只统计新增或净增的数据源。同时包含新增、修改和删除的变更趋势不能当成新增或净增。")
+    if not notes:
+        return ""
+    return "".join(notes) + "这些项说明缺口，其它项继续配置。"
+
+
+def _explore_count_source(ranked, briefs, demand, requested_domains, limit):
+    """计数需求的前几名里没有计数源时，用能力再找一条，不重复同一组条件。"""
+    if not demand["count"] or any(_source_profile(item)["count"] for _, item in ranked[:limit]):
+        return ranked
+    seen_ids = {item.get("id") for _, item in ranked}
+    best = None
+    for brief in briefs:
+        if brief.get("id") in seen_ids or not _source_profile(brief)["count"]:
+            continue
+        brief_domains = {_canonical_tag(item) for item in (brief.get("tags") or []) if _canonical_tag(item)}
+        if requested_domains and not (requested_domains & brief_domains):
+            continue
+        score = 36 + 24 * len(requested_domains & brief_domains)
+        if best is None or score > best[0]:
+            best = (score, brief)
+    if best is not None:
+        ranked.append(best)
+    return ranked
+
+
 def search_briefs(
     requirements: list[dict],
     briefs: list[dict],
@@ -492,6 +604,7 @@ def search_briefs(
         purpose = requirement.get("purpose") or "visualization"
         catalog = purpose == "catalog"
         query = _requirement_query(requirement)
+        demand = _demand_profile(query)
         needles = {item for item in _tokens(query) if item not in _GENERIC_QUERY_TOKENS}
         requested_domains = _requested_domains(requirement, briefs) if purpose in {"visualization", "catalog"} else set()
         if catalog or purpose != "visualization":
@@ -525,9 +638,10 @@ def search_briefs(
                     evidence_score += 2
                 elif needle in body:
                     evidence_score += 1
-            if evidence_score <= 0:
+            adjustment = _fit_adjustment(demand, _source_profile(brief))
+            if evidence_score + adjustment <= 0:
                 continue
-            score = evidence_score
+            score = evidence_score + adjustment
             if chart_types:
                 score += 3
             if overview:
@@ -540,6 +654,7 @@ def search_briefs(
                 )
                 score += min(number_fields, 6)
             ranked.append((score, brief))
+        ranked = _explore_count_source(ranked, briefs, demand, requested_domains, limit_per_requirement)
         if catalog and not ranked and not requested_domains:
             ranked = [(1, brief) for brief in briefs if isinstance(brief, dict)]
         ranked.sort(key=lambda item: (-item[0], item[1].get("id") or 0))
@@ -549,6 +664,9 @@ def search_briefs(
         else:
             cap = total_limit if catalog else limit_per_requirement
             picked = [brief for _, brief in ranked[:cap]]
+            named = _named_group(query)
+            if named:
+                picked = [brief for brief in picked if _covers_named_group(brief, named)]
         if pins:
             pinned_ids = {item.get("id") for item in pins}
             picked = pins + [item for item in picked if item.get("id") not in pinned_ids]
@@ -984,9 +1102,9 @@ def _editor_gaps(config: dict, chart_type: str) -> list[str]:
         "pie": _pie_gaps,
         "table": _table_gaps,
         "eventTable": _table_gaps,
-        "multiValue": lambda item: ["multiValue"]
-        if not _clean_text(item.get("multiValueLabelField")) or not _clean_text(item.get("multiValueValueField"))
-        else [],
+        "multiValue": lambda item: (
+            ["multiValue"] if not _clean_text(item.get("multiValueLabelField")) or not _clean_text(item.get("multiValueValueField")) else []
+        ),
         "eventTimeline": _timeline_gaps,
         "radar": _radar_gaps,
         "cardList": _card_list_gaps,
@@ -2020,6 +2138,50 @@ def _note_param_fill(fills, declared: dict, chosen: list, matched: bool, value, 
     )
 
 
+def _fill_open_upstream(name, by_name, declared_by_name, option_rows, utterance, fills, widget_id, index, seen):
+    """上游还空时，先查它自己不依赖未定参数的选项。用户点名且唯一才写入，查不到就不问下游。"""
+    if not isinstance(name, str) or name in seen or option_rows is None:
+        return None, None
+    current = by_name.get(name)
+    if not isinstance(current, dict):
+        return None, None
+    if not _empty_param_value(current.get("value")):
+        return current.get("value"), None
+    declared = declared_by_name.get(name) or {}
+    source = _declared_option_source(declared)
+    if source.get("type") != "dynamic":
+        return None, None
+    seen.add(name)
+    query = {}
+    for key, ref in _upstream_refs(source).items():
+        value, failure = _fill_open_upstream(ref, by_name, declared_by_name, option_rows, utterance, fills, widget_id, index, seen)
+        if failure or _empty_param_value(value):
+            return None, failure
+        query[key] = value
+    choices = _load_option_choices(source, query, option_rows) or []
+    if not choices:
+        return None, None
+    failure = _apply_user_decision(current, declared, choices, utterance, fills, widget_id, index)
+    if failure:
+        return None, failure
+    if _empty_param_value(current.get("value")):
+        _fill_from_choices_or_default(current, declared, choices, utterance, fills, widget_id)
+    if _empty_param_value(current.get("value")):
+        return None, None
+    return current.get("value"), None
+
+
+def _upstream_query_value(ref, by_name, declared_by_name, option_rows, utterance, fills, widget_id, index, seen):
+    upstream = by_name.get(ref)
+    value = upstream.get("value") if isinstance(upstream, dict) else None
+    if not _empty_param_value(value):
+        return value, None
+    declared = declared_by_name.get(ref) or {}
+    if declared.get("required") and declared.get("filterType") != "filter":
+        return None, "blocked"
+    return _fill_open_upstream(ref, by_name, declared_by_name, option_rows, utterance, fills, widget_id, index, seen)
+
+
 def _fill_required_dynamic_params(
     params: list,
     declared_by_name: dict,
@@ -2058,14 +2220,15 @@ def _fill_required_dynamic_params(
             source = _declared_option_source(declared)
             query = {}
             blocked = False
+            seen = set()
             for key, ref in _upstream_refs(source).items():
-                upstream = by_name.get(ref)
-                upstream_value = upstream.get("value") if isinstance(upstream, dict) else None
+                upstream_value, failure = _upstream_query_value(ref, by_name, declared_by_name, option_rows, utterance, fills, widget_id, index, seen)
+                if failure == "blocked":
+                    blocked = True
+                    break
+                if failure:
+                    return failure
                 if _empty_param_value(upstream_value):
-                    upstream_declared = declared_by_name.get(ref) or {}
-                    if upstream_declared.get("required") and upstream_declared.get("filterType") != "filter":
-                        blocked = True
-                        break
                     return _option_failure(index, param, missing_upstream=ref)
                 query[key] = upstream_value
             if blocked:
@@ -2095,7 +2258,9 @@ def _choices_from_rows(rows, value_field, label_field) -> list[dict]:
     return choices
 
 
-def _align_option_values(params: list, declared_by_name: dict, index: int, option_rows) -> dict | None:
+def _align_option_values(
+    params: list, declared_by_name: dict, index: int, option_rows, utterance: str = "", fills=None, widget_id=None
+) -> dict | None:
     """把写上的名称收成该参数选项里的值。对不上就不改画布，把选项交回。"""
     by_name = {item.get("name"): item for item in params if isinstance(item, dict)}
     dynamic = []
@@ -2136,10 +2301,12 @@ def _align_option_values(params: list, declared_by_name: dict, index: int, optio
             declared = declared_by_name.get(param.get("name")) or {}
             source = _declared_option_source(declared)
             query = {}
+            seen = set()
             for key, ref in _upstream_refs(source).items():
-                upstream = by_name.get(ref)
-                upstream_value = upstream.get("value") if isinstance(upstream, dict) else None
-                if _empty_param_value(upstream_value):
+                upstream_value, failure = _upstream_query_value(ref, by_name, declared_by_name, option_rows, utterance, fills, widget_id, index, seen)
+                if failure not in (None, "blocked"):
+                    return failure
+                if failure == "blocked" or _empty_param_value(upstream_value):
                     return _option_failure(index, param, missing_upstream=ref)
                 query[key] = upstream_value
             if option_rows is None:
@@ -2279,7 +2446,7 @@ def _complete_declared_params(
         elif _empty_param_value(current.get("value")):
             current.pop("value", None)
         params.append(current)
-    failure = _align_option_values(params, declared_by_name, index, option_rows)
+    failure = _align_option_values(params, declared_by_name, index, option_rows, utterance, fills, widget_id)
     if failure:
         return params, pending, failure
     failure = _fill_required_dynamic_params(params, declared_by_name, index, option_rows, utterance, fills, widget_id)
@@ -2288,25 +2455,31 @@ def _complete_declared_params(
     for current in params:
         declared = declared_by_name.get(current.get("name")) or {}
         if declared.get("required") and _empty_param_value(current.get("value")) and declared.get("filterType") != "filter":
-            item = {
-                "index": index,
-                "reason": "required_param",
-                "name": declared["name"],
-                "alias": declared.get("alias_name") or declared["name"],
-            }
-            choices, missing_upstream = _ask_choices(declared, params, option_rows, organization_choices)
-            if missing_upstream:
-                item["missingUpstream"] = missing_upstream
-            elif choices:
-                shown, truncated = _shown_choices(choices)
-                if shown:
-                    item["choices"] = shown
-                if truncated:
-                    item["choicesTruncated"] = True
-            if declared.get("type") in {"timeRange", "dateRange"} and _preset_ask_choices(declared):
-                item["customChoice"] = dict(_CUSTOM_CHOICE)
-            pending.append(item)
+            pending.append(_required_param_gap(declared, params, index, option_rows, organization_choices, widget_id))
     return params, pending, None
+
+
+def _required_param_gap(declared, params, index, option_rows, organization_choices, widget_id) -> dict:
+    item = {
+        "index": index,
+        "reason": "required_param",
+        "name": declared["name"],
+        "alias": declared.get("alias_name") or declared["name"],
+    }
+    choices, missing_upstream = _ask_choices(declared, params, option_rows, organization_choices)
+    if missing_upstream:
+        item["missingUpstream"] = missing_upstream
+    elif choices:
+        shown, truncated = _shown_choices(choices)
+        if shown:
+            item["choices"] = shown
+        if truncated:
+            item["choicesTruncated"] = True
+    if declared.get("type") in {"timeRange", "dateRange"} and _preset_ask_choices(declared):
+        item["customChoice"] = dict(_CUSTOM_CHOICE)
+    if widget_id:
+        item["i"] = widget_id
+    return item
 
 
 def _strip_invalid_options_source(config: dict, by_id: dict, skipped: list, ident, name) -> bool:
@@ -3029,7 +3202,26 @@ def _pack_prepared_proposal(proposal: dict, briefs: list[dict], by_id: dict, sta
     packed = preserve_placed_widgets(moderate_widget_heights(state["layout"]))
     _apply_default_source_geometry(packed)
     packed = [*packed, *state["removed_stubs"]]
-    pending = state["pending"]
+    pending = list(state["pending"])
+    isolated = [item for item in pending if isinstance(item, dict) and item.get("reason") == "required_param" and item.get("i")]
+    if isolated and len(isolated) == len(pending):
+        held = {item.get("i") for item in isolated}
+        kept_widgets = [item for item in packed if (item.get("i") or item.get("id")) not in held]
+        if kept_widgets:
+            for ident in held:
+                related = [item for item in isolated if item.get("i") == ident]
+                skip = {
+                    "i": ident,
+                    "name": next((item.get("name") for item in packed if (item.get("i") or item.get("id")) == ident), None),
+                    "reason": "param-required",
+                    "missing": [item.get("name") for item in related if item.get("name")],
+                }
+                choices = next((item.get("choices") for item in related if item.get("choices")), None)
+                if choices:
+                    skip["choices"] = choices
+                state["skipped"].append(skip)
+            packed = kept_widgets
+            pending = []
     if pending:
         payload = {"ok": False, "reason": "pending", "pending": pending, "proposal": {**proposal, "layout": packed}}
         if any(isinstance(item, dict) and item.get("reason") == "datasource_not_found" for item in pending):
@@ -3091,7 +3283,11 @@ def _build_prepared_proposal(
         "organization_choices": organization_choices or [],
         "stored_widgets": stored_widgets or {},
     }
+    deferred = []
     for index, item in enumerate(proposal.get("layout") or []):
+        if isinstance(item, dict) and _duplicate_new_widget(item, state.get("stored_widgets") or {}, state.get("utterance") or ""):
+            state["skipped"].append({"i": item.get("i") or item.get("id"), "name": item.get("name"), "reason": "duplicate-widget"})
+            continue
         failed = _take_layout_item(item, index, by_id, state)
         if not failed:
             continue
@@ -3106,8 +3302,42 @@ def _build_prepared_proposal(
                 }
             )
             continue
+        if _isolated_widget_failure(failed) and isinstance(item, dict):
+            deferred.append((failed, item))
+            continue
         return failed
+    if deferred and not state["layout"] and not state["removed_stubs"] and not state["lifted_groups"]:
+        return deferred[0][0]
+    for failed, item in deferred:
+        pending = failed.get("pending") or [{}]
+        detail = pending[0] if isinstance(pending[0], dict) else {}
+        state["skipped"].append(
+            {
+                "i": item.get("i") or item.get("id"),
+                "name": item.get("name"),
+                "reason": failed.get("reason") or "rejected",
+                "missing": detail.get("missing") or detail.get("fields"),
+            }
+        )
     return _pack_prepared_proposal(proposal, briefs, by_id, state)
+
+
+_AGAIN_RE = re.compile(r"再加|再来|另外加|再新增|再建")
+_ISOLATED_WIDGET_REASONS = frozenset({"chart_type_mismatch", "unknown_field", "incomplete_widget", "param_value_rejected", "icon_key"})
+
+
+def _duplicate_new_widget(item: dict, stored: dict, utterance: str) -> bool:
+    ident = item.get("i") or item.get("id")
+    if not isinstance(stored, dict) or (isinstance(ident, str) and ident in stored):
+        return False
+    name = str(item.get("name") or item.get("title") or "").strip()
+    if not name or _AGAIN_RE.search(utterance or ""):
+        return False
+    return any(str((widget or {}).get("name") or "").strip() == name for widget in stored.values() if isinstance(widget, dict))
+
+
+def _isolated_widget_failure(failed: dict) -> bool:
+    return isinstance(failed, dict) and failed.get("reason") in _ISOLATED_WIDGET_REASONS
 
 
 _ADD_WIDGET_RE = re.compile(r"加一张|再加|新建一张|新增一张|再建一张")

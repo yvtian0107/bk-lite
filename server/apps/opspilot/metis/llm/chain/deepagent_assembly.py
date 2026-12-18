@@ -313,8 +313,8 @@ class DeepAgentAssemblyMixin:
             intro = "这是数据源目录咨询。按候选的名称、说明、图表和参数直接回答。推荐只写名称，例如「优先用受控监控指标趋势」，禁止写 id=数字。chart_type 为空表示只提供选项、不出图。不要调用 prepare_dashboard_proposal，不要改画布。"
         else:
             intro = (
-                "一张盘要混用不同数据源和图表。概览源最多两个 single 或 gauge，其余组件改用 charts 里带 pie、topN、line、table 的其他 dataSource。"
-                "不要把同一个源的每个数字都做成卡片。不要让用户挑选指标。prepare 的 dataSource 必须填下面的数字。回复用户时用名称。"
+                "没有特别要求时可以混用不同数据源和图表，单值卡默认不超过两张。"
+                "用户明确要求多张合法的同源指标卡时按要求配置。不要让用户挑选已经说清的指标。prepare 的 dataSource 必须填下面的数字。回复用户时用名称。"
                 "参数下拉由你按 optionSource 的名称和说明决定，不要按字段名自动配对。"
             )
         facts = [intro]

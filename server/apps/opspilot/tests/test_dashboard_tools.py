@@ -1121,7 +1121,6 @@ def test_search_plan_without_prepare_gets_an_apply_step(caplog):
     )
     assert [step.tools for step in asked.steps] == [
         ["search_data_sources"],
-        ["request_user_choice"],
         ["prepare_dashboard_proposal"],
     ]
 
@@ -1250,7 +1249,7 @@ def test_search_catalog_stays_in_the_next_step_summary():
     assert "name=CMDB 覆盖概览" in line
     assert "tag=CMDB" in line
     assert "fields=covered,total" in line
-    assert "概览源最多两个 single" in line
+    assert "单值卡默认不超过两张" in line
     assert "说明说明" not in line
 
     catalog_facts = DeepAgentAssemblyMixin._dashboard_source_facts(

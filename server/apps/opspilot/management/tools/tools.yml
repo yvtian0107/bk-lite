@@ -1208,7 +1208,7 @@ toolkits:
   description: 用当前用户身份检索运营分析数据源，并把校验通过的方案应用到当前仪表盘。
   tools:
   - name: search_data_sources
-    description: 检索当前组织可用于搭建运营分析仪表盘的数据源。返回的 candidates[].id 是唯一合法的 dataSource，fields[].name 是唯一合法字段名，禁止编造。组件标题用 fields[].title，说明用 fields[].description。chart_type 是该数据源允许的图表。一张盘要混用目录里实际支持的类型，不要全部做成 single。概览源最多两个 single 或 gauge，其余改用 pie、topN、line、table 的其他数据源。检索之后是否调用方案工具由本轮意图决定：只有搭建或修改已有内容才调用方案工具；询问、只看目录、数据源还没保存、以及不支持的能力都不要调用。不要为了补方案去掉 request_user_choice。一个能用的都没有时说明没有适配并询问是否新增。用户已经给出地址、SQL 或接口时再调用 resolve_dashboard_data_origin 核对。指定了来源且有多条对得上时，先列出名称和 query，等用户选定，选定前不要写入画布。不要只回复文字，也不要让用户手工添加。
+    description: 检索当前组织可用于搭建运营分析仪表盘的数据源。返回的 candidates[].id 是唯一合法的 dataSource，fields[].name 是唯一合法字段名，禁止编造。组件标题用 fields[].title，说明用 fields[].description。chart_type 是该数据源允许的图表。一张盘要混用目录里实际支持的类型，不要全部做成 single。没有特别要求时单值卡默认不超过两张。用户明确要求多张合法的同源指标卡时按要求配置。检索之后是否调用方案工具由本轮意图决定：只有搭建、修改或已授权的重新设计才调用当前画布的方案工具；询问、否定、取消、只看目录、数据源还没保存，以及不支持的能力都不要调用。已经说清要展示的内容时不要把选指标交回用户。只有目标不唯一，或统计口径会改变结果时，才保留提问。一个能用的都没有时说明没有适配并询问是否新增。用户已经给出地址、SQL 或接口时再调用 resolve_dashboard_data_origin 核对。指定了来源且有多条对得上时，先列出名称和 query，等用户选定，选定前不要写入画布。不要只回复文字，也不要让用户手工添加。
     parameters:
       requirements:
         type: array

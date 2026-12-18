@@ -17,6 +17,7 @@ export interface ScreenEditSnapshotInput {
   mode?: ScreenContextMode;
   viewSets: ScreenViewSets;
   filterValues?: Record<string, FilterValue>;
+  selectedItemId?: string | null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
@@ -100,6 +101,7 @@ export const screenContextSections = (input: ScreenEditSnapshotInput): AiContext
         mode: input.mode || 'view',
         items: targets,
         lastWrite: input.lastWrite,
+        ...(input.selectedItemId ? { selectedItemId: input.selectedItemId } : {}),
       }),
     },
   ];

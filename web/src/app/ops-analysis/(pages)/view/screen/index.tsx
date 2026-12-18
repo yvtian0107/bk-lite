@@ -1291,6 +1291,7 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         mode,
         viewSets: activeViewSets,
         filterValues: queryState.filterValues,
+        selectedItemId,
       }),
     };
   }, [
@@ -1298,6 +1299,7 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
     editMode,
     playbackMode,
     queryState.filterValues,
+    selectedItemId,
     selectedScreen?.data_id,
     selectedScreen?.name,
     shareMode,

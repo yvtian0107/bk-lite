@@ -106,7 +106,7 @@ def test_action_words_in_title_are_not_create_or_delete_permissions():
 
 
 def test_unrelated_delete_like_operations_remain_available():
-    assert check("去掉主机告警的图例", {"i": "c2", "valueConfig": {"showLegend": False}}) is None
+    assert check("去掉主机告警的图例", {"i": "c2", "valueConfig": {"showLegend": False}})["reason"] == "legend_follows_data"
     assert check("将主机告警的标题颜色改成红色", {"i": "c2", "valueConfig": {"titleColor": "red"}}) is None
 
 
@@ -120,7 +120,7 @@ def test_named_page_operations_cannot_spill_onto_other_components_or_fields():
     assert check("把主机的数据源换成告警", {"i": "c1", "valueConfig": {"dataSource": 9, "selectedFields": ["level"]}}, canvas=source) is None
     assert check("把主机的数据源换成告警", {"i": "c1", "valueConfig": {"dataSource": 9, "chartType": "bar"}}, canvas=source)["reason"] == "write_scope"
     assert check("把主机的筛选改成今日", {"i": "c1", "name": "服务器"})["reason"] == "write_scope"
-    assert check("去掉主机告警的图例", {"i": "c2", "name": "告警"})["reason"] == "write_scope"
+    assert check("去掉主机告警的图例", {"i": "c2", "name": "告警"})["reason"] == "legend_follows_data"
     assert check("把刷新间隔改成 60 秒", refreshInterval=60) is None
     assert check("把刷新间隔改成 60 秒", {"i": "c1", "name": "服务器"}, refreshInterval=60)["reason"] == "write_scope"
 
