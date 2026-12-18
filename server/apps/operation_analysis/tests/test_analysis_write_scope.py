@@ -21,7 +21,6 @@ def check(text, *items, canvas=DASHBOARD, **extra):
 @pytest.mark.parametrize(
     "patch",
     [
-        {"id": "c2", "removed": True},
         {"id": "c2", "title": "故障"},
         {"id": "c1", "title": "故障", "h": 30},
         {"id": "c1", "title": "故障", "valueConfig": {"dataSource": 5}},
@@ -32,6 +31,17 @@ def check(text, *items, canvas=DASHBOARD, **extra):
 )
 def test_screen_write_scope_does_not_phrase_authorize_fields(patch):
     assert check("把 A 的标题改成故障", patch, canvas=SCREEN) is None
+
+
+def test_screen_refuses_an_undeclared_delete_and_allows_an_explicit_one():
+    frame = {"id": "c1", "valueConfig": {"appearance": {"frame": "bare"}}}
+    removed = {"id": "c2", "removed": True}
+    assert check("把这些组件都改成无边框", frame, removed, canvas=SCREEN)["reason"] == "write_scope"
+    assert check("把 A 的标题改成故障", removed, canvas=SCREEN)["pending"][0]["fields"] == ["removed"]
+    assert check("不要删除 B", removed, canvas=SCREEN)["reason"] == "write_scope"
+    assert check("删除 B", removed, canvas=SCREEN) is None
+    assert check("删掉 B，并把 A 改成无边框", frame, removed, canvas=SCREEN) is None
+    assert check("去掉 B", removed, canvas=SCREEN) is None
 
 
 def test_screen_accepts_a_title_edit_without_phrasing_the_other_canvas_settings():

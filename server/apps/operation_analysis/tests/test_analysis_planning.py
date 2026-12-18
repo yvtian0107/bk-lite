@@ -73,6 +73,21 @@ async def test_new_chart_is_a_build_and_can_search_before_prepare():
     assert await _replay("新建一个 CPU 折线图", [SEARCH], extra=canvas) == [[SEARCH], [DASHBOARD]]
 
 
+async def test_screen_write_steps_include_the_capability_tool():
+    capability = "describe_screen_capability"
+    names = (*ANALYSIS, capability)
+    canvas = {"screen_canvas": {"screenId": 7}}
+    settled = await _replay("把 CPU 标题改成故障", [SEARCH, ASK], [SCREEN], extra=canvas, names=names)
+    assert capability in settled[-1] and SCREEN in settled[-1]
+    built = await _replay("新建一个 CPU 折线图", [SEARCH], extra=canvas, names=names)
+    assert capability in built[0] and SEARCH in built[0]
+    assert capability in built[-1] and SCREEN in built[-1]
+    redesigned = await _replay("重新设计这张大屏", [SEARCH], extra=canvas, names=names)
+    assert capability in redesigned[-1] and SCREEN in redesigned[-1]
+    dashboard = {"dashboard_canvas": {"dashboardId": 7}}
+    assert await _replay("把 CPU 标题改成故障", [SEARCH, ASK], extra=dashboard, names=names) == [[DASHBOARD]]
+
+
 async def test_settled_revise_collapses_to_the_current_canvas_tool():
     canvas = {"dashboard_canvas": {"dashboardId": 7}}
     assert await _replay("把 CPU 标题改成故障", [SEARCH, ASK], [SCREEN], extra=canvas) == [[DASHBOARD]]

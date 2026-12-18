@@ -1707,7 +1707,10 @@ def origin_turn_plan_tools(step_tools: list[list[str]], action: str, prepare_too
     kept = [[name for name in step if name not in CANVAS_WRITE_TOOLS] for step in step_tools]
     tools = _with_origin_tool([step for step in kept if step])
     if action == "saved" and prepare_tool in CANVAS_WRITE_TOOLS:
-        tools.append([prepare_tool])
+        write = [prepare_tool]
+        if prepare_tool == "prepare_screen_proposal" and any("describe_screen_capability" in step for step in step_tools):
+            write = ["describe_screen_capability", prepare_tool]
+        tools.append(write)
     return tools
 
 

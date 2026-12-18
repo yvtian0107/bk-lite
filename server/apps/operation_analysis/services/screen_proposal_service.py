@@ -14,6 +14,7 @@ from apps.operation_analysis.services.screen_editor_catalog import (
     SCREEN_CHART_TYPES,
     SCROLL_CHARTS,
     appearance_issue,
+    apply_title_frame_default,
     chrome_value_issue,
     legal_appearance,
     split_viewport,
@@ -609,6 +610,8 @@ def _scroll_item(item, chart: str, config: dict, appearance, kept: bool, skips: 
 
 
 def _chrome_item(item, kind: str, kept: bool, skips: list):
+    if kind == "titleFrame":
+        item = apply_title_frame_default(item, creating=not kept)
     issue = chrome_value_issue(kind, item, creating=not kept)
     if issue:
         skips.append(_invalid_skip(item, kept, issue))

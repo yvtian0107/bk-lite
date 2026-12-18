@@ -574,6 +574,50 @@ def test_new_title_frame_is_not_a_decoration_title_or_a_phrase_grant():
     assert "hero-1" in switch["preset"]
 
 
+def test_new_title_frame_without_preset_uses_the_editor_default():
+    canvas = {"screenId": 46, "mode": "edit", "items": []}
+    prepared = prepare_screen_proposal(
+        {"schemaVersion": "1.0", "items": [{"kind": "titleFrame", "content": "总览"}]},
+        [],
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True
+    assert prepared["proposal"]["items"][0]["preset"] == "hero-1"
+    blank = prepare_screen_proposal(
+        {"schemaVersion": "1.0", "items": [{"kind": "titleFrame", "content": "总览", "preset": ""}]},
+        [],
+        canvas=canvas,
+    )
+    assert blank["proposal"]["items"][0]["preset"] == "hero-1"
+    missing = prepare_screen_proposal(
+        {"schemaVersion": "1.0", "items": [{"kind": "titleFrame", "content": "总览", "preset": None}]},
+        [],
+        canvas=canvas,
+    )
+    assert missing["proposal"]["items"][0]["preset"] == "hero-1"
+    rejected = prepare_screen_proposal(
+        {"schemaVersion": "1.0", "items": [{"kind": "titleFrame", "content": "总览", "preset": "banner"}]},
+        [],
+        canvas=canvas,
+    )
+    assert rejected["proposal"]["items"] == []
+    skip = rejected["skipped"][0]
+    assert skip["field"] == "preset"
+    assert "hero-1" in skip["values"]
+    assert "banner" not in skip["values"]
+
+
+def test_delete_of_a_missing_screen_item_stays_unknown():
+    prepared = prepare_screen_proposal(
+        {"schemaVersion": "1.0", "items": [{"id": "missing", "removed": True}, {"id": "host", "title": "主机"}]},
+        [],
+        canvas={"screenId": 1, "mode": "edit", "items": [{"id": "host", "kind": "widget", "chartType": "single", "title": "主机"}]},
+        utterance="删除不存在的图",
+    )
+    assert [item.get("id") for item in prepared["proposal"]["items"]] == ["host"]
+    assert prepared["skipped"][0]["reason"] == "screen-target-unknown"
+
+
 def test_unsupported_scroll_keeps_a_legal_frame():
     canvas = {"screenId": 1, "mode": "edit", "items": [{"id": "trend", "kind": "widget", "chartType": "line", "title": "趋势"}]}
     prepared = prepare_screen_proposal(

@@ -165,7 +165,7 @@ def _title_frame_detail() -> dict:
         "kind": "titleFrame",
         "fields": ["preset", "content", "textStyle", "x", "y", "w", "h", "zIndex"],
         "values": {"preset": list(TITLE_FRAME_PRESETS), "textStyle.align": list(TEXT_ALIGNS)},
-        "note": "这是画布上的标题元素。不要用 decorations.showTitle 或 decorations.title 代替。",
+        "note": "这是画布上的标题元素。新增时不写 preset 则用 hero-1。不要用 decorations.showTitle 或 decorations.title 代替。",
     }
 
 
@@ -294,7 +294,25 @@ def _align_issue(item: dict) -> dict | None:
     return _issue("textStyle.align", TEXT_ALIGNS, "align")
 
 
+def _preset_absent(item: dict) -> bool:
+    if "preset" not in item:
+        return True
+    preset = item.get("preset")
+    if preset is None:
+        return True
+    return isinstance(preset, str) and not preset.strip()
+
+
+def apply_title_frame_default(item: dict, *, creating: bool) -> dict:
+    """新建标题不写 preset 时与编辑器一样用 hero-1。显式非法值留给校验拒绝。"""
+    if creating and _preset_absent(item):
+        return {**item, "preset": "hero-1"}
+    return item
+
+
 def _title_frame_issue(item: dict, *, creating: bool) -> dict | None:
+    if creating and _preset_absent(item):
+        return _align_issue(item)
     preset = item.get("preset")
     if (creating or "preset" in item) and preset not in TITLE_FRAME_PRESETS:
         return _issue("preset", TITLE_FRAME_PRESETS, "preset")

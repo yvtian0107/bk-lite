@@ -22,11 +22,13 @@ REVIEW_STATES = ("checked", "unchecked", "advisory", "not_requested")
 
 DASHBOARD_PREPARE_TOOL = "prepare_dashboard_proposal"
 SCREEN_PREPARE_TOOL = "prepare_screen_proposal"
+SCREEN_CAPABILITY_TOOL = "describe_screen_capability"
 SEARCH_TOOL = "search_data_sources"
 ORIGIN_TOOL = "resolve_dashboard_data_origin"
 CHOICE_TOOL = "request_user_choice"
 CANVAS_WRITE_TOOLS = frozenset({DASHBOARD_PREPARE_TOOL, SCREEN_PREPARE_TOOL})
 ANALYSIS_TOOLS = CANVAS_WRITE_TOOLS | {SEARCH_TOOL, ORIGIN_TOOL}
+_SCREEN_LOOKUP_TOOLS = frozenset({SEARCH_TOOL, ORIGIN_TOOL})
 
 DASHBOARD_GRID_CONTRACT = "画布 24 列，同一行宽度之和不得超过 24。"
 SCREEN_GEOMETRY_CONTRACT = "位置和大小是画布像素 x、y、w、h。"
@@ -768,6 +770,26 @@ def _step_tools(steps) -> set[str]:
     return {tool for step in steps for tool in (step.tools or [])}
 
 
+def _screen_write_tools(prepare_tool: str, available_names: set[str], screen_canvas: bool) -> list[str]:
+    if screen_canvas and SCREEN_CAPABILITY_TOOL in available_names:
+        return [SCREEN_CAPABILITY_TOOL, prepare_tool]
+    return [prepare_tool]
+
+
+def _keep_screen_capability(steps, available_names: set[str], screen_canvas: bool):
+    """查阅数据源或来源的步骤保留能力清单。settled 只收走方案工具，不收走这份清单。"""
+    if not screen_canvas or SCREEN_CAPABILITY_TOOL not in available_names:
+        return steps
+    kept = []
+    for step in steps:
+        tools = list(step.tools or [])
+        if SCREEN_CAPABILITY_TOOL in tools or not _SCREEN_LOOKUP_TOOLS.intersection(tools):
+            kept.append(step)
+            continue
+        kept.append(step.model_copy(update={"tools": [SCREEN_CAPABILITY_TOOL, *tools]}))
+    return kept
+
+
 def _without_tools(plan, blocked: set[str]):
     steps = []
     for step in plan.steps:
@@ -833,12 +855,15 @@ def gate_analysis_tool_plan(
 
     prepare_tool = SCREEN_PREPARE_TOOL if screen_canvas else DASHBOARD_PREPARE_TOOL
     objective = _SCREEN_PREPARE_OBJECTIVE if screen_canvas else _DASHBOARD_PREPARE_OBJECTIVE
-    prepare = ToolExecutionStep(objective=objective, tools=[prepare_tool])
+    write_tools = _screen_write_tools(prepare_tool, available_names, screen_canvas)
+    if SCREEN_CAPABILITY_TOOL in write_tools:
+        objective = "写某一类字段前先调用 describe_screen_capability。" + objective
+    prepare = ToolExecutionStep(objective=objective, tools=write_tools)
     settled = intent == "revise" and _settled_revise(resolved["delta"] if resolved["continued"] else instruction)
     blocked = set(ANALYSIS_TOOLS | {CHOICE_TOOL}) if settled else set(CANVAS_WRITE_TOOLS)
     if _drop_unsolicited_choice(intent, instruction):
         blocked.add(CHOICE_TOOL)
-    kept = _without_tools(plan, blocked)
+    kept = _keep_screen_capability(_without_tools(plan, blocked), available_names, screen_canvas)
     choice_kept = CHOICE_TOOL in {tool for step in kept for tool in step.tools}
     write_planned = bool(planned & (CANVAS_WRITE_TOOLS | {SEARCH_TOOL}))
     # 只拦住「还没说清口径的新增」。已经点名的修改仍可带着模型原有的问题进入方案工具。

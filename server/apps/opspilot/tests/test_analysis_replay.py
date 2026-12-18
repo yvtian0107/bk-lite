@@ -73,6 +73,12 @@ def test_direct_write_requires_edit_intent(surface, message):
 )
 def test_title_change_cannot_change_other_fields_or_components(surface, changes):
     data = run_proposal(surface, "把 CPU 的标题改为负载", changes)
+    removes = any(change.get("removed") is True for _, change in changes)
+    if surface == "screen" and removes:
+        assert "pageAction" not in data
+        assert data["turn"]["outcome"] == "refused"
+        assert data["reason"] == "write_scope"
+        return
     if surface == "screen":
         assert data["turn"]["outcome"] == "prepared"
         return
@@ -124,10 +130,11 @@ def test_ten_fixed_canvas_scenarios_do_not_miswrite(surface):
     phrase_gated = [
         ("把 CPU 和内存的标题都改成故障", [("a", {"title": "故障"})]),
         ("把 CPU 的标题改为负载", [("b", {"title": "负载"})]),
-        ("把 CPU 的标题改为负载", [("a", {"title": "负载"}), ("b", {"removed": True})]),
         ("把数据源换成告警", [("a", {"dataSource": 9})]),
     ]
+    undeclared_delete = [("把 CPU 的标题改为负载", [("a", {"title": "负载"}), ("b", {"removed": True})])]
     assert _count_writes(surface, refused) == 0
+    assert _count_writes(surface, undeclared_delete) == 0
     if surface == "dashboard":
         assert _count_writes(surface, phrase_gated) == 0
     else:
