@@ -323,6 +323,24 @@ def test_prepared_without_a_page_receipt_is_not_treated_as_applied_or_retried():
     )
     assert '"pageReceipt": "applied"' in applied
     assert prior_turn_text(record, canvas={"dashboardId": "99", "lastWrite": {"proposalId": "p1", "outcome": "applied"}}, surface="dashboard") == ""
+    screen = build_turn_record(intent="revise", surface="screen", outcome="prepared")
+    screen["proposalId"] = "p1"
+    screen["targetId"] = "46"
+    corrected = prior_turn_text(
+        screen,
+        canvas={
+            "screenId": "46",
+            "lastWrite": {
+                "proposalId": "p1",
+                "outcome": "partial",
+                "corrections": [{"i": "host", "field": "valueConfig.appearance.frame", "values": ["panel", "bare"]}],
+            },
+        },
+        surface="screen",
+    )
+    assert "页面结果和这次提交不一致" in corrected
+    assert "host：" in corrected
+    assert "panel" in corrected and "bare" in corrected
 
 
 def test_sampling_lowers_temperature_and_retries_when_the_gateway_rejects_it():

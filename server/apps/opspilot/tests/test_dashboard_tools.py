@@ -38,6 +38,7 @@ def test_dashboard_toolkit_is_loaded_only_when_selected():
         "search_data_sources",
         "prepare_dashboard_proposal",
         "prepare_screen_proposal",
+        "describe_screen_capability",
         "resolve_dashboard_data_origin",
     }
 
@@ -1764,6 +1765,7 @@ def test_tool_metadata_and_translations_are_registered():
         "search_data_sources",
         "prepare_dashboard_proposal",
         "prepare_screen_proposal",
+        "describe_screen_capability",
         "resolve_dashboard_data_origin",
     }
     assert toolkit["tools"][0]["parameters"]
@@ -1781,6 +1783,7 @@ def test_tool_metadata_and_translations_are_registered():
             "search_data_sources",
             "prepare_dashboard_proposal",
             "prepare_screen_proposal",
+            "describe_screen_capability",
             "resolve_dashboard_data_origin",
         }
         assert "layout" in translated["tools"]["prepare_dashboard_proposal"]["description"]

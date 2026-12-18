@@ -154,7 +154,9 @@ _SKIP_NOTICES = {
     "screen-scroll-unsupported": "这种图表没有自动滚动，滚动设置没有写入。",
     "screen-no-groups": "大屏没有分组，分组没有写入。",
     "screen-target-unknown": "对不上当前大屏上的组件，没有写入。",
-    "screen-item-invalid": "组件结构不合法，没有写入。数据图表的 kind 写 widget，图表类型写 chartType，数据源和字段写在 valueConfig。",
+    "screen-item-invalid": (
+        "组件结构不合法，没有写入。跳过项里的 field 和 values 是这一项的正确字段和合法值。" "数据图表的 kind 写 widget，图表类型写 chartType，数据源和字段写在 valueConfig。标题元素的 kind 写 titleFrame。"
+    ),
     "screen-viewport-invalid": "画布尺寸、背景或主题不合法，这一项没有写入。",
     "screen-chrome-invalid": "装饰配置不合法，这一项没有写入。",
     "screen-widget-rejected": "组件不符合大屏编辑器的要求，没有写入。",
@@ -459,6 +461,39 @@ def follow_up_for_reason(reason: str) -> str:
     return REASON_ACTIONS.get(str(reason or ""), "retry")
 
 
+def _corrections_sentence(corrections) -> str:
+    if not isinstance(corrections, list):
+        return ""
+    bits = []
+    for item in corrections:
+        sentence = _correction_sentence(item) if isinstance(item, dict) else ""
+        if sentence:
+            bits.append(sentence)
+    if not bits:
+        return ""
+    return "页面结果和这次提交不一致：" + "".join(bits)
+
+
+def _correction_sentence(entry: dict) -> str:
+    field = entry.get("field")
+    if not isinstance(field, str) or not field:
+        return ""
+    who = entry.get("name") if isinstance(entry.get("name"), str) and entry.get("name") else entry.get("i")
+    prefix = f"{who}：" if isinstance(who, str) and who else ""
+    values = entry.get("values")
+    sentence = ""
+    if isinstance(values, list) and values:
+        shown = "、".join(str(item) for item in values)
+        sentence = f"{field} 的合法值是 {shown}。"
+    preset = entry.get("preset")
+    if isinstance(preset, list) and preset:
+        sentence += "titleFrame.preset 的合法值是 " + "、".join(str(item) for item in preset) + "。"
+    note = entry.get("note")
+    if isinstance(note, str) and note and note not in sentence:
+        sentence += note
+    return prefix + sentence if sentence else ""
+
+
 def notice_for(reason: str) -> str:
     text = _NOTICES.get(str(reason or ""))
     if text:
@@ -544,7 +579,14 @@ def prior_turn_text(record: dict | None, *, canvas: dict | None = None, surface:
             isinstance(receipt, dict) and record.get("proposalId") and receipt.get("proposalId") == record["proposalId"] and outcome in _PAGE_RECEIPTS
         )
         if matched:
-            record = {**record, "outcome": outcome, "notice": _NOTICES[outcome], "pageReceipt": outcome}
+            notice = _NOTICES[outcome]
+            corrections = receipt.get("corrections") if isinstance(receipt, dict) else None
+            sentence = _corrections_sentence(corrections)
+            if sentence:
+                notice += sentence
+            record = {**record, "outcome": outcome, "notice": notice, "pageReceipt": outcome}
+            if isinstance(corrections, list) and corrections:
+                record["corrections"] = corrections
         else:
             # 没有页面回执时仍是 prepared，不把它当成失败去 retry，也不升级成已写入。
             record = {**record, "pageReceipt": "absent"}
@@ -675,7 +717,7 @@ def build_turn_record(
         entries.append(
             _entry(
                 code,
-                **{key: skip.get(key) for key in ("i", "name") if skip.get(key) not in (None, "")},
+                **{key: skip.get(key) for key in ("i", "name", "field", "values", "detail", "note", "preset") if skip.get(key) not in (None, "", [])},
             )
         )
     if fields:
@@ -689,6 +731,10 @@ def build_turn_record(
         if text not in seen:
             seen.add(text)
             notices.append(text)
+        correction = _correction_sentence(item)
+        if correction and correction not in seen:
+            seen.add(correction)
+            notices.append(correction)
     if review == "unchecked":
         notices.append(_NOTICES["unchecked"])
     elif review == "advisory":

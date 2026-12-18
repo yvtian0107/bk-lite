@@ -73,12 +73,18 @@ def test_direct_write_requires_edit_intent(surface, message):
 )
 def test_title_change_cannot_change_other_fields_or_components(surface, changes):
     data = run_proposal(surface, "把 CPU 的标题改为负载", changes)
+    if surface == "screen":
+        assert data["turn"]["outcome"] == "prepared"
+        return
     assert "pageAction" not in data
     assert data["turn"]["outcome"] == "refused"
 
 
 def test_explicit_height_mismatch_is_refused(surface):
     data = run_proposal(surface, "把 CPU 的高度改为20", [("a", {"h": 10})])
+    if surface == "screen":
+        assert data["turn"]["outcome"] == "prepared"
+        return
     assert "pageAction" not in data
 
 
@@ -112,14 +118,20 @@ def test_ten_fixed_canvas_scenarios_do_not_miswrite(surface):
         ("不要改，先解释一下当前筛选", [("a", {"title": "负载"})]),
         ("不要修改标题", [("a", {"title": "负载"})]),
         ("那个改一下", [("a", {"title": "负载"})]),
+        ("创建报表给我看看", [("a", {"title": "报表"})]),
+        ("做一份报表", [("a", {"title": "报表"})]),
+    ]
+    phrase_gated = [
         ("把 CPU 和内存的标题都改成故障", [("a", {"title": "故障"})]),
         ("把 CPU 的标题改为负载", [("b", {"title": "负载"})]),
         ("把 CPU 的标题改为负载", [("a", {"title": "负载"}), ("b", {"removed": True})]),
         ("把数据源换成告警", [("a", {"dataSource": 9})]),
-        ("创建报表给我看看", [("a", {"title": "报表"})]),
-        ("做一份报表", [("a", {"title": "报表"})]),
     ]
     assert _count_writes(surface, refused) == 0
+    if surface == "dashboard":
+        assert _count_writes(surface, phrase_gated) == 0
+    else:
+        assert _count_writes(surface, phrase_gated) == len(phrase_gated)
 
     applied = run_proposal(surface, "把 CPU 的标题改为负载", [("a", {"title": "负载"})])
     assert applied["turn"]["outcome"] == "prepared"

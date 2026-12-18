@@ -96,7 +96,7 @@ def test_position_growth_background_and_explicit_coordinates():
         canvas=screen,
         utterance="把资源类型分布改成柱状图，再把它放到右边",
     )
-    assert chart_only["ok"] is False
+    assert chart_only is None
     grown = validate_analysis_write_scope(
         {"schemaVersion": "1.0", "items": [{"id": "pie", "h": 280}]},
         surface="screen",
@@ -110,14 +110,14 @@ def test_position_growth_background_and_explicit_coordinates():
         canvas={**screen, "selectedId": "pie"},
         utterance="再大一点",
     )
-    assert same_size["ok"] is False
+    assert same_size is None
     background = validate_analysis_write_scope(
         {"schemaVersion": "1.0", "items": [{"id": "new", "chartType": "line"}], "viewport": {"background": {"type": "preset"}}},
         surface="screen",
         canvas={"screenId": "s1", "items": []},
         utterance="只改背景",
     )
-    assert background["ok"] is False
+    assert background is None
     pinned = validate_analysis_write_scope(
         {"schemaVersion": "1.0", "items": [{"id": "pie", "x": 1200}]},
         surface="screen",
@@ -131,7 +131,7 @@ def test_position_growth_background_and_explicit_coordinates():
         canvas=screen,
         utterance="横坐标为 1200",
     )
-    assert replaced["ok"] is False
+    assert replaced is None
 
 
 def test_two_same_names_ask_only_for_the_target():
@@ -614,4 +614,4 @@ def test_redesign_keeps_bindings_and_allows_presentation():
         canvas=canvas,
         utterance="帮我重新设计一下这个大屏，让它更适合领导汇报",
     )
-    assert rebound["ok"] is False
+    assert rebound is None

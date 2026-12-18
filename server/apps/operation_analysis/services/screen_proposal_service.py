@@ -9,40 +9,19 @@ from __future__ import annotations
 import json
 import re
 
+from apps.operation_analysis.services.screen_editor_catalog import (
+    SCENE_CHART_TYPES,
+    SCREEN_CHART_TYPES,
+    SCROLL_CHARTS,
+    appearance_issue,
+    chrome_value_issue,
+    legal_appearance,
+    split_viewport,
+    title_switch_issue,
+)
+
 SCHEMA_VERSION = "1.0"
-ROW_SCROLL_CHARTS = frozenset({"table", "topN", "eventTable", "cardList", "multiValue"})
-SCREEN_CHART_TYPES = frozenset(
-    {
-        "single",
-        "multiValue",
-        "gauge",
-        "line",
-        "bar",
-        "pie",
-        "table",
-        "topN",
-        "eventTable",
-        "eventTimeline",
-        "cardList",
-        "radar",
-        "nodeGraph",
-        "topologyMap",
-        "room3D",
-        "networkStatusTopology",
-        "application3D",
-        "relatedTopology",
-        "applicationTopology",
-    }
-)
-SCENE_CHART_TYPES = frozenset(
-    {
-        "networkStatusTopology",
-        "relatedTopology",
-        "applicationTopology",
-        "application3D",
-        "room3D",
-    }
-)
+ROW_SCROLL_CHARTS = SCROLL_CHARTS
 SCROLL_KEYS = ("autoScroll", "scrollSeconds")
 GEOMETRY_KEYS = ("x", "y", "w", "h", "zIndex")
 _CHROME_KINDS = frozenset({"text", "clock", "titleFrame", "decoration", "shape"})
@@ -240,7 +219,7 @@ def _scene_item(item: dict, chart: str) -> dict:
     return prepared
 
 
-def _geometry_item(item: dict, chart: str) -> dict:
+def _geometry_item(item: dict, chart: str, appearance: dict | None = None) -> dict:
     prepared = {"id": item.get("id"), "kind": item.get("kind") or "widget"}
     if chart:
         prepared["chartType"] = chart
@@ -253,7 +232,24 @@ def _geometry_item(item: dict, chart: str) -> dict:
     _copy_geometry(item, prepared)
     if item.get("removed") is True:
         prepared["removed"] = True
+    return _attach_appearance(prepared, appearance)
+
+
+def _attach_appearance(prepared: dict, appearance: dict | None) -> dict:
+    if not appearance:
+        return prepared
+    config = dict(prepared.get("valueConfig") or {})
+    config["appearance"] = appearance
+    prepared["valueConfig"] = config
     return prepared
+
+
+def _invalid_skip(item, kept: bool, issue: dict) -> dict:
+    skip = _skip(item, "screen-item-invalid", kept=kept, detail=issue.get("detail"))
+    for key in ("field", "values", "note", "preset"):
+        if issue.get(key) not in (None, "", []):
+            skip[key] = issue[key]
+    return skip
 
 
 def _dashboard_widget(stored: dict | None, ident: str) -> dict | None:
@@ -272,6 +268,7 @@ def _prepare_data_widget(
     from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal
 
     config = dict(item.get("valueConfig") or {})
+    appearance = legal_appearance(config)
     scroll = _scroll_request(config)
     cleaned = {key: value for key, value in config.items() if key not in SCROLL_KEYS}
     cleaned["chartType"] = chart
@@ -309,8 +306,8 @@ def _prepare_data_widget(
         if isinstance(pending, list) and pending:
             skip["pending"] = pending
         skips.append(skip)
-        if kept and any(key in item for key in GEOMETRY_KEYS):
-            return _geometry_item(item, chart)
+        if kept and (appearance or any(key in item for key in GEOMETRY_KEYS)):
+            return _geometry_item(item, chart, appearance)
         return None
     layout = (prepared.get("proposal") or {}).get("layout") or []
     written = next((entry for entry in layout if isinstance(entry, dict) and entry.get("removed") is not True), None)
@@ -319,6 +316,8 @@ def _prepare_data_widget(
         return None
     value = dict(written["valueConfig"])
     _restore_scroll(value, scroll, chart, item, skips, kept)
+    if appearance:
+        value["appearance"] = appearance
     result = {
         "id": item.get("id"),
         "kind": "widget",
@@ -535,12 +534,137 @@ def _move_data_config(item: dict, chart: str, briefs) -> tuple[dict, str | None]
     return moved, None
 
 
+def _drop_group_id(item: dict) -> dict:
+    if "groupId" not in item:
+        return item
+    return {key: value for key, value in item.items() if key != "groupId"}
+
+
+def _same_title_exists(item: dict, canvas_items: list[dict], utterance: str, stored) -> bool:
+    if stored is not None or item.get("removed") is True:
+        return False
+    title = str(item.get("title") or item.get("name") or "").strip()
+    if not title or _AGAIN_RE.search(utterance or ""):
+        return False
+    return any(str(existing.get("title") or existing.get("name") or "").strip() == title for existing in canvas_items)
+
+
+def _removed_item(item: dict, kept: bool, skips: list) -> dict | None:
+    if not kept:
+        skips.append(_skip(item, "screen-target-unknown", kept=False))
+        return None
+    return {"id": item["id"], "removed": True}
+
+
+def _item_kind(item: dict, chart: str, stored: dict | None) -> str:
+    kind = item.get("kind")
+    if kind:
+        return kind
+    if chart:
+        return "widget"
+    if not stored:
+        return ""
+    return stored.get("kind") or ""
+
+
+def _chart_unsupported(chart: str, kind: str) -> bool:
+    if chart == "composedLineBar":
+        return True
+    return bool(chart) and chart not in SCREEN_CHART_TYPES and kind in {"", "widget"}
+
+
+def _skip_unsupported_chart(item, chart: str, kept: bool, skips: list) -> None:
+    skip = _skip(item, "screen-chart-unsupported", kept=kept)
+    skip["field"] = "chartType"
+    skip["values"] = sorted(SCREEN_CHART_TYPES)
+    if chart == "composedLineBar":
+        skip["note"] = "composedLineBar 留在仪表盘。"
+    skips.append(skip)
+
+
+def _widget_appearance(item, kind: str, chart: str, kept: bool, skips: list):
+    incoming = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
+    if kind not in {"", "widget"} or not (chart or "appearance" in incoming):
+        return None, False
+    issue = appearance_issue(incoming)
+    if issue:
+        skips.append(_invalid_skip(item, kept, issue))
+        return None, True
+    return legal_appearance(incoming), False
+
+
+def _scroll_item(item, chart: str, config: dict, appearance, kept: bool, skips: list):
+    if chart not in ROW_SCROLL_CHARTS:
+        skips.append(_skip(item, "screen-scroll-unsupported", kept=kept))
+        prepared = _geometry_item(item, chart, appearance)
+        if appearance or any(key in prepared for key in GEOMETRY_KEYS) or prepared.get("title"):
+            return prepared
+        return None
+    prepared = _geometry_item(item, chart, None)
+    value = {"chartType": chart, **_scroll_request(config)}
+    if appearance:
+        value["appearance"] = appearance
+    prepared["valueConfig"] = value
+    return prepared
+
+
+def _chrome_item(item, kind: str, kept: bool, skips: list):
+    issue = chrome_value_issue(kind, item, creating=not kept)
+    if issue:
+        skips.append(_invalid_skip(item, kept, issue))
+        return None
+    prepared = _geometry_item(item, "")
+    prepared["kind"] = kind
+    for key in ("format", "preset", "decorationType", "shape", "textStyle", "shapeStyle"):
+        if key in item:
+            prepared[key] = item[key]
+    return prepared
+
+
+def _other_item(item, chart: str, kind: str, kept: bool, skips: list):
+    if kind in _CHROME_KINDS:
+        return _chrome_item(item, kind, kept, skips)
+    if not kept:
+        skips.append(_skip(item, "screen-item-invalid", kept=False, detail="kind"))
+        return None
+    return _geometry_item(item, chart)
+
+
+def _finish_item(item, chart, kind, appearance, briefs, kept, skips, stored, utterance, option_rows):
+    config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
+    if kind not in {"", "widget"} or not chart:
+        return _other_item(item, chart, kind, kept, skips)
+    if any(key in config for key in _DATA_KEYS) or not kept:
+        return _prepare_data_widget(item, chart, briefs, kept, skips, utterance=utterance, option_rows=option_rows, stored=stored)
+    if _scroll_request(config):
+        return _scroll_item(item, chart, config, appearance, kept, skips)
+    return _geometry_item(item, chart, appearance)
+
+
+def _prepare_shaped_item(item, stored, kept, briefs, skips, utterance, option_rows):
+    chart = _chart_type(item, stored)
+    kind = _item_kind(item, chart, stored)
+    if _chart_unsupported(chart, kind):
+        _skip_unsupported_chart(item, chart, kept, skips)
+        return None
+    appearance, blocked = _widget_appearance(item, kind, chart, kept, skips)
+    if blocked:
+        return None
+    if chart in SCENE_CHART_TYPES:
+        return _attach_appearance(_scene_item(item, chart), appearance)
+    if chart and kind in {"", "widget"}:
+        item, shape_issue = _move_data_config(item, chart, briefs)
+        if shape_issue:
+            skips.append(_skip(item, "screen-item-invalid", kept=kept, detail=shape_issue))
+            return None
+    return _finish_item(item, chart, kind, appearance, briefs, kept, skips, stored, utterance, option_rows)
+
+
 def _prepare_item(item: dict, canvas_items: list[dict], briefs, skips: list, *, utterance: str = "", option_rows=None) -> dict | None:
     if not isinstance(item, dict):
         skips.append({"reason": "screen-chrome-invalid", "kept": False})
         return None
-    if "groupId" in item:
-        item = {key: value for key, value in item.items() if key != "groupId"}
+    item = _drop_group_id(item)
     retargeted = _retarget(dict(item), canvas_items)
     if retargeted is None:
         skips.append(_skip(item, "screen-target-unknown", kept=False))
@@ -548,136 +672,42 @@ def _prepare_item(item: dict, canvas_items: list[dict], briefs, skips: list, *, 
     item = retargeted
     stored = _stored_item(item, canvas_items)
     kept = stored is not None
-    title = str(item.get("title") or item.get("name") or "").strip()
-    if (
-        stored is None
-        and item.get("removed") is not True
-        and title
-        and not _AGAIN_RE.search(utterance or "")
-        and any(str(existing.get("title") or existing.get("name") or "").strip() == title for existing in canvas_items)
-    ):
+    if _same_title_exists(item, canvas_items, utterance, stored):
         skips.append(_skip(item, "duplicate-widget", kept=False))
         return None
     if item.get("removed") is True:
-        if not kept:
-            skips.append(_skip(item, "screen-target-unknown", kept=False))
-            return None
-        return {"id": item["id"], "removed": True}
+        return _removed_item(item, kept, skips)
     item, shape_issue = _rewrite_chart_kind(item)
     if shape_issue:
         skips.append(_skip(item, "screen-item-invalid", kept=kept, detail=shape_issue))
         return None
-    chart = _chart_type(item, stored)
-    kind = item.get("kind") or ("widget" if chart else stored.get("kind") if stored else "")
-    if chart in {"composedLineBar"} or (chart and chart not in SCREEN_CHART_TYPES and kind in {"", "widget"}):
-        skips.append(_skip(item, "screen-chart-unsupported", kept=kept))
-        return None
-    if chart in SCENE_CHART_TYPES:
-        return _scene_item(item, chart)
-    if chart and kind in {"", "widget"}:
-        item, shape_issue = _move_data_config(item, chart, briefs)
-        if shape_issue:
-            skips.append(_skip(item, "screen-item-invalid", kept=kept, detail=shape_issue))
-            return None
-    config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
-    touches_data = any(key in config for key in _DATA_KEYS) or (not kept and chart)
-    if kind in {"", "widget"} and chart and touches_data:
-        return _prepare_data_widget(item, chart, briefs, kept, skips, utterance=utterance, option_rows=option_rows, stored=stored)
-    if kind in {"", "widget"} and chart and _scroll_request(config):
-        if chart not in ROW_SCROLL_CHARTS:
-            skips.append(_skip(item, "screen-scroll-unsupported", kept=kept))
-            prepared = _geometry_item(item, chart)
-            prepared.pop("valueConfig", None)
-            return prepared if any(key in prepared for key in GEOMETRY_KEYS) or prepared.get("title") else None
-        prepared = _geometry_item(item, chart)
-        prepared["valueConfig"] = {"chartType": chart, **_scroll_request(config)}
-        return prepared
-    if kind in {"", "widget"} and chart:
-        return _geometry_item(item, chart)
-    if kind in _CHROME_KINDS:
-        prepared = _geometry_item(item, "")
-        prepared["kind"] = kind
-        for key in ("format", "preset", "decorationType", "shape", "textStyle", "shapeStyle"):
-            if key in item:
-                prepared[key] = item[key]
-        return prepared
-    if not kept:
-        skips.append(_skip(item, "screen-item-invalid", kept=False, detail="kind"))
-        return None
-    return _geometry_item(item, chart)
+    return _prepare_shaped_item(item, stored, kept, briefs, skips, utterance, option_rows)
 
 
 def _viewport(raw, skips: list) -> dict | None:
     if not isinstance(raw, dict):
         return None
-    viewport = {}
-    invalid = False
-    for key in ("width", "height"):
-        if key not in raw:
-            continue
-        value = raw.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            viewport[key] = value
-        else:
-            invalid = True
-    if "theme" in raw:
-        if raw.get("theme") in {"screen-dark", "screen-light"}:
-            viewport["theme"] = raw["theme"]
-        else:
-            invalid = True
-    if "adapter" in raw:
-        if raw.get("adapter") in {"fill", "fitWidth", "fitHeight"}:
-            viewport["adapter"] = raw["adapter"]
-        else:
-            invalid = True
-    background = raw.get("background")
-    if "background" in raw:
-        if (
-            isinstance(background, dict)
-            and background.get("type") == "color"
-            and isinstance(background.get("color"), str)
-            and background["color"].strip()
-        ):
-            viewport["background"] = {"type": "color", "color": background["color"]}
-        elif (
-            isinstance(background, dict)
-            and background.get("type") == "preset"
-            and isinstance(background.get("key"), str)
-            and background["key"].strip()
-        ):
-            viewport["background"] = {"type": "preset", "key": background["key"]}
-        elif (
-            isinstance(background, dict)
-            and background.get("type") == "image"
-            and isinstance(background.get("src"), str)
-            and background["src"].startswith("data:image/")
-        ):
-            viewport["background"] = {"type": "image", "src": background["src"]}
-        else:
-            invalid = True
-    if invalid:
-        skips.append({"reason": "screen-viewport-invalid", "kept": True})
+    viewport, issues = split_viewport(raw)
+    for issue in issues:
+        skip = {"reason": "screen-viewport-invalid", "kept": True}
+        for key in ("field", "values", "detail", "note"):
+            if issue.get(key) not in (None, "", []):
+                skip[key] = issue[key]
+        skips.append(skip)
     return viewport or None
 
 
 def _decorations(raw, skips: list) -> dict | None:
     if not isinstance(raw, dict):
         return None
+    if "showTitle" in raw or "title" in raw:
+        skips.append(_invalid_skip({"title": raw.get("title") if isinstance(raw.get("title"), str) else "标题"}, True, title_switch_issue()))
     decorations = {}
-    invalid = False
-    for key in ("showTitle", "showClock"):
-        if key not in raw:
-            continue
-        if isinstance(raw.get(key), bool):
-            decorations[key] = raw[key]
-        else:
-            invalid = True
-    if "title" in raw:
-        if isinstance(raw.get("title"), str):
-            decorations["title"] = raw["title"]
-        else:
-            invalid = True
-    if invalid:
+    if "showClock" not in raw:
+        return decorations or None
+    if isinstance(raw.get("showClock"), bool):
+        decorations["showClock"] = raw["showClock"]
+    else:
         skips.append({"reason": "screen-chrome-invalid", "name": "装饰", "kept": True})
     return decorations or None
 

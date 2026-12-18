@@ -14,9 +14,17 @@ export interface AnalysisTurnPresentation {
   messages: AnalysisTurnMessage[];
 }
 
+export interface CanvasWriteCorrection {
+  field: string;
+  values: string[];
+  i?: string;
+  name?: string;
+}
+
 export interface CanvasWriteReceipt {
   proposalId: string;
   outcome: 'applied' | 'partial' | 'noop' | 'refused';
+  corrections?: CanvasWriteCorrection[];
 }
 
 type CanvasId = string | number | undefined;
@@ -32,8 +40,17 @@ export const createCanvasWrites = () => {
       const isCurrent = () => ticket === generation;
       return {
         isCurrent,
-        finish(outcome: CanvasWriteReceipt['outcome']) {
-          if (isCurrent() && proposalId && id != null) last = { id, receipt: { proposalId, outcome } };
+        finish(outcome: CanvasWriteReceipt['outcome'], corrections?: CanvasWriteCorrection[]) {
+          if (isCurrent() && proposalId && id != null) {
+            last = {
+              id,
+              receipt: {
+                proposalId,
+                outcome,
+                ...(corrections?.length ? { corrections } : {}),
+              },
+            };
+          }
         },
       };
     },

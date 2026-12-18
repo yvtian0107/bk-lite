@@ -742,20 +742,20 @@ def _check_scope_item(item: dict, grant: _Grant, stored: dict[str, dict], *, scr
 
 
 def validate_analysis_write_scope(proposal: dict, *, surface: str, canvas: dict | None, utterance: str) -> dict | None:
-    """清单里的操作才能落到已有组件上。新建整张图只放行新组件。"""
+    """仪表盘仍按原话核对可改字段。大屏改哪一项由模型决定，不再用短语授权。"""
+    if surface == "screen":
+        return None
     text = user_utterance(utterance)
-    screen = surface == "screen"
-    key, title = ("items", "title") if screen else ("layout", "name")
-    stored, grant, early = _scope_gate(proposal, text, canvas, key, screen, title)
+    stored, grant, early = _scope_gate(proposal, text, canvas, "layout", False, "name")
     if early:
         return early[1]
-    items = [*(proposal.get(key) or []), *(proposal.get("groups") or [])]
+    items = [*(proposal.get("layout") or []), *(proposal.get("groups") or [])]
 
-    refusal = _check_top_scope(proposal, grant, {"schemaVersion", key, "groups", "screenId"})
+    refusal = _check_top_scope(proposal, grant, {"schemaVersion", "layout", "groups", "screenId"})
     if refusal:
         return refusal
     for item in items:
-        refusal = _check_scope_item(item, grant, stored, screen=screen, title=title)
+        refusal = _check_scope_item(item, grant, stored, screen=False, title="name")
         if refusal:
             return refusal
     leftover = [ident for ident in grant.edits if ident != _NEW]
