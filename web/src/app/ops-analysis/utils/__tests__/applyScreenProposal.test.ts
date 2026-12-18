@@ -317,3 +317,42 @@ test('a title and height delta keeps valueConfig and the other geometry', () => 
   assert.equal(next && 'w' in next ? next.w : 0, alarm && 'w' in alarm ? alarm.w : 0);
   assert.deepEqual(next && 'valueConfig' in next ? next.valueConfig : {}, alarm && 'valueConfig' in alarm ? alarm.valueConfig : {});
 });
+
+test('new data widgets without coordinates do not stack, and an explicit coordinate stays', () => {
+  const viewSets = buildDefaultScreenViewSets();
+  viewSets.items = [];
+  let sequence = 0;
+  const result = applyScreenProposal({
+    viewSets,
+    filters: [],
+    proposal: {
+      schemaVersion: '1.0',
+      items: [
+        { chartType: 'single', title: '主机总数', valueConfig: { chartType: 'single', dataSource: 1, selectedFields: ['value'] } },
+        { chartType: 'pie', title: '资源类型分布', valueConfig: { chartType: 'pie', dataSource: 2, dimensionField: 'type', valueField: 'value' } },
+        { chartType: 'bar', title: '各业务资源数量', valueConfig: { chartType: 'bar', dataSource: 3, dimensionField: 'biz', valueField: 'value' } },
+        { chartType: 'line', title: '资源增长趋势', x: 1200, y: 640, valueConfig: { chartType: 'line', dataSource: 4, dimensionField: 'day', valueField: 'value' } },
+      ],
+    },
+    allocateId: (preferred, used) => {
+      const next = preferred && !used.has(preferred) ? preferred : `widget-${sequence}`;
+      sequence += 1;
+      return next;
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const widgets = result.viewSets.items.filter((item) => item.kind === 'widget');
+  const spots = widgets.map((item) => `${item.x},${item.y}`);
+  assert.equal(new Set(spots).size, widgets.length);
+  const pinned = widgets.find((item) => 'title' in item && item.title === '资源增长趋势');
+  assert.equal(pinned && 'x' in pinned ? pinned.x : 0, 1200);
+  assert.equal(pinned && 'y' in pinned ? pinned.y : 0, 640);
+  const width = viewSets.viewport.width;
+  const height = viewSets.viewport.height;
+  widgets.forEach((item) => {
+    assert.ok(item.x >= 0 && item.y >= 0);
+    assert.ok(item.x + item.w <= width);
+    assert.ok(item.y + item.h <= height);
+  });
+});

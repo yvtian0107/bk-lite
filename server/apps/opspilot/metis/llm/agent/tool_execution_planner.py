@@ -988,6 +988,23 @@ _DASHBOARD_PREPARE_OBJECTIVE = (
 _SCREEN_PREPARE_OBJECTIVE = "只改用户这句话点名的大屏配置，调用 prepare_screen_proposal。位置用像素 x、y、w、h。不要写 groups 或 groupId。没点名的组件、位置、尺寸、背景和筛选都不要写。"
 
 
+def _analysis_plan_context(config: dict | None, surface: str):
+    from apps.operation_analysis.services.analysis_ai_harness import recall_analysis_turn
+    from apps.opspilot.services.skill_channel_tool_organization import TOOL_ACTOR_KEY
+    from apps.opspilot.utils.pending_question import resolve_conversation_key_from_mapping
+
+    configurable = (config or {}).get("configurable") or {}
+    if configurable.get(TOOL_ACTOR_KEY):
+        return None, None
+    identity = configurable.get("caller_identity")
+    if not isinstance(identity, dict) or not identity.get("username") or not identity.get("team_id"):
+        return None, None
+    extra = getattr(configurable.get("graph_request"), "extra_config", None) or configurable.get("extra_config") or {}
+    canvas = extra.get(surface + "_canvas") if isinstance(extra, dict) else None
+    record = recall_analysis_turn(resolve_conversation_key_from_mapping(configurable), identity)
+    return record if isinstance(record, dict) else None, canvas if isinstance(canvas, dict) else None
+
+
 def ensure_dashboard_prepare_follows_search(
     plan: ToolExecutionPlan,
     available_names: set[str],
@@ -996,12 +1013,22 @@ def ensure_dashboard_prepare_follows_search(
     user_message: str = "",
     screen_canvas: bool = False,
     on_canvas: bool = False,
+    config: dict | None = None,
 ) -> ToolExecutionPlan:
     """按本轮意图决定要不要在检索后补方案。询问步骤保留。"""
-    from apps.operation_analysis.services.analysis_ai_harness import gate_analysis_tool_plan
+    from apps.operation_analysis.services.analysis_ai_harness import (
+        WRITE_INTENTS,
+        build_turn_record,
+        gate_analysis_tool_plan,
+        remember_analysis_turn,
+        resolve_analysis_turn,
+    )
+    from apps.opspilot.utils.pending_question import resolve_conversation_key_from_mapping
 
     before = {tool for step in plan.steps for tool in step.tools}
     screen = screen_canvas or (not on_canvas and ("## 大屏编辑状态" in user_message or "## 大屏组件编号" in user_message))
+    surface = "screen" if screen else "dashboard"
+    prior, canvas = _analysis_plan_context(config, surface)
     fixed = gate_analysis_tool_plan(
         plan,
         message=user_message,
@@ -1009,7 +1036,27 @@ def ensure_dashboard_prepare_follows_search(
         screen_canvas=screen,
         on_canvas=on_canvas,
         max_steps=max_steps,
+        prior=prior,
+        canvas=canvas,
+        surface=surface,
     )
+    planned = {tool for step in fixed.steps for tool in step.tools}
+    if config and "request_user_choice" in planned and not planned & {"search_data_sources", "prepare_dashboard_proposal", "prepare_screen_proposal"}:
+        resolved = resolve_analysis_turn(user_message, on_canvas=on_canvas or screen, prior=prior, canvas=canvas, surface=surface)
+        if resolved["intent"] in WRITE_INTENTS or resolved["continued"]:
+            identity = ((config.get("configurable") or {}).get("caller_identity")) or {}
+            remember_analysis_turn(
+                resolve_conversation_key_from_mapping(config.get("configurable") or {}),
+                identity,
+                build_turn_record(
+                    intent=resolved["intent"] if resolved["intent"] in WRITE_INTENTS else "clarify",
+                    surface=surface,
+                    outcome="noted",
+                    instruction=resolved["instruction"],
+                    awaiting=True,
+                    focus_ids=(prior or {}).get("focusIds"),
+                ),
+            )
     added = {tool for step in fixed.steps for tool in step.tools} - before
     prepare_tool = next((tool for tool in ("prepare_screen_proposal", "prepare_dashboard_proposal") if tool in added), "")
     if prepare_tool and "search_data_sources" in before:
@@ -2210,6 +2257,7 @@ class ToolExecutionPlanner:
         ppt_master_packages: Sequence[Any] | None = None,
         screen_canvas: bool = False,
         on_canvas: bool = False,
+        config: dict | None = None,
     ) -> ToolExecutionPlan:
         if not isinstance(payload, dict):
             raise ToolPlanningError("规划模型未返回 JSON 对象")
@@ -2261,6 +2309,7 @@ class ToolExecutionPlanner:
             user_message=user_message,
             screen_canvas=screen_canvas,
             on_canvas=on_canvas,
+            config=config,
         )
         plan = enforce_list_metrics_with_query(plan, available_names, max_tools_per_step=self._max_tools_per_step)
         plan = colocate_mlops_predict_with_monitor_query(plan, available_names, max_tools_per_step=self._max_tools_per_step)
@@ -2646,6 +2695,7 @@ class ToolExecutionPlanner:
                     ppt_master_packages=ppt_master_packages,
                     screen_canvas=open_screen,
                     on_canvas=on_canvas,
+                    config=config,
                 )
 
             plan = normalize(payload, lookup_tools or tools)
