@@ -68,12 +68,14 @@ const hasSavedValue = (value: unknown) => (
   value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && value.length === 0)
 );
 
-const savedParams = (raw: unknown): { name: string; value: unknown }[] => {
+const savedParams = (raw: unknown): { name: string; value: unknown; alias_name?: string }[] => {
   if (!Array.isArray(raw)) return [];
-  const params: { name: string; value: unknown }[] = [];
+  const params: { name: string; value: unknown; alias_name?: string }[] = [];
   for (const item of raw) {
     if (!isRecord(item) || typeof item.name !== 'string' || !item.name || !hasSavedValue(item.value)) continue;
-    params.push({ name: item.name, value: item.value });
+    const entry: { name: string; value: unknown; alias_name?: string } = { name: item.name, value: item.value };
+    if (typeof item.alias_name === 'string' && item.alias_name.trim()) entry.alias_name = item.alias_name;
+    params.push(entry);
   }
   return params;
 };
@@ -116,6 +118,7 @@ export const buildDashboardCanvasTargetsSection = (
     const widget: Record<string, unknown> = { i: item.i, name };
     const config = isRecord(item.valueConfig) ? item.valueConfig as Record<string, unknown> : undefined;
     if (config) {
+      if (typeof config.chartType === 'string' && config.chartType) widget.chartType = config.chartType;
       const dataSource = config.dataSource;
       if ((typeof dataSource === 'string' && dataSource !== '') || typeof dataSource === 'number') {
         widget.dataSource = dataSource;

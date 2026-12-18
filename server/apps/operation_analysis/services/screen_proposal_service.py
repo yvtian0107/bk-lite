@@ -86,7 +86,22 @@ def _compact_item(item: dict) -> dict | None:
     chart = item.get("chartType") if isinstance(item.get("chartType"), str) else config.get("chartType")
     if isinstance(chart, str) and chart:
         entry["chartType"] = chart
+    source = item.get("dataSource")
+    if source in (None, ""):
+        source = config.get("dataSource")
+    if source not in (None, ""):
+        entry["dataSource"] = source
+    raw_params = item.get("params") if "params" in item else config.get("dataSourceParams")
+    params = _saved_params(raw_params)
+    if params:
+        entry["params"] = params
     return entry
+
+
+def _saved_params(raw) -> list[dict]:
+    from apps.operation_analysis.services.dashboard_proposal_service import _saved_param_entries
+
+    return _saved_param_entries(raw)
 
 
 def screen_canvas_from_page_context(page_context) -> dict | None:
@@ -254,10 +269,22 @@ def _invalid_skip(item, kept: bool, issue: dict) -> dict:
 
 
 def _dashboard_widget(stored: dict | None, ident: str) -> dict | None:
+    """短名单上的数据源、参数和图表类型要交给仪表盘准备逻辑，不能只在大屏条目里留着。"""
     if not isinstance(stored, dict):
         return None
     config = stored.get("valueConfig") if isinstance(stored.get("valueConfig"), dict) else {}
     widget = {"i": stored.get("id") or ident, "name": stored.get("title") or stored.get("name") or ""}
+    chart = stored.get("chartType") if isinstance(stored.get("chartType"), str) else config.get("chartType")
+    if isinstance(chart, str) and chart:
+        widget["chartType"] = chart
+    source = stored.get("dataSource")
+    if source in (None, ""):
+        source = config.get("dataSource")
+    if source not in (None, ""):
+        widget["dataSource"] = source
+    params = stored.get("params")
+    if isinstance(params, list) and params:
+        widget["params"] = params
     if config:
         widget["valueConfig"] = config
     return widget

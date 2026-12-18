@@ -198,6 +198,26 @@ const applyScroll = (
   return next;
 };
 
+const sameStoredSource = (stored: ValueConfig | undefined, proposal: ValueConfig | undefined) => {
+  if (!proposal || !hasOwn(proposal, 'dataSource')) return true;
+  const current = stored?.dataSource == null ? '' : String(stored.dataSource);
+  const next = proposal.dataSource == null ? '' : String(proposal.dataSource);
+  return current === next;
+};
+
+const overlayScreenParams = (
+  stored: ValueConfig['dataSourceParams'],
+  proposal: ValueConfig['dataSourceParams'],
+): ValueConfig['dataSourceParams'] => {
+  const proposalByName = new Map((proposal || []).map((param) => [param.name, param]));
+  return (stored || []).map((param) => {
+    const next = proposalByName.get(param.name);
+    if (!next) return param;
+    const inputConfig = hasOwn(next, 'inputConfig') ? next.inputConfig : param.inputConfig;
+    return { ...param, ...next, name: param.name, inputConfig };
+  });
+};
+
 const mergeWidgetConfig = (
   stored: ValueConfig | undefined,
   proposal: ScreenProposalItem,
@@ -206,12 +226,16 @@ const mergeWidgetConfig = (
   existed: boolean,
   skips: ProposalSkip[],
 ): ValueConfig => {
+  const proposalConfig = proposal.valueConfig || {};
   const merged = omitForeignChartTypeFields({
     ...(stored || {}),
-    ...(proposal.valueConfig || {}),
+    ...proposalConfig,
     chartType,
     ...(isSceneWidgetType(chartType) ? { sceneWidgetType: chartType } : {}),
   }, chartType);
+  if (Array.isArray(proposalConfig.dataSourceParams) && sameStoredSource(stored, proposalConfig)) {
+    merged.dataSourceParams = overlayScreenParams(stored?.dataSourceParams, proposalConfig.dataSourceParams);
+  }
   return applyScroll(merged, proposal.valueConfig, chartType, label, existed, skips);
 };
 

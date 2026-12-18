@@ -2997,6 +2997,87 @@ def _note_dashboard_scroll(config: dict, item: dict, skipped: list) -> None:
     )
 
 
+def _submitted_config(config: dict) -> dict:
+    submitted = {key: value for key, value in config.items() if key != "dataSourceParams"}
+    params = config.get("dataSourceParams")
+    if isinstance(params, list):
+        submitted["dataSourceParams"] = [dict(item) if isinstance(item, dict) else item for item in params]
+    return submitted
+
+
+def _inherit_omitted_source(config: dict, item: dict, stored_widgets) -> bool:
+    """只在对上当前组件、且提案没写数据源时，用这张卡原来的数据源做校验。显式提交的值不回退。"""
+    if "dataSource" in config and config.get("dataSource") is not None:
+        return False
+    stored = _stored_widget(stored_widgets, item)
+    if stored is None:
+        return False
+    source = stored.get("dataSource")
+    if source in (None, ""):
+        return False
+    config["dataSource"] = source
+    return True
+
+
+def _partial_same_binding(stored, source_id, chart_type) -> bool:
+    """图表类型和数据源都没变时，省略数据源和显式提交原编号是同一种局部修改。"""
+    if not isinstance(stored, dict) or not _same_saved_source(stored.get("dataSource"), source_id):
+        return False
+    stored_chart = stored.get("chartType")
+    return isinstance(stored_chart, str) and bool(stored_chart) and stored_chart == str(chart_type or "")
+
+
+def _validated_param_delta(submitted: dict, validated: dict, fills, widget_id) -> list:
+    """参数名来自提交或用户原话。值只取校验后仍存在的声明参数，不把未声明参数写回去。"""
+    by_name = {}
+    validated_params = []
+    for param in validated.get("dataSourceParams") or []:
+        if not isinstance(param, dict) or not isinstance(param.get("name"), str) or not param.get("name"):
+            continue
+        by_name[param["name"]] = param
+        validated_params.append(param)
+    spoken = set()
+    for fill in fills or []:
+        if not isinstance(fill, dict) or fill.get("fromUtterance") is not True:
+            continue
+        if fill.get("widget") not in (None, widget_id):
+            continue
+        if isinstance(fill.get("name"), str) and fill.get("name"):
+            spoken.add(fill["name"])
+    ordered = []
+    seen = set()
+    for param in submitted.get("dataSourceParams") or []:
+        name = param.get("name") if isinstance(param, dict) else None
+        if name in by_name and name not in seen:
+            ordered.append(name)
+            seen.add(name)
+    for param in validated_params:
+        name = param["name"]
+        if name in spoken and name not in seen:
+            ordered.append(name)
+            seen.add(name)
+    kept = []
+    for name in ordered:
+        current = by_name[name]
+        if "value" not in current:
+            continue
+        kept.append({"name": name, "value": current.get("value")})
+    return kept
+
+
+def _partial_delta(submitted: dict, validated: dict, fills, item: dict) -> dict:
+    """提交内容只决定改哪些字段。写回值必须是校验和清理之后还留着的结果。"""
+    delta = {}
+    for key in submitted:
+        if key in {"dataSource", "dataSourceParams"} or key not in validated:
+            continue
+        delta[key] = validated[key]
+    params = _validated_param_delta(submitted, validated, fills, item.get("i") or item.get("id"))
+    if params:
+        delta["dataSourceParams"] = params
+    return delta
+
+
 def _take_datasource_widget(
     item: dict,
     config: dict,
@@ -3013,6 +3094,8 @@ def _take_datasource_widget(
     stored_widgets=None,
 ) -> dict | None:
     _drop_retired_topn(config)
+    submitted = _submitted_config(config)
+    _inherit_omitted_source(config, item, stored_widgets)
     source = _brief_for_datasource(by_id, config.get("dataSource"))
     if source is None:
         pending.append({"index": index, "reason": "datasource_not_found", "dataSource": config.get("dataSource")})
@@ -3059,7 +3142,11 @@ def _take_datasource_widget(
         return icon_failure
     if isinstance(style, dict):
         config["singleStyle"] = style
-    layout.append(_label_widget({**item, "valueConfig": config}, config, source))
+    stored = _stored_widget(stored_widgets, item)
+    if _partial_same_binding(stored, config.get("dataSource"), chart_type):
+        layout.append({**item, "valueConfig": _partial_delta(submitted, config, fills, item)})
+    else:
+        layout.append(_label_widget({**item, "valueConfig": config}, config, source))
     return None
 
 
@@ -3364,14 +3451,18 @@ def _canvas_from_section(page_context, section_id: str) -> dict | None:
 
 
 def _saved_param_entries(raw) -> list[dict]:
-    """只留参数名和非空值。空 value 不带上，避免页面合并时盖掉画布原值。"""
+    """只留参数名、别名和非空值。空 value 不带上，避免页面合并时盖掉画布原值。"""
     entries = []
     for item in raw or []:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item.get("name"):
             continue
         if "value" not in item or _empty_param_value(item.get("value")):
             continue
-        entries.append({"name": item["name"], "value": item.get("value")})
+        entry = {"name": item["name"], "value": item.get("value")}
+        alias = item.get("alias_name")
+        if isinstance(alias, str) and alias.strip():
+            entry["alias_name"] = alias.strip()
+        entries.append(entry)
     return entries
 
 
@@ -3393,10 +3484,13 @@ def _saved_source_entries(raw) -> list[dict]:
 
 
 def _canvas_widget_entry(item: dict) -> dict:
-    """短名单和完整快照都收成同一份：编号、名称、数据源、已存参数。不带整份编辑配置。"""
+    """短名单和完整快照都收成同一份：编号、名称、图表类型、数据源、已存参数。不带整份编辑配置。"""
     name = item.get("name") if isinstance(item.get("name"), str) else ""
     entry = {"i": item["i"], "name": name.strip()}
     config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
+    chart = item.get("chartType") if isinstance(item.get("chartType"), str) else config.get("chartType")
+    if isinstance(chart, str) and chart:
+        entry["chartType"] = chart
     data_source = item.get("dataSource")
     if data_source in (None, ""):
         data_source = config.get("dataSource")

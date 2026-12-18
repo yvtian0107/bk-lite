@@ -265,8 +265,7 @@ def _catalog_display(clause: str, hit: _CatalogHit) -> None:
             hit.config[field] = None
             hit.matched = True
     if "条数" in clause or "只看前" in clause:
-        hit.config["displayLimit"] = None
-        hit.matched = True
+        hit.permit({"displayLimit", "dataSourceParams"})
     if "量程" in clause:
         hit.permit({"gaugeMin", "gaugeMax"})
     for phrase in _DISPLAY_NOTES:
@@ -404,6 +403,49 @@ def _bind_grow(grant, stored, clause, previous, canvas):
     return grant, previous, False
 
 
+def _saved_param_mention(clause: str, stored: dict) -> str | None:
+    """原话点到当前组件已有参数的名称或别名时，才允许改 dataSourceParams。组件名里的同名片段不算。"""
+    if not isinstance(stored, dict):
+        return None
+    visible = clause
+    for widget in stored.values():
+        if not isinstance(widget, dict):
+            continue
+        name = widget.get("name")
+        if isinstance(name, str) and name:
+            visible = visible.replace(name, " ")
+    found = None
+    for widget in stored.values():
+        if not isinstance(widget, dict):
+            continue
+        for param in widget.get("params") or []:
+            if not isinstance(param, dict):
+                continue
+            for key in ("alias_name", "name"):
+                text = param.get(key)
+                if not isinstance(text, str):
+                    continue
+                phrase = text.strip()
+                if len(phrase) < 2 or phrase not in visible:
+                    continue
+                if found is None or len(phrase) > len(found):
+                    found = phrase
+    return found
+
+
+def _allow_saved_param(catalog: dict, clause: str, stored: dict) -> None:
+    if _saved_param_mention(clause, stored):
+        catalog["allow"].add("dataSourceParams")
+        catalog["any_of"].add("dataSourceParams")
+
+
+def _saved_param_subject(clause: str, stored: dict) -> str | None:
+    phrase = _saved_param_mention(clause, stored)
+    if phrase is None:
+        return None
+    return clause[: clause.find(phrase)]
+
+
 def _requested(text: str, stored: dict[str, dict], title: str, *, screen: bool, canvas: dict | None = None) -> _Grant:
     if _REDESIGN_RE.search(text):
         return _redesign_grant(text)
@@ -473,6 +515,7 @@ def _requested(text: str, stored: dict[str, dict], title: str, *, screen: bool, 
                 grant.legend = True
             if not any(catalog[key] for key in ("root", "config", "allow", "any_of")):
                 continue
+            _allow_saved_param(catalog, clause, stored)
             subject = catalog["subject"] if catalog["subject"] is not None else clause
             if catalog["subject"] is None and catalog["cut"] is not None:
                 subject = clause[: catalog["cut"]]
@@ -500,6 +543,19 @@ def _requested(text: str, stored: dict[str, dict], title: str, *, screen: bool, 
                 continue
             _remember(grant.edits, targets, {"removed": True}, {}, set(), set())
             bound = targets
+        elif _saved_param_mention(clause, stored):
+            bound = _bind(
+                grant,
+                stored,
+                root={},
+                config={},
+                allow={"dataSourceParams"},
+                any_of={"dataSourceParams"},
+                subject=_saved_param_subject(clause, stored) or "",
+                creating=grant.create,
+                previous=previous,
+                canvas=canvas,
+            )
         else:
             continue
         if grant.unclear or bound is None:
