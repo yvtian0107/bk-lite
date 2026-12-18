@@ -741,21 +741,39 @@ def _check_scope_item(item: dict, grant: _Grant, stored: dict[str, dict], *, scr
     return None
 
 
+def _removal_requested(text: str) -> bool:
+    """删除意图沿用本文件的删除词和否定切分。否定分句里的删除不算。"""
+    for raw in re.split(r"[，,；;。\n]", text):
+        clause = _NEGATIVE.split(raw, maxsplit=1)[0].strip()
+        if clause and _REMOVE.search(clause):
+            return True
+    return False
+
+
+def _screen_removal_refusal(proposal: dict, utterance: str) -> dict | None:
+    items = proposal.get("items") or []
+    if not any(isinstance(item, dict) and item.get("removed") is True for item in items):
+        return None
+    if _removal_requested(user_utterance(utterance)):
+        return None
+    return _refused("removed")
+
+
 def validate_analysis_write_scope(proposal: dict, *, surface: str, canvas: dict | None, utterance: str) -> dict | None:
-    """清单里的操作才能落到已有组件上。新建整张图只放行新组件。"""
+    """仪表盘仍按原话核对可改字段。大屏不限制可改字段，只拦住没提出的删除。"""
+    if surface == "screen":
+        return _screen_removal_refusal(proposal, utterance)
     text = user_utterance(utterance)
-    screen = surface == "screen"
-    key, title = ("items", "title") if screen else ("layout", "name")
-    stored, grant, early = _scope_gate(proposal, text, canvas, key, screen, title)
+    stored, grant, early = _scope_gate(proposal, text, canvas, "layout", False, "name")
     if early:
         return early[1]
-    items = [*(proposal.get(key) or []), *(proposal.get("groups") or [])]
+    items = [*(proposal.get("layout") or []), *(proposal.get("groups") or [])]
 
-    refusal = _check_top_scope(proposal, grant, {"schemaVersion", key, "groups", "screenId"})
+    refusal = _check_top_scope(proposal, grant, {"schemaVersion", "layout", "groups", "screenId"})
     if refusal:
         return refusal
     for item in items:
-        refusal = _check_scope_item(item, grant, stored, screen=screen, title=title)
+        refusal = _check_scope_item(item, grant, stored, screen=False, title="name")
         if refusal:
             return refusal
     leftover = [ident for ident in grant.edits if ident != _NEW]

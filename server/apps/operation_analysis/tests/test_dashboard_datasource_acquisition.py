@@ -1098,7 +1098,7 @@ def test_visible_briefs_carry_address_path_and_index_without_secrets(actor, monk
     for utterance, source_id in (
         ("用 db.local:5432/app 加一个表格", orders.id),
         ("用 /api/alerts/trend 加一个折线图", first_rest.id),
-        ("用 logs-alert 的查询 {\"match_all\":{}} 加一个折线图", first_index.id),
+        ('用 logs-alert 的查询 {"match_all":{}} 加一个折线图', first_index.id),
     ):
         blocked = prepare_dashboard_proposal(_minimal_line(source_id), briefs, utterance=utterance)
         assert blocked["reason"] == "awaiting_choice", utterance
@@ -1692,9 +1692,7 @@ def test_empty_search_records_the_add_question(actor):
         cache.clear()
 
 
-_MYSQL_SPOKEN = (
-    "新增一个 MySQL 数据源，地址 127.0.0.1:3306，数据库 oa_accept，用户名 accept，SQL：" + _AMOUNT_SQL
-)
+_MYSQL_SPOKEN = "新增一个 MySQL 数据源，地址 127.0.0.1:3306，数据库 oa_accept，用户名 accept，SQL：" + _AMOUNT_SQL
 
 
 def _amount_query(**extra):
@@ -1941,6 +1939,15 @@ def test_origin_turn_strips_prepare_until_the_plan_is_saved():
     assert origin_turn_plan_tools([["resolve_dashboard_data_origin"], ["prepare_dashboard_proposal"]], "saved") == [
         ["resolve_dashboard_data_origin"],
         ["prepare_dashboard_proposal"],
+    ]
+    assert origin_turn_plan_tools(
+        [["describe_screen_capability", "prepare_screen_proposal"]],
+        "saved",
+        prepare_tool="prepare_screen_proposal",
+    ) == [
+        ["resolve_dashboard_data_origin"],
+        ["describe_screen_capability"],
+        ["describe_screen_capability", "prepare_screen_proposal"],
     ]
 
 

@@ -36,6 +36,7 @@ from apps.operation_analysis.services.analysis_ai_harness import (
     validate_proposal_envelope,
 )
 from apps.operation_analysis.services.analysis_write_scope import validate_analysis_write_scope
+from apps.operation_analysis.services.screen_editor_catalog import capability_detail, capability_index
 from apps.opspilot.metis.llm.tools.rpc_identity import resolve_rpc_user_info
 from apps.opspilot.services.skill_channel_tool_organization import OrganizationChoiceRequired
 from apps.rpc.base import AppClient, RpcClient
@@ -1425,22 +1426,18 @@ def prepare_dashboard_proposal(
 _SCREEN_PROPOSAL_HINT = (
     "校验当前打开的运营分析大屏方案，交给页面尝试应用。仪表盘用 prepare_dashboard_proposal，不要用本工具改仪表盘。"
     'proposal.schemaVersion 为 "1.0"。组件放在 items，不要写 layout。'
-    "大屏没有分组，不要写 groups 或 groupId。" + SCREEN_GEOMETRY_CONTRACT + "可写 zIndex。只写用户点名的项。"
-    "没点名的组件、位置、尺寸、背景、主题和筛选不要写，省略的键留在画布上。"
-    "图表、文本、时钟、标题、装饰和形状都可以改位置。"
-    "text、clock、titleFrame、decoration、shape 用对应 kind。"
-    "数据图表的 dataSource 只能填 search_data_sources 返回的数字 id，字段只能填该数据源 fields 里的 name。"
-    "room3D 和 application3D 只写在大屏，valueConfig.sceneWidgetType 与 chartType 相同。"
-    "不要写 composedLineBar，那是仪表盘图表。"
-    "列表自动滚动只给 table、topN、eventTable、cardList、multiValue：autoScroll 为 true，scrollSeconds 为正数。"
-    "其他图表不要写 autoScroll 或 scrollSeconds。"
-    "viewport 可写 width、height、theme（screen-dark 或 screen-light）、adapter（fill、fitWidth、fitHeight）和 background。"
-    "decorations 可写 showTitle、showClock、title。"
-    "filters 不写就保留定义，写 [] 也不清空。removed 不能删除筛选定义。"
-    "filterValues 不写就保留。某条 id 写 null、空字符串或空数组才清空该条当前值。"
-    "removed 为 true 才删除点名的组件。"
+    "大屏没有分组，不要写 groups 或 groupId。"
+    + SCREEN_GEOMETRY_CONTRACT
+    + "可写 zIndex。"
+    + capability_index()
+    + "数据图表的 kind 固定为 widget，图表类型写 chartType，不要把 single、pie、bar 写进 kind。"
+    "dataSource 和字段写在 valueConfig。dataSource 只能填 search_data_sources 返回的数字 id。"
+    "removed 为 true 才删除点名的组件，并且必须对上已有组件。"
     "screen_id 用 current。分享页和轮播播放不会写入。"
-    "用户要求改这张大屏时必须调用本工具，不能只输出文字方案。"
+    "用户要求改这张大屏时必须调用本工具，不能只输出文字方案。不要声称已经保存。"
+)
+_SCREEN_CAPABILITY_HINT = (
+    "读取大屏编辑器某一类配置的字段和合法值。category 由你根据要改的内容选择，例如 titleFrame、appearance、widget、text、clock、decoration、shape、viewport、filters、scroll。不要根据用户原话里的词来决定类别。"
 )
 
 
@@ -1451,6 +1448,11 @@ def prepare_screen_proposal(
     config: RunnableConfig = None,
 ) -> dict:
     return _prepare_analysis("screen", proposal, screen_id, config)
+
+
+@tool(description=_SCREEN_CAPABILITY_HINT)
+def describe_screen_capability(category: str) -> dict:
+    return capability_detail(category)
 
 
 def _analysis_turn_intent(config, screen: bool, utterance: str, canvas, caller):
@@ -1705,7 +1707,10 @@ def origin_turn_plan_tools(step_tools: list[list[str]], action: str, prepare_too
     kept = [[name for name in step if name not in CANVAS_WRITE_TOOLS] for step in step_tools]
     tools = _with_origin_tool([step for step in kept if step])
     if action == "saved" and prepare_tool in CANVAS_WRITE_TOOLS:
-        tools.append([prepare_tool])
+        write = [prepare_tool]
+        if prepare_tool == "prepare_screen_proposal" and any("describe_screen_capability" in step for step in step_tools):
+            write = ["describe_screen_capability", prepare_tool]
+        tools.append(write)
     return tools
 
 
@@ -1836,5 +1841,7 @@ __all__ = [
     "CONSTRUCTOR_PARAMS",
     "search_data_sources",
     "prepare_dashboard_proposal",
+    "prepare_screen_proposal",
+    "describe_screen_capability",
     "resolve_dashboard_data_origin",
 ]

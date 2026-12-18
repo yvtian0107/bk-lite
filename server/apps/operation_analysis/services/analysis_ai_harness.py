@@ -22,11 +22,13 @@ REVIEW_STATES = ("checked", "unchecked", "advisory", "not_requested")
 
 DASHBOARD_PREPARE_TOOL = "prepare_dashboard_proposal"
 SCREEN_PREPARE_TOOL = "prepare_screen_proposal"
+SCREEN_CAPABILITY_TOOL = "describe_screen_capability"
 SEARCH_TOOL = "search_data_sources"
 ORIGIN_TOOL = "resolve_dashboard_data_origin"
 CHOICE_TOOL = "request_user_choice"
 CANVAS_WRITE_TOOLS = frozenset({DASHBOARD_PREPARE_TOOL, SCREEN_PREPARE_TOOL})
 ANALYSIS_TOOLS = CANVAS_WRITE_TOOLS | {SEARCH_TOOL, ORIGIN_TOOL}
+_SCREEN_LOOKUP_TOOLS = frozenset({SEARCH_TOOL, ORIGIN_TOOL})
 
 DASHBOARD_GRID_CONTRACT = "画布 24 列，同一行宽度之和不得超过 24。"
 SCREEN_GEOMETRY_CONTRACT = "位置和大小是画布像素 x、y、w、h。"
@@ -117,6 +119,7 @@ REASON_ACTIONS = {
     "screen-scroll-unsupported": "skip",
     "screen-no-groups": "skip",
     "screen-target-unknown": "skip",
+    "screen-item-invalid": "skip",
     "screen-viewport-invalid": "skip",
     "screen-chrome-invalid": "skip",
     "screen-widget-rejected": "skip",
@@ -153,6 +156,9 @@ _SKIP_NOTICES = {
     "screen-scroll-unsupported": "这种图表没有自动滚动，滚动设置没有写入。",
     "screen-no-groups": "大屏没有分组，分组没有写入。",
     "screen-target-unknown": "对不上当前大屏上的组件，没有写入。",
+    "screen-item-invalid": (
+        "组件结构不合法，没有写入。跳过项里的 field 和 values 是这一项的正确字段和合法值。" "数据图表的 kind 写 widget，图表类型写 chartType，数据源和字段写在 valueConfig。标题元素的 kind 写 titleFrame。"
+    ),
     "screen-viewport-invalid": "画布尺寸、背景或主题不合法，这一项没有写入。",
     "screen-chrome-invalid": "装饰配置不合法，这一项没有写入。",
     "screen-widget-rejected": "组件不符合大屏编辑器的要求，没有写入。",
@@ -457,6 +463,39 @@ def follow_up_for_reason(reason: str) -> str:
     return REASON_ACTIONS.get(str(reason or ""), "retry")
 
 
+def _corrections_sentence(corrections) -> str:
+    if not isinstance(corrections, list):
+        return ""
+    bits = []
+    for item in corrections:
+        sentence = _correction_sentence(item) if isinstance(item, dict) else ""
+        if sentence:
+            bits.append(sentence)
+    if not bits:
+        return ""
+    return "页面结果和这次提交不一致：" + "".join(bits)
+
+
+def _correction_sentence(entry: dict) -> str:
+    field = entry.get("field")
+    if not isinstance(field, str) or not field:
+        return ""
+    who = entry.get("name") if isinstance(entry.get("name"), str) and entry.get("name") else entry.get("i")
+    prefix = f"{who}：" if isinstance(who, str) and who else ""
+    values = entry.get("values")
+    sentence = ""
+    if isinstance(values, list) and values:
+        shown = "、".join(str(item) for item in values)
+        sentence = f"{field} 的合法值是 {shown}。"
+    preset = entry.get("preset")
+    if isinstance(preset, list) and preset:
+        sentence += "titleFrame.preset 的合法值是 " + "、".join(str(item) for item in preset) + "。"
+    note = entry.get("note")
+    if isinstance(note, str) and note and note not in sentence:
+        sentence += note
+    return prefix + sentence if sentence else ""
+
+
 def notice_for(reason: str) -> str:
     text = _NOTICES.get(str(reason or ""))
     if text:
@@ -542,7 +581,14 @@ def prior_turn_text(record: dict | None, *, canvas: dict | None = None, surface:
             isinstance(receipt, dict) and record.get("proposalId") and receipt.get("proposalId") == record["proposalId"] and outcome in _PAGE_RECEIPTS
         )
         if matched:
-            record = {**record, "outcome": outcome, "notice": _NOTICES[outcome], "pageReceipt": outcome}
+            notice = _NOTICES[outcome]
+            corrections = receipt.get("corrections") if isinstance(receipt, dict) else None
+            sentence = _corrections_sentence(corrections)
+            if sentence:
+                notice += sentence
+            record = {**record, "outcome": outcome, "notice": notice, "pageReceipt": outcome}
+            if isinstance(corrections, list) and corrections:
+                record["corrections"] = corrections
         else:
             # 没有页面回执时仍是 prepared，不把它当成失败去 retry，也不升级成已写入。
             record = {**record, "pageReceipt": "absent"}
@@ -673,7 +719,7 @@ def build_turn_record(
         entries.append(
             _entry(
                 code,
-                **{key: skip.get(key) for key in ("i", "name") if skip.get(key) not in (None, "")},
+                **{key: skip.get(key) for key in ("i", "name", "field", "values", "detail", "note", "preset") if skip.get(key) not in (None, "", [])},
             )
         )
     if fields:
@@ -687,6 +733,10 @@ def build_turn_record(
         if text not in seen:
             seen.add(text)
             notices.append(text)
+        correction = _correction_sentence(item)
+        if correction and correction not in seen:
+            seen.add(correction)
+            notices.append(correction)
     if review == "unchecked":
         notices.append(_NOTICES["unchecked"])
     elif review == "advisory":
@@ -718,6 +768,26 @@ def build_turn_record(
 
 def _step_tools(steps) -> set[str]:
     return {tool for step in steps for tool in (step.tools or [])}
+
+
+def _screen_write_tools(prepare_tool: str, available_names: set[str], screen_canvas: bool) -> list[str]:
+    if screen_canvas and SCREEN_CAPABILITY_TOOL in available_names:
+        return [SCREEN_CAPABILITY_TOOL, prepare_tool]
+    return [prepare_tool]
+
+
+def _keep_screen_capability(steps, available_names: set[str], screen_canvas: bool):
+    """查阅数据源或来源的步骤保留能力清单。settled 只收走方案工具，不收走这份清单。"""
+    if not screen_canvas or SCREEN_CAPABILITY_TOOL not in available_names:
+        return steps
+    kept = []
+    for step in steps:
+        tools = list(step.tools or [])
+        if SCREEN_CAPABILITY_TOOL in tools or not _SCREEN_LOOKUP_TOOLS.intersection(tools):
+            kept.append(step)
+            continue
+        kept.append(step.model_copy(update={"tools": [SCREEN_CAPABILITY_TOOL, *tools]}))
+    return kept
 
 
 def _without_tools(plan, blocked: set[str]):
@@ -785,12 +855,15 @@ def gate_analysis_tool_plan(
 
     prepare_tool = SCREEN_PREPARE_TOOL if screen_canvas else DASHBOARD_PREPARE_TOOL
     objective = _SCREEN_PREPARE_OBJECTIVE if screen_canvas else _DASHBOARD_PREPARE_OBJECTIVE
-    prepare = ToolExecutionStep(objective=objective, tools=[prepare_tool])
+    write_tools = _screen_write_tools(prepare_tool, available_names, screen_canvas)
+    if SCREEN_CAPABILITY_TOOL in write_tools:
+        objective = "写某一类字段前先调用 describe_screen_capability。" + objective
+    prepare = ToolExecutionStep(objective=objective, tools=write_tools)
     settled = intent == "revise" and _settled_revise(resolved["delta"] if resolved["continued"] else instruction)
     blocked = set(ANALYSIS_TOOLS | {CHOICE_TOOL}) if settled else set(CANVAS_WRITE_TOOLS)
     if _drop_unsolicited_choice(intent, instruction):
         blocked.add(CHOICE_TOOL)
-    kept = _without_tools(plan, blocked)
+    kept = _keep_screen_capability(_without_tools(plan, blocked), available_names, screen_canvas)
     choice_kept = CHOICE_TOOL in {tool for step in kept for tool in step.tools}
     write_planned = bool(planned & (CANVAS_WRITE_TOOLS | {SEARCH_TOOL}))
     # 只拦住「还没说清口径的新增」。已经点名的修改仍可带着模型原有的问题进入方案工具。
