@@ -1207,7 +1207,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
         const id = current.selectedDashboardId;
         if (action && (id == null || !proposalTargetsDashboard(action.dashboardId, id)
           || (presentation.proposalId && action.dashboardId === 'current'))) {
-          message.warning(t('dashboard.aiTurnTarget'));
           return;
         }
         presentation.messages.forEach((item) => {
@@ -1218,7 +1217,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
         const write = canvasWrites.begin(id, presentation.proposalId);
         if (!presentation.write || !current.ready) {
           write.finish('refused');
-          if (presentation.write) message.warning(t('dashboard.aiTurnTarget'));
           return;
         }
         void (async () => {
@@ -1252,7 +1250,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
             || latest.filterValues !== current.filterValues || latest.isEditMode !== current.isEditMode
             || latest.otherConfig !== current.otherConfig || latest.savedRefreshInterval !== current.savedRefreshInterval) {
             write.finish('refused');
-            message.warning(t('dashboard.aiTurnTarget'));
             return;
           }
           const proposal = withoutRefusedComposedWidgets(action.proposal, refusals);
@@ -1272,7 +1269,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           });
           if (!applied.ok) {
             write.finish('refused');
-            message.warning(t('dashboard.aiTurnRefused'));
             return;
           }
           const knownFilters = new Set(current.definitions.map((filter) => filter.id));
@@ -1331,7 +1327,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           );
           if (untouchedNodesChanged(current.layout, syncedLayout, mentioned, removedGroups)) {
             write.finish('refused');
-            message.warning(t('dashboard.aiTurnGap'));
             return;
           }
           if (!current.isEditMode) setIsEditMode(true);
@@ -1361,7 +1356,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
         })().catch(() => {
           if (!write.isCurrent()) return;
           write.finish('refused');
-          message.warning(t('dashboard.aiTurnRefused'));
         });
       });
     }, [

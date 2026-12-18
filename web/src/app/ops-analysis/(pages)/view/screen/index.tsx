@@ -1191,7 +1191,6 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
       if (action && (!proposalTargetsScreen(stamped, current.screenId)
         || (presentation.proposalId && stamped === "current")
         || (action.proposal.screenId != null && !proposalTargetsScreen(action.proposal.screenId, current.screenId)))) {
-        message.warning(t("opsAnalysis.screen.aiApplyTarget"));
         return;
       }
       presentation.messages.forEach((item) => {
@@ -1202,7 +1201,6 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
       const write = canvasWrites.begin(current.screenId, presentation.proposalId);
       if (!presentation.write || loading) {
         write.finish("refused");
-        if (presentation.write) message.warning(t("opsAnalysis.screen.aiApplyRejected"));
         return;
       }
       const accepted = acceptScreenAiWrite({
@@ -1221,18 +1219,14 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         dataSources: current.dataSources,
       });
       const skips = [...(action.skips || []), ...(accepted.ok ? accepted.skips : [])];
+      if (accepted.ok === false) {
+        write.finish("refused");
+        return;
+      }
       skips.forEach((skip) => {
         const text = proposalSkipMessageParts(skip).map((part) => t(part.key, undefined, part.values)).join("");
         if (text) message.warning(text);
       });
-      if (accepted.ok === false) {
-        write.finish("refused");
-        if (accepted.reason === "locked") message.warning(t("opsAnalysis.screen.aiApplyLocked"));
-        else if (accepted.reason === "target") message.warning(t("opsAnalysis.screen.aiApplyTarget"));
-        else if (accepted.reason === "scope") message.warning(t("dashboard.aiTurnGap"));
-        else message.warning(t("opsAnalysis.screen.aiApplyRejected"));
-        return;
-      }
       const beforeItems = (current.editMode ? current.draftViewSets : current.viewSets).items;
       const afterItems = accepted.changed ? accepted.session.document.viewSets.items : beforeItems;
       const corrections = diffScreenWrite(action.proposal, beforeItems, afterItems);

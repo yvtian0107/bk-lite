@@ -64,39 +64,9 @@ export const createCanvasWrites = () => {
   };
 };
 
-const ASK = new Set(['pending', 'awaiting_choice', 'instruction_unclear', 'param_value_rejected']);
-const SCHEMA = new Set([
-  'schema',
-  'layout',
-  'items',
-  'filter',
-  'group',
-  'chart_type',
-  'chart_type_mismatch',
-  'unknown_field',
-  'incomplete_widget',
-  'same_source_composed',
-  'icon_key',
-  'param_option',
-  'data_variable',
-]);
-
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 );
-
-const messageKey = (reason: string): string => {
-  if (reason === 'dashboard_locked') return 'dashboard.aiWriteLocked';
-  if (reason === 'screen_locked') return 'opsAnalysis.screen.aiApplyLocked';
-  if (reason === 'screen_target') return 'opsAnalysis.screen.aiApplyTarget';
-  if (reason === 'screen_missing') return 'opsAnalysis.screen.aiApplyRejected';
-  if (ASK.has(reason)) return 'dashboard.aiTurnAskUser';
-  if (reason === 'write_scope' || reason === 'instruction_gap') return 'dashboard.aiTurnGap';
-  if (reason === 'intent_blocked') return 'dashboard.aiTurnRefused';
-  if (reason === 'canvas_target') return 'dashboard.aiTurnTarget';
-  if (SCHEMA.has(reason)) return 'dashboard.aiTurnSchema';
-  return 'dashboard.aiTurnGeneric';
-};
 
 const readPayload = (content: string): Record<string, unknown> | null => {
   try {
@@ -112,15 +82,11 @@ const readPayload = (content: string): Record<string, unknown> | null => {
 const readTurn = (payload: Record<string, unknown> | null) => {
   if (!payload || !isRecord(payload.turn)) return null;
   const turn = payload.turn;
-  const entries = Array.isArray(turn.entries)
-    ? turn.entries.filter((item): item is Record<string, unknown> => isRecord(item) && typeof item.reason === 'string')
-    : [];
   return {
     outcome: typeof turn.outcome === 'string' ? turn.outcome : '',
     review: typeof turn.review === 'string' ? turn.review : '',
     proposalId: typeof turn.proposalId === 'string' ? turn.proposalId : undefined,
     surface: turn.surface,
-    entries,
   };
 };
 
@@ -137,10 +103,6 @@ export const presentAnalysisTurn = (
   const messages: AnalysisTurnMessage[] = [];
   const proposalId = turn?.proposalId;
   if (options.locked) {
-    pushUnique(
-      messages,
-      options.surface === 'screen' ? 'opsAnalysis.screen.aiApplyLocked' : 'dashboard.aiWriteLocked',
-    );
     return { write: false, messages, proposalId };
   }
   const refused = !payload || payload.ok === false || (turn && (
@@ -149,17 +111,9 @@ export const presentAnalysisTurn = (
     || (turn.outcome === 'prepared' && !proposalId)
   ));
   if (refused) {
-    const reasons = turn?.entries.length
-      ? turn.entries.map((item) => String(item.reason))
-      : (typeof payload?.reason === 'string' ? [payload.reason] : []);
-    reasons.forEach((reason) => pushUnique(messages, messageKey(reason)));
-    if (!reasons.length) pushUnique(messages, 'dashboard.aiTurnRefused');
     return { write: false, messages, proposalId };
   }
   if (turn?.review === 'unchecked') pushUnique(messages, 'dashboard.aiTurnUnchecked');
   if (turn?.review === 'advisory') pushUnique(messages, 'dashboard.aiTurnAdvisory');
-  turn?.entries
-    .filter((item) => item.action !== 'skip')
-    .forEach((item) => pushUnique(messages, messageKey(String(item.reason))));
   return { write: true, messages, proposalId };
 };
