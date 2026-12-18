@@ -1226,11 +1226,11 @@ toolkits:
         description: 当前打开的仪表盘用 current。目录节点 id（如 dashboard_426）也表示这张盘。
         required: false
   - name: prepare_screen_proposal
-    description: 校验并写入当前打开的运营分析大屏。仪表盘仍用 prepare_dashboard_proposal。proposal.schemaVersion 为 "1.0"。组件放在 items。位置和大小是画布像素 x、y、w、h。不要写 layout。groups 或 groupId 会被跳过，大屏不写入分组。room3D 和 application3D 只写在大屏。不要写 composedLineBar。列表自动滚动只给 table、topN、eventTable、cardList、multiValue。viewport 可写设计尺寸、背景和主题。screen_id 用 current。分享页和轮播播放不会写入。
+    description: 校验并写入当前打开的运营分析大屏。仪表盘仍用 prepare_dashboard_proposal。proposal.schemaVersion 为 "1.0"。组件放在 items。位置和大小是画布像素 x、y、w、h。不要写 layout。groups 或 groupId 会被跳过，大屏不写入分组。数据图表的 kind 固定为 widget，图表类型写 chartType，不要把 single、pie、bar 写进 kind。dataSource 和字段写在 valueConfig：single 和 gauge 用 selectedFields，pie、line、bar 用 dimensionField 与 valueField。room3D 和 application3D 只写在大屏。不要写 composedLineBar。列表自动滚动只给 table、topN、eventTable、cardList、multiValue。viewport 可写设计尺寸、背景和主题。screen_id 用 current。分享页和轮播播放不会写入。
     parameters:
       proposal:
         type: object
-        description: schemaVersion 为 "1.0" 的对象。组件在 items，不在 layout。位置是像素。不要写 groups 或 groupId。
+        description: schemaVersion 为 "1.0" 的对象。组件在 items，不在 layout。数据图表 kind 为 widget，chartType 写图表类型，valueConfig 写 dataSource 和字段。位置是像素。不要写 groups 或 groupId。
         required: true
       screen_id:
         type: string

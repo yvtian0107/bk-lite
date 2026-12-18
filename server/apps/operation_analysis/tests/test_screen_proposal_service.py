@@ -191,3 +191,263 @@ def test_screen_context_follows_the_open_screen():
     assert second["screenId"] == "b"
     assert second["items"][0]["id"] == "cpu"
     assert "alarm" not in json.dumps(second)
+
+
+def _typed_brief(source_id, charts, fields, params=None):
+    return brief_from_source(
+        {
+            "id": source_id,
+            "name": f"source-{source_id}",
+            "chart_type": charts,
+            "field_schema": fields,
+            "params": params or [],
+        }
+    )
+
+
+def _number(name):
+    return {"key": name, "title": name, "value_type": "number"}
+
+
+def _text(name):
+    return {"key": name, "title": name, "value_type": "string"}
+
+
+def _misplaced_overview():
+    return {
+        "schemaVersion": "1.0",
+        "items": [
+            {"kind": "single", "title": "主机总数", "dataSource": 189, "fields": ["instance_count"], "x": 40, "y": 40, "w": 440, "h": 180},
+            {"kind": "single", "title": "实例总数", "dataSource": 27, "fields": ["instance_count"], "x": 520, "y": 40, "w": 440, "h": 180},
+            {
+                "kind": "pie",
+                "title": "资源类型分布（按模型实例分布）",
+                "dataSource": 189,
+                "fields": ["instance_count"],
+                "x": 40,
+                "y": 260,
+                "w": 920,
+                "h": 560,
+            },
+            {
+                "kind": "bar",
+                "title": "各业务资源数量（按模型分类合计）",
+                "dataSource": 125,
+                "fields": ["classification_name", "value"],
+                "x": 1000,
+                "y": 260,
+                "w": 880,
+                "h": 560,
+            },
+        ],
+        "decorations": {"showTitle": True, "title": "CMDB 资源概览"},
+    }
+
+
+def _overview_briefs():
+    return [
+        _typed_brief(189, ["single", "pie", "bar"], [_number("instance_count"), _text("model_name")]),
+        _typed_brief(27, ["single", "gauge"], [_number("instance_count")]),
+        _typed_brief(125, ["bar", "pie"], [_text("classification_name"), _number("value")]),
+    ]
+
+
+def _edit_canvas(screen_id=46):
+    return {"screenId": screen_id, "mode": "edit", "items": []}
+
+
+def test_chart_kind_and_root_fields_are_not_reported_as_a_missing_screen_target():
+    from apps.operation_analysis.services.analysis_ai_harness import build_turn_record
+
+    prepared = prepare_screen_proposal(
+        _misplaced_overview(),
+        _overview_briefs(),
+        canvas=_edit_canvas(),
+        utterance="帮我做一个 CMDB 资源概览，展示主机总数、资源类型分布、各业务资源数量和近一个月资源增长趋势",
+    )
+    assert prepared["ok"] is True
+    assert prepared["proposal"]["screenId"] == 46
+    assert prepared["proposal"]["decorations"]["title"] == "CMDB 资源概览"
+    by_title = {item["title"]: item for item in prepared["proposal"]["items"]}
+    assert set(by_title) == {"主机总数", "实例总数", "各业务资源数量（按模型分类合计）"}
+    host = by_title["主机总数"]
+    assert host["kind"] == "widget"
+    assert host["chartType"] == "single"
+    assert host["valueConfig"]["dataSource"] == 189
+    assert host["valueConfig"]["selectedFields"] == ["instance_count"]
+    assert "dimensionField" not in host["valueConfig"]
+    assert host["x"] == 40 and host["w"] == 440
+    other = by_title["实例总数"]
+    assert other["valueConfig"]["dataSource"] == 27
+    assert other["valueConfig"]["selectedFields"] == ["instance_count"]
+    bars = by_title["各业务资源数量（按模型分类合计）"]
+    assert bars["chartType"] == "bar"
+    assert bars["valueConfig"]["dataSource"] == 125
+    assert bars["valueConfig"]["dimensionField"] == "classification_name"
+    assert bars["valueConfig"]["valueField"] == "value"
+    assert "selectedFields" not in bars["valueConfig"]
+    reasons = {item.get("reason") for item in prepared["skipped"]}
+    assert "screen-target-unknown" not in reasons
+    pie = next(item for item in prepared["skipped"] if item.get("name") == "资源类型分布（按模型实例分布）")
+    assert pie["reason"] == "screen-item-invalid"
+    assert pie["detail"] == "fields"
+    record = build_turn_record(intent="build", surface="screen", outcome="prepared", skips=prepared["skipped"])
+    assert "对不上当前大屏" not in record["notice"]
+    assert "编辑" not in record["notice"]
+    assert "组件结构不合法" in record["notice"]
+
+
+def test_widget_kind_still_accepts_chart_type_and_value_config():
+    brief = _typed_brief(11, ["single"], [_number("total")])
+    prepared = prepare_screen_proposal(
+        {
+            "schemaVersion": "1.0",
+            "items": [
+                {
+                    "id": "total",
+                    "kind": "widget",
+                    "chartType": "single",
+                    "title": "总数",
+                    "valueConfig": {"chartType": "single", "dataSource": 11, "selectedFields": ["total"]},
+                }
+            ],
+        },
+        [brief],
+        canvas=_edit_canvas("screen-a"),
+    )
+    assert prepared["ok"] is True
+    assert "skipped" not in prepared
+    item = prepared["proposal"]["items"][0]
+    assert item["kind"] == "widget"
+    assert item["chartType"] == "single"
+    assert item["valueConfig"]["dataSource"] == 11
+    assert item["valueConfig"]["selectedFields"] == ["total"]
+
+
+def test_root_fields_follow_the_chart_role_contract():
+    brief = _typed_brief(11, ["single", "bar", "pie"], [_text("status"), _number("total")])
+    canvas = _edit_canvas("screen-b")
+    single = prepare_screen_proposal(
+        {
+            "schemaVersion": "1.0",
+            "items": [{"kind": "widget", "chartType": "single", "title": "总数", "dataSource": 11, "fields": ["total"]}],
+        },
+        [brief],
+        canvas=canvas,
+    )
+    single_config = single["proposal"]["items"][0]["valueConfig"]
+    assert single_config["dataSource"] == 11
+    assert single_config["selectedFields"] == ["total"]
+
+    pie = prepare_screen_proposal(
+        {
+            "schemaVersion": "1.0",
+            "items": [{"kind": "pie", "title": "分布", "dataSource": 11, "fields": ["status", "total"], "x": 12, "y": 16}],
+        },
+        [brief],
+        canvas=canvas,
+    )
+    pie_config = pie["proposal"]["items"][0]["valueConfig"]
+    assert pie["proposal"]["items"][0]["kind"] == "widget"
+    assert pie_config["chartType"] == "pie"
+    assert pie_config["dimensionField"] == "status"
+    assert pie_config["valueField"] == "total"
+    assert pie["proposal"]["items"][0]["x"] == 12
+
+    untyped = _typed_brief(12, ["bar"], [{"key": "label", "title": "名称"}, {"key": "amount", "title": "数量"}])
+    refused = prepare_screen_proposal(
+        {
+            "schemaVersion": "1.0",
+            "items": [{"kind": "bar", "title": "未分类型", "dataSource": 12, "fields": ["label", "amount"]}],
+        },
+        [untyped],
+        canvas=canvas,
+    )
+    assert refused["proposal"]["items"] == []
+    assert refused["skipped"][0]["reason"] == "screen-item-invalid"
+    assert refused["skipped"][0]["detail"] == "fields"
+
+
+def test_unknown_shape_is_not_a_new_chart_and_a_missing_delete_stays_unknown():
+    brief = _typed_brief(11, ["single"], [_number("total")])
+    canvas = {"screenId": 46, "mode": "edit", "items": [{"id": "kept", "name": "总数", "kind": "widget", "chartType": "single"}]}
+    prepared = prepare_screen_proposal(
+        {
+            "schemaVersion": "1.0",
+            "items": [
+                {"kind": "heatmap", "title": "热力", "dataSource": 11, "fields": ["total"]},
+                {"kind": "pie", "chartType": "bar", "title": "矛盾", "dataSource": 11, "fields": ["status", "total"]},
+                {"id": "missing", "removed": True},
+                {"id": "kept", "removed": True},
+            ],
+        },
+        [brief],
+        canvas=canvas,
+    )
+    assert prepared["proposal"]["items"] == [{"id": "kept", "removed": True}]
+    reasons = {(item.get("name") or item.get("i")): item.get("reason") for item in prepared["skipped"]}
+    assert reasons["热力"] == "screen-item-invalid"
+    assert reasons["矛盾"] == "screen-item-invalid"
+    assert reasons["missing"] == "screen-target-unknown"
+    assert prepared["skipped"][0]["detail"] == "kind"
+
+
+def test_locked_screen_and_illegal_binding_still_fail():
+    proposal = _misplaced_overview()
+    briefs = _overview_briefs()
+    canvas = {"screenId": 46, "items": []}
+    assert prepare_screen_proposal(proposal, briefs, canvas={**canvas, "mode": "share"})["reason"] == "screen_locked"
+    assert prepare_screen_proposal(proposal, briefs, canvas={**canvas, "mode": "playback"})["reason"] == "screen_locked"
+
+    missing_source = prepare_screen_proposal(
+        {"schemaVersion": "1.0", "items": [{"kind": "single", "title": "不存在", "dataSource": 999, "fields": ["total"]}]},
+        briefs,
+        canvas=_edit_canvas(),
+    )
+    assert missing_source["proposal"]["items"] == []
+    assert missing_source["skipped"][0]["reason"] == "screen-widget-rejected"
+    assert missing_source["skipped"][0]["detail"] == "pending"
+
+    single_only = _typed_brief(11, ["single"], [_text("status"), _number("total")])
+    mismatched = prepare_screen_proposal(
+        {"schemaVersion": "1.0", "items": [{"kind": "bar", "title": "错类型", "dataSource": 11, "fields": ["status", "total"]}]},
+        [single_only],
+        canvas=_edit_canvas(),
+    )
+    assert mismatched["proposal"]["items"] == []
+    assert mismatched["skipped"][0]["reason"] == "screen-widget-rejected"
+    assert mismatched["skipped"][0]["detail"] == "chart_type_mismatch"
+
+    required = _typed_brief(11, ["single"], [_number("total")], params=[{"name": "biz_id", "type": "string", "required": True}])
+    asked = prepare_screen_proposal(
+        {"schemaVersion": "1.0", "items": [{"kind": "single", "title": "缺参数", "dataSource": 11, "fields": ["total"]}]},
+        [required],
+        canvas=_edit_canvas(),
+    )
+    assert asked["proposal"]["items"] == []
+    assert asked["skipped"][0]["reason"] == "param-required"
+
+
+def test_dashboard_proposal_does_not_read_screen_kind_or_a_bare_fields_list():
+    brief = _typed_brief(217, ["single"], [_number("amount")])
+    canvas = {"widgets": [{"i": "old", "name": "原有趋势", "dataSource": 3}], "groups": []}
+    blocked = prepare_dashboard_proposal(
+        {"schemaVersion": "1.0", "layout": [{"i": "card", "kind": "single", "dataSource": 217, "fields": ["amount"]}]},
+        [brief],
+        utterance="加一个指标卡",
+        canvas=canvas,
+    )
+    assert blocked["ok"] is False
+    assert blocked["reason"] == "canvas_target"
+    assert "selectedFields" not in json.dumps(blocked)
+
+    accepted = prepare_dashboard_proposal(
+        {"schemaVersion": "1.0", "layout": [{"i": "card", "type": "single", "dataSource": 217, "selectedFields": ["amount"]}]},
+        [brief],
+        utterance="加一个指标卡",
+        canvas=canvas,
+    )
+    assert accepted["ok"] is True
+    widget = accepted["proposal"]["layout"][0]
+    assert widget["valueConfig"]["chartType"] == "single"
+    assert widget["valueConfig"]["selectedFields"] == ["amount"]

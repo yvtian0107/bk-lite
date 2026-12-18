@@ -148,6 +148,8 @@ def test_prompt_text_matches_the_planner_gate():
     assert DASHBOARD_GRID_CONTRACT in prepare_dashboard_proposal.description
     assert "12 列" not in prepare_dashboard_proposal.description
     assert SCREEN_GEOMETRY_CONTRACT in prepare_screen_proposal.description
+    assert "kind 固定为 widget" in prepare_screen_proposal.description
+    assert "valueConfig" in prepare_screen_proposal.description
     opspilot = __import__("pathlib").Path(__file__).resolve().parents[2] / "opspilot" / "management" / "tools" / "tools.yml"
     toolkit = next(item for item in yaml.safe_load(opspilot.read_text(encoding="utf-8"))["toolkits"] if item["id"] == "ops_analysis_dashboard")
     by_name = {item["name"]: item["description"] for item in toolkit["tools"]}
@@ -155,6 +157,8 @@ def test_prompt_text_matches_the_planner_gate():
     assert DASHBOARD_GRID_CONTRACT in by_name["prepare_dashboard_proposal"]
     assert "12 列" not in by_name["prepare_dashboard_proposal"]
     assert SCREEN_GEOMETRY_CONTRACT in by_name["prepare_screen_proposal"]
+    assert "kind 固定为 widget" in by_name["prepare_screen_proposal"]
+    assert "valueConfig" in by_name["prepare_screen_proposal"]
 
 
 def test_illegal_envelope_is_rejected_before_business_logic():
@@ -233,7 +237,7 @@ def test_every_known_reason_has_one_follow_up_and_a_sentence_without_the_code():
     assert "temperature" not in record["notice"]
     assert "dashboard_locked" not in record["notice"]
     skip_notices = {reason: notice_for(reason) for reason, action in REASON_ACTIONS.items() if action == "skip"}
-    assert len(skip_notices) == 32
+    assert len(skip_notices) == 33
     assert len(set(skip_notices.values())) == len(skip_notices)
     assert all("请查看跳过原因" not in text for text in skip_notices.values())
 

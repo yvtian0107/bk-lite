@@ -45,6 +45,9 @@ SCENE_CHART_TYPES = frozenset(
 )
 SCROLL_KEYS = ("autoScroll", "scrollSeconds")
 GEOMETRY_KEYS = ("x", "y", "w", "h", "zIndex")
+_CHROME_KINDS = frozenset({"text", "clock", "titleFrame", "decoration", "shape"})
+_ROLE_RANK = {"time": 0, "number": 1, "category": 2}
+_CATEGORY_FIELD_KINDS = frozenset({"category", "time"})
 _DATA_KEYS = frozenset(
     {
         "dataSource",
@@ -332,6 +335,206 @@ def _prepare_data_widget(
 _AGAIN_RE = re.compile(r"再加|再来|另外加|再新增|再建")
 
 
+def _known_chart_kind(kind: str) -> bool:
+    from apps.operation_analysis.services.dashboard_proposal_service import AI_CHART_TYPES
+
+    return kind in SCREEN_CHART_TYPES or kind in AI_CHART_TYPES
+
+
+def _explicit_chart(item: dict) -> str:
+    config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
+    chart = item.get("chartType") or config.get("chartType") or item.get("chart_type")
+    return chart.strip() if isinstance(chart, str) and chart.strip() else ""
+
+
+def _rewrite_chart_kind(item: dict) -> tuple[dict, str | None]:
+    """图表类型写在 kind 上时收成 kind widget + chartType。两种写法互相矛盾则不挑一个。"""
+    rewritten = dict(item)
+    alias = rewritten.get("chart_type")
+    if not rewritten.get("chartType") and isinstance(alias, str) and alias.strip():
+        rewritten["chartType"] = alias.strip()
+    kind = rewritten.get("kind") if isinstance(rewritten.get("kind"), str) else ""
+    if kind in _CHROME_KINDS or kind in {"", "widget"} or not _known_chart_kind(kind):
+        return rewritten, None
+    explicit = _explicit_chart(rewritten)
+    if explicit and explicit != kind:
+        return rewritten, "conflict"
+    rewritten["kind"] = "widget"
+    if not explicit:
+        rewritten["chartType"] = kind
+    return rewritten, None
+
+
+def _field_name_list(raw) -> list[str] | None:
+    if not isinstance(raw, list):
+        return None
+    names = []
+    for item in raw:
+        text = item.strip() if isinstance(item, str) else ""
+        if not text:
+            return None
+        if text not in names:
+            names.append(text)
+    return names
+
+
+def _lift_root_config(item: dict, config: dict) -> str | None:
+    """条目顶层的数据配置收进 valueConfig。与 valueConfig 里已有值矛盾时不覆盖。"""
+    from apps.operation_analysis.services.dashboard_proposal_service import _OVERLAY_KEYS, _VALUE_CONFIG_KEYS, _first_present
+
+    aliases = {
+        "dataSource": ("dataSource", "dataSourceId", "data_source_id", "data_source"),
+        "selectedFields": ("selectedFields", "selected_fields"),
+        "dimensionField": ("dimensionField", "dimension_field"),
+        "valueField": ("valueField", "value_field"),
+        "valueFields": ("valueFields",),
+        "dataSourceParams": ("dataSourceParams", "data_source_params"),
+    }
+    for key in (*_VALUE_CONFIG_KEYS, *_OVERLAY_KEYS):
+        aliases.setdefault(key, (key,))
+    for key, names in aliases.items():
+        found = _first_present(item, names)
+        if found is None:
+            continue
+        current = config.get(key)
+        if current in (None, "", []):
+            config[key] = found
+        elif current != found:
+            return "conflict"
+    return None
+
+
+def _source_fields(briefs, source_id) -> list[dict]:
+    if source_id in (None, ""):
+        return []
+    wanted = str(source_id)
+    for brief in briefs or []:
+        if not isinstance(brief, dict) or str(brief.get("id")) != wanted:
+            continue
+        return [field for field in brief.get("fields") or [] if isinstance(field, dict) and field.get("name")]
+    return []
+
+
+def _nested_text(config: dict, key: str) -> str:
+    if "." in key:
+        parent, child = key.split(".", 1)
+        nested = config.get(parent)
+        value = nested.get(child) if isinstance(nested, dict) else None
+    else:
+        value = config.get(key)
+    return value.strip() if isinstance(value, str) and value.strip() else ""
+
+
+def _string_names(raw) -> set[str]:
+    if not isinstance(raw, list):
+        return set()
+    return {item.strip() for item in raw if isinstance(item, str) and item.strip()}
+
+
+def _role_names(config: dict, roles: list[dict]) -> set[str]:
+    names: set[str] = set()
+    for role in roles:
+        key = str(role.get("key") or "")
+        if key == "selectedFields":
+            names.update(_string_names(config.get("selectedFields")))
+            continue
+        if key == "valueField":
+            names.update(_string_names(config.get("valueFields")))
+        if key == "tableConfig.columns":
+            table = config.get("tableConfig") if isinstance(config.get("tableConfig"), dict) else {}
+            for column in table.get("columns") or []:
+                if isinstance(column, dict) and isinstance(column.get("key"), str) and column["key"].strip():
+                    names.add(column["key"].strip())
+            continue
+        text = _nested_text(config, key)
+        if text:
+            names.add(text)
+    return names
+
+
+def _role_filled(config: dict, key: str) -> bool:
+    if key == "selectedFields":
+        return bool(_string_names(config.get("selectedFields")))
+    if key == "valueField" and _string_names(config.get("valueFields")):
+        return True
+    if key == "tableConfig.columns":
+        table = config.get("tableConfig") if isinstance(config.get("tableConfig"), dict) else {}
+        return any(isinstance(column, dict) and isinstance(column.get("key"), str) and column["key"].strip() for column in table.get("columns") or [])
+    return bool(_nested_text(config, key))
+
+
+def _field_matches(field_kind: str, role_kind: str) -> bool:
+    if role_kind == "number":
+        return field_kind == "number"
+    if role_kind == "time":
+        return field_kind == "time"
+    if role_kind == "category":
+        return field_kind in _CATEGORY_FIELD_KINDS
+    return False
+
+
+def _apply_named_fields(config: dict, chart: str, names: list[str], briefs) -> bool:
+    """按控件角色把 fields 名单放进 valueConfig。对不上或有多种放法时不猜。"""
+    from apps.operation_analysis.services.dashboard_proposal_service import widget_specs
+    from apps.operation_analysis.services.dashboard_widget_draft import _field_kind, _set_role
+
+    spec = widget_specs().get(str(chart or "")) or {}
+    roles = [role for role in spec.get("roles") or [] if isinstance(role, dict) and role.get("key")]
+    if not roles:
+        return False
+    keys = [str(role["key"]) for role in roles]
+    if keys in (["selectedFields"], ["tableConfig.columns"]):
+        if _role_filled(config, keys[0]):
+            return set(names) == _role_names(config, roles)
+        _set_role(config, keys[0], list(names))
+        return True
+    if any(_role_filled(config, str(role["key"])) for role in roles):
+        return set(names) == _role_names(config, roles)
+    by_name = {str(field["name"]): field for field in _source_fields(briefs, config.get("dataSource"))}
+    remaining = list(names)
+    assigned: dict[str, str] = {}
+    ordered = sorted(roles, key=lambda role: _ROLE_RANK.get(str(role.get("kind") or ""), 9))
+    for role in ordered:
+        key = str(role["key"])
+        kind = str(role.get("kind") or "")
+        if kind not in _ROLE_RANK:
+            return False
+        strict = [name for name in remaining if name in by_name and _field_matches(_field_kind(by_name[name]), kind)]
+        if len(strict) > 1:
+            return False
+        if len(strict) == 1:
+            assigned[key] = strict[0]
+            remaining.remove(strict[0])
+            continue
+        if role.get("required"):
+            return False
+    if remaining or not assigned:
+        return False
+    for key, value in assigned.items():
+        _set_role(config, key, value)
+    return True
+
+
+def _move_data_config(item: dict, chart: str, briefs) -> tuple[dict, str | None]:
+    moved = dict(item)
+    config = dict(moved.get("valueConfig") or {}) if isinstance(moved.get("valueConfig"), dict) else {}
+    if _lift_root_config(moved, config):
+        return moved, "conflict"
+    raw_fields = moved.get("fields") if "fields" in moved else None
+    nested_fields = config.get("fields") if "fields" in config else None
+    if raw_fields is not None and nested_fields is not None and raw_fields != nested_fields:
+        return moved, "fields"
+    chosen = raw_fields if raw_fields is not None else nested_fields
+    config.pop("fields", None)
+    if chosen is not None:
+        names = _field_name_list(chosen)
+        if names is None or (names and not _apply_named_fields(config, chart, names, briefs)):
+            return moved, "fields"
+    if config:
+        moved["valueConfig"] = config
+    return moved, None
+
+
 def _prepare_item(item: dict, canvas_items: list[dict], briefs, skips: list, *, utterance: str = "", option_rows=None) -> dict | None:
     if not isinstance(item, dict):
         skips.append({"reason": "screen-chrome-invalid", "kept": False})
@@ -360,6 +563,10 @@ def _prepare_item(item: dict, canvas_items: list[dict], briefs, skips: list, *, 
             skips.append(_skip(item, "screen-target-unknown", kept=False))
             return None
         return {"id": item["id"], "removed": True}
+    item, shape_issue = _rewrite_chart_kind(item)
+    if shape_issue:
+        skips.append(_skip(item, "screen-item-invalid", kept=kept, detail=shape_issue))
+        return None
     chart = _chart_type(item, stored)
     kind = item.get("kind") or ("widget" if chart else stored.get("kind") if stored else "")
     if chart in {"composedLineBar"} or (chart and chart not in SCREEN_CHART_TYPES and kind in {"", "widget"}):
@@ -367,6 +574,11 @@ def _prepare_item(item: dict, canvas_items: list[dict], briefs, skips: list, *, 
         return None
     if chart in SCENE_CHART_TYPES:
         return _scene_item(item, chart)
+    if chart and kind in {"", "widget"}:
+        item, shape_issue = _move_data_config(item, chart, briefs)
+        if shape_issue:
+            skips.append(_skip(item, "screen-item-invalid", kept=kept, detail=shape_issue))
+            return None
     config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
     touches_data = any(key in config for key in _DATA_KEYS) or (not kept and chart)
     if kind in {"", "widget"} and chart and touches_data:
@@ -382,7 +594,7 @@ def _prepare_item(item: dict, canvas_items: list[dict], briefs, skips: list, *, 
         return prepared
     if kind in {"", "widget"} and chart:
         return _geometry_item(item, chart)
-    if kind in {"text", "clock", "titleFrame", "decoration", "shape"}:
+    if kind in _CHROME_KINDS:
         prepared = _geometry_item(item, "")
         prepared["kind"] = kind
         for key in ("format", "preset", "decorationType", "shape", "textStyle", "shapeStyle"):
@@ -390,7 +602,7 @@ def _prepare_item(item: dict, canvas_items: list[dict], briefs, skips: list, *, 
                 prepared[key] = item[key]
         return prepared
     if not kept:
-        skips.append(_skip(item, "screen-target-unknown", kept=False))
+        skips.append(_skip(item, "screen-item-invalid", kept=False, detail="kind"))
         return None
     return _geometry_item(item, chart)
 
