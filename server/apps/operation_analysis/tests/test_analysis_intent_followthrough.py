@@ -615,3 +615,439 @@ def test_redesign_keeps_bindings_and_allows_presentation():
         utterance="帮我重新设计一下这个大屏，让它更适合领导汇报",
     )
     assert rebound is None
+
+
+ORIGINAL = "帮我配置一张告警大屏，展示最新告警列表"
+SCROLL = "开启自动滚动，滚动间隔为 5 秒"
+PENDING = {
+    "kind": "user_choice",
+    "choice_id": "write-1",
+    "question": "是否写入大屏？",
+    "options": [{"key": "yes", "label": "是"}],
+    "user_requests": [ORIGINAL],
+}
+
+
+def _open_task(surface):
+    return {"intent": "build", "instruction": ORIGINAL, "awaiting": True, "surface": surface, "targetId": "7"}
+
+
+def _canvas(surface, *, occupied=False):
+    key = "screenId" if surface == "screen" else "dashboardId"
+    body = {"id": "pie", "i": "pie", "name": "告警列表"} if occupied else None
+    canvas = {key: "7", "mode": "edit", "items": [], "widgets": []}
+    if body:
+        canvas["items"] = [body]
+        canvas["widgets"] = [body]
+    return canvas
+
+
+def _resolution(message, surface, *, prior=None, reply="none", occupied=False, restored=""):
+    return resolve_analysis_turn(
+        message,
+        on_canvas=True,
+        prior=prior if prior is not None else _open_task(surface),
+        canvas=_canvas(surface, occupied=occupied),
+        surface=surface,
+        reply=reply,
+        restored_instruction=restored,
+    )
+
+
+def _gated(message, surface, *, steps=(), prior=None, reply="none", occupied=False, restored=""):
+    resolved = _resolution(message, surface, prior=prior, reply=reply, occupied=occupied, restored=restored)
+    plan = gate_analysis_tool_plan(
+        _plan(steps),
+        message=message,
+        available_names=NAMES,
+        screen_canvas=surface == "screen",
+        on_canvas=True,
+        max_steps=4,
+        prior=prior if prior is not None else _open_task(surface),
+        canvas=_canvas(surface, occupied=occupied),
+        surface=surface,
+        resolved=resolved,
+    )
+    return resolved, plan
+
+
+def test_config_supplements_continue_on_both_surfaces_and_keep_the_proposal_tool():
+    from apps.operation_analysis.services.analysis_ai_harness import scope_utterance
+
+    for surface in ("screen", "dashboard"):
+        tool = "prepare_screen_proposal" if surface == "screen" else "prepare_dashboard_proposal"
+        for message in (SCROLL, "修改滚动间隔为 5 秒", "返回条数设置为 10"):
+            missing, missing_plan = _gated(message, surface, occupied=False)
+            present, present_plan = _gated(message, surface, occupied=True, prior={**_open_task(surface), "focusIds": ["pie"]})
+            assert missing["continued"] is True, (surface, message)
+            assert present["continued"] is True, (surface, message)
+            assert ORIGINAL in missing["instruction"] and message in missing["instruction"]
+            assert missing["instruction"] == present["instruction"]
+            assert _tools(missing_plan) == [[tool]]
+            assert _tools(present_plan) == [[tool]]
+            assert scope_utterance(missing, _canvas(surface)) == missing["instruction"]
+            assert scope_utterance(present, _canvas(surface, occupied=True)) == message
+
+
+def test_valid_confirmation_continues_and_a_bare_or_stale_one_does_not_write():
+    for surface in ("screen", "dashboard"):
+        tool = "prepare_screen_proposal" if surface == "screen" else "prepare_dashboard_proposal"
+        confirmed, confirmed_plan = _gated("是", surface, reply="valid")
+        assert confirmed["continued"] is True
+        assert ORIGINAL in confirmed["instruction"]
+        assert _tools(confirmed_plan) == [[tool]]
+        bare, bare_plan = _gated("好的", surface, reply="none", restored=ORIGINAL)
+        assert bare["continued"] is False
+        assert bare["intent"] == "none"
+        assert _tools(bare_plan) == []
+        stale, stale_plan = _gated("是", surface, reply="invalid")
+        assert stale["continued"] is False
+        assert _tools(stale_plan) == []
+        finished, finished_plan = _gated("好的", surface, prior={"intent": "build", "instruction": ORIGINAL, "awaiting": False, "surface": surface})
+        assert finished["continued"] is False
+        assert tool not in [name for step in _tools(finished_plan) for name in step]
+
+
+def test_new_task_cancel_and_canvas_switch_drop_the_old_write():
+    prior = _open_task("screen")
+    fresh = resolve_analysis_turn("帮我新建一个饼图", prior=prior, canvas=_canvas("screen"), surface="screen")
+    assert fresh["continued"] is False
+    assert fresh["instruction"] == "帮我新建一个饼图"
+    assert _tools(_gate("帮我新建一个饼图", [("套用", ["prepare_screen_proposal"])], screen=True, prior=prior, canvas=_canvas("screen")))[-1] == [
+        "prepare_screen_proposal"
+    ]
+    cancelled = resolve_analysis_turn("取消", prior=prior, canvas=_canvas("screen"), surface="screen")
+    assert cancelled["intent"] == "read_only"
+    assert _tools(_gate("取消", [("套用", ["prepare_screen_proposal"])], screen=True, prior=prior, canvas=_canvas("screen"))) == []
+    switched = resolve_analysis_turn(SCROLL, prior=prior, canvas=_canvas("dashboard"), surface="dashboard")
+    assert switched["continued"] is False
+    catalog = resolve_analysis_turn("现在有哪些监控的数据源", prior=prior, canvas=_canvas("screen"), surface="screen")
+    assert catalog["continued"] is False
+    assert catalog["intent"] == "catalog"
+
+
+def test_screen_and_dashboard_share_the_continuation_decision():
+    from apps.operation_analysis.services.analysis_ai_harness import is_analysis_task
+
+    pairs = []
+    for message, reply in ((SCROLL, "none"), ("是", "valid"), ("是", "none"), ("好的", "invalid"), ("返回条数设置为 10", "none")):
+        screen = _resolution(message, "screen", reply=reply)
+        dashboard = _resolution(message, "dashboard", reply=reply)
+        pairs.append(
+            (screen["continued"], dashboard["continued"], screen["intent"], dashboard["intent"], screen["instruction"], dashboard["instruction"])
+        )
+    assert all(left == right for item in pairs for left, right in (item[0:2], item[2:4], item[4:6]))
+    continued = _resolution("是", "screen", reply="valid")
+    assert is_analysis_task("是", NAMES, {"pending_question": PENDING}, resolved=continued) is True
+    assert is_analysis_task("是", NAMES, {}) is False
+    assert is_analysis_task("是", NAMES, {"pending_question": {**PENDING, "job_confirmation": {"id": "job"}}}) is False
+
+
+def test_search_and_proposal_keep_one_resolution(monkeypatch):
+    from django.test import override_settings
+
+    from apps.operation_analysis.services.analysis_ai_harness import recall_analysis_turn, remember_analysis_turn
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import _annotate_search, prepare_screen_proposal, resolve_live_analysis_turn
+
+    locmem = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "analysis-continuation"}}
+    actor = {"user": "alice", "team": 7}
+    key = "conv-resume"
+
+    class Request:
+        def __init__(self, message, extra, history=()):
+            self.user_message = message
+            self.graph_user_message = message
+            self.extra_config = extra
+            self.chat_history = list(history)
+
+    def config_for(message, extra, history=()):
+        return {
+            "configurable": {
+                "conversation_key": key,
+                "caller_identity": {"username": "alice", "domain": "default", "team_id": 7, "include_children": False},
+                "user_message": message,
+                "extra_config": extra,
+                "graph_request": Request(message, extra, history),
+            }
+        }
+
+    canvas = {"screenId": "7", "mode": "edit", "items": []}
+    extra = {"screen_canvas": canvas}
+    with override_settings(CACHES=locmem):
+        remember_analysis_turn(key, actor, _open_task("screen"))
+        supplement = "返回条数设置为 10"
+        live = resolve_live_analysis_turn(
+            config_for(supplement, extra), supplement, prior=_open_task("screen"), canvas=canvas, surface="screen", on_canvas=True
+        )
+        _annotate_search({"success": True, "data": {"candidates": []}}, config_for(supplement, extra), actor, supplement, False)
+        stored = recall_analysis_turn(key, actor)
+        assert stored["awaiting"] is True
+        assert ORIGINAL in stored["instruction"] and supplement in stored["instruction"]
+        assert live["instruction"] == stored["instruction"]
+        _annotate_search({"success": True, "data": {"candidates": []}}, config_for("现在有哪些监控的数据源", extra), actor, "现在有哪些监控的数据源", True)
+        catalogued = recall_analysis_turn(key, actor)
+        assert catalogued["intent"] == "catalog"
+        assert catalogued.get("awaiting") is not True
+        consulted = resolve_live_analysis_turn(config_for("好的", extra), "好的", prior=catalogued, canvas=canvas, surface="screen", on_canvas=True)
+        consulted_plan = gate_analysis_tool_plan(
+            _plan([("套用", ["prepare_screen_proposal"])]),
+            message="好的",
+            available_names=NAMES,
+            screen_canvas=True,
+            on_canvas=True,
+            max_steps=4,
+            prior=catalogued,
+            canvas=canvas,
+            surface="screen",
+            resolved=consulted,
+        )
+        assert consulted["continued"] is False
+        assert _tools(consulted_plan) == []
+
+        remember_analysis_turn(key, actor, {**_open_task("screen"), "gaps": ["返回条数", "滚动间隔"]})
+        _annotate_search({"success": True, "data": {"candidates": []}}, config_for("好的", extra), actor, "好的", False)
+        assert ORIGINAL in recall_analysis_turn(key, actor)["instruction"]
+        assert recall_analysis_turn(key, {"user": "alice", "team": 8}) is None
+
+        seen = {}
+
+        def fake_run(method, **kwargs):
+            seen["method"] = method
+            seen["utterance"] = kwargs.get("utterance")
+            return {"ok": False, "reason": "schema"}
+
+        monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+        pending_extra = {**extra, "pending_question": PENDING}
+        agreed = resolve_live_analysis_turn(
+            config_for("是", pending_extra), "是", prior=recall_analysis_turn(key, actor), canvas=canvas, surface="screen", on_canvas=True
+        )
+        prepare_screen_proposal.func({"schemaVersion": "1.0", "items": []}, "current", config_for("是", pending_extra))
+        assert seen["method"] == "prepare_screen_proposal"
+        assert seen["utterance"] == agreed["instruction"]
+        assert ORIGINAL in seen["utterance"]
+        seen.clear()
+        prepare_screen_proposal.func({"schemaVersion": "1.0", "items": []}, "current", config_for("是", extra))
+        assert seen == {}
+        kept = recall_analysis_turn(key, actor)
+        assert kept["awaiting"] is True
+        assert ORIGINAL in kept["instruction"]
+
+
+def test_closed_tasks_are_not_revived_by_history_or_a_foreign_card(monkeypatch):
+    from django.test import override_settings
+
+    from apps.operation_analysis.services.analysis_ai_harness import recall_analysis_turn, remember_analysis_turn
+    from apps.opspilot.metis.llm.agent.tool_execution_planner import ensure_dashboard_prepare_follows_search
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal, prepare_screen_proposal
+
+    locmem = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "analysis-closed-task"}}
+    actor = {"user": "alice", "team": 7}
+    calls = []
+
+    class Request:
+        def __init__(self, message, extra, history=()):
+            self.user_message = message
+            self.graph_user_message = message
+            self.extra_config = extra
+            self.chat_history = list(history)
+
+    def config_for(message, surface, canvas_id, extra=None, history=()):
+        canvas = {"mode": "edit", "items": [], "widgets": []}
+        canvas["screenId" if surface == "screen" else "dashboardId"] = canvas_id
+        merged = {f"{surface}_canvas": canvas}
+        if extra:
+            merged.update(extra)
+        return {
+            "configurable": {
+                "conversation_key": f"conv-{surface}",
+                "caller_identity": {"username": "alice", "domain": "default", "team_id": 7, "include_children": False},
+                "user_message": message,
+                "extra_config": merged,
+                "graph_request": Request(message, merged, history),
+            }
+        }
+
+    def tools_of(message, surface, canvas_id, **kwargs):
+        plan = ensure_dashboard_prepare_follows_search(
+            _plan([]),
+            NAMES,
+            max_steps=4,
+            user_message=message,
+            screen_canvas=surface == "screen",
+            on_canvas=True,
+            config=config_for(message, surface, canvas_id, **kwargs),
+        )
+        return [name for step in _tools(plan) for name in step]
+
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: calls.append((method, kwargs.get("utterance"))) or {"ok": False, "reason": "schema"},
+    )
+    with override_settings(CACHES=locmem):
+        for surface in ("screen", "dashboard"):
+            calls.clear()
+            key = f"conv-{surface}"
+            tool = "prepare_screen_proposal" if surface == "screen" else "prepare_dashboard_proposal"
+            prepare = prepare_screen_proposal if surface == "screen" else prepare_dashboard_proposal
+            history = ({"event": "user", "message": ORIGINAL},)
+            remember_analysis_turn(key, actor, {**_open_task(surface), "awaiting": False, "outcome": "prepared"})
+            assert tool not in tools_of("1", surface, "7", history=history)
+            assert calls == []
+
+            remember_analysis_turn(key, actor, _open_task(surface))
+            assert tools_of("取消", surface, "7") == []
+            assert recall_analysis_turn(key, actor).get("awaiting") is not True
+            assert tool not in tools_of("返回条数设置为 10", surface, "7", history=history)
+            assert tool not in tools_of("是", surface, "7", extra={"pending_question": PENDING}, history=history)
+
+            remember_analysis_turn(key, actor, _open_task(surface))
+            assert tool not in tools_of("1", surface, "8", history=history)
+            closed = recall_analysis_turn(key, actor)
+            assert closed.get("awaiting") is not True
+            assert ORIGINAL in closed["instruction"]
+            assert tool not in tools_of("是", surface, "7", extra={"pending_question": PENDING}, history=history)
+
+            remember_analysis_turn(key, actor, _open_task(surface))
+            tools_of("帮我新建一个饼图", surface, "7")
+            replaced = recall_analysis_turn(key, actor)
+            assert replaced["awaiting"] is True
+            assert "饼图" in replaced["instruction"]
+            assert ORIGINAL not in replaced["instruction"]
+            foreign = {
+                "kind": "user_choice",
+                "choice_id": "host-1",
+                "question": "要继续检查同名主机吗？",
+                "user_requests": ["检查这台主机为什么重启"],
+            }
+            old_card = {**PENDING, "user_requests": [ORIGINAL]}
+            assert tool not in tools_of("是", surface, "7", extra={"pending_question": foreign})
+            assert tool not in tools_of("是", surface, "7", extra={"pending_question": old_card})
+            assert "饼图" in recall_analysis_turn(key, actor)["instruction"]
+            matched_new = {**PENDING, "user_requests": [replaced["instruction"]]}
+            assert tool in tools_of("是", surface, "7", extra={"pending_question": matched_new})
+
+            remember_analysis_turn(key, actor, {**_open_task(surface), "gaps": ["返回条数", "滚动间隔"]})
+            assert tool in tools_of("返回条数设置为 10", surface, "7")
+            assert tool in tools_of(SCROLL, surface, "7")
+            matched = {**PENDING, "user_requests": [recall_analysis_turn(key, actor)["instruction"]]}
+            assert tool in tools_of("是", surface, "7", extra={"pending_question": matched})
+            calls.clear()
+            envelope = {"schemaVersion": "1.0", "items": []} if surface == "screen" else {"schemaVersion": "1.0", "layout": []}
+            prepare.func(envelope, "current", config_for("是", surface, "7", extra={"pending_question": matched}))
+            assert calls and calls[0][0] == tool
+            assert ORIGINAL in calls[0][1]
+            calls.clear()
+            prepare.func(envelope, "current", config_for("是", surface, "7", extra={"pending_question": foreign}))
+            assert calls == []
+
+            ensure_dashboard_prepare_follows_search(
+                _plan([("询问", ["request_user_choice"])]),
+                NAMES,
+                max_steps=4,
+                user_message=ORIGINAL,
+                screen_canvas=surface == "screen",
+                on_canvas=True,
+                config=config_for(ORIGINAL, surface, "9"),
+            )
+            started = recall_analysis_turn(key, actor)
+            assert started["awaiting"] is True
+            assert started["instruction"] == ORIGINAL
+            assert tool in tools_of("是", surface, "9", extra={"pending_question": PENDING})
+
+
+def test_foreign_card_replies_do_not_continue_and_numeric_parameters_stay(monkeypatch):
+    from django.test import override_settings
+
+    from apps.operation_analysis.services.analysis_ai_harness import recall_analysis_turn, remember_analysis_turn
+    from apps.opspilot.metis.llm.agent.tool_execution_planner import ensure_dashboard_prepare_follows_search
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal, prepare_screen_proposal
+
+    locmem = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "analysis-foreign-card"}}
+    actor = {"user": "alice", "team": 7}
+    calls = []
+
+    class Request:
+        def __init__(self, message, extra):
+            self.user_message = message
+            self.graph_user_message = message
+            self.extra_config = extra
+            self.chat_history = []
+
+    def config_for(message, surface, extra=None):
+        canvas = {"mode": "edit", "items": [], "widgets": []}
+        canvas["screenId" if surface == "screen" else "dashboardId"] = "7"
+        merged = {f"{surface}_canvas": canvas}
+        if extra:
+            merged.update(extra)
+        return {
+            "configurable": {
+                "conversation_key": f"conv-{surface}",
+                "caller_identity": {"username": "alice", "domain": "default", "team_id": 7, "include_children": False},
+                "user_message": message,
+                "extra_config": merged,
+                "graph_request": Request(message, merged),
+            }
+        }
+
+    def tools_of(message, surface, extra=None):
+        plan = ensure_dashboard_prepare_follows_search(
+            _plan([]),
+            NAMES,
+            max_steps=4,
+            user_message=message,
+            screen_canvas=surface == "screen",
+            on_canvas=True,
+            config=config_for(message, surface, extra),
+        )
+        return [name for step in _tools(plan) for name in step]
+
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: calls.append((method, kwargs.get("utterance"))) or {"ok": False, "reason": "schema"},
+    )
+    foreign = {
+        "kind": "user_choice",
+        "choice_id": "host-1",
+        "question": "要继续检查同名主机吗？",
+        "options": [{"key": "prod", "label": "生产环境"}, {"key": "test", "label": "测试环境"}],
+        "user_requests": ["检查这台主机为什么重启"],
+    }
+    matched = {
+        "kind": "user_choice",
+        "choice_id": "limit-1",
+        "question": "返回条数用哪一个？",
+        "options": [{"key": "10", "label": "10条"}, {"key": "20", "label": "20条"}],
+        "user_requests": [ORIGINAL],
+    }
+    with override_settings(CACHES=locmem):
+        for surface in ("screen", "dashboard"):
+            calls.clear()
+            key = f"conv-{surface}"
+            tool = "prepare_screen_proposal" if surface == "screen" else "prepare_dashboard_proposal"
+            prepare = prepare_screen_proposal if surface == "screen" else prepare_dashboard_proposal
+            envelope = {"schemaVersion": "1.0", "items": []} if surface == "screen" else {"schemaVersion": "1.0", "layout": []}
+            remember_analysis_turn(key, actor, _open_task(surface))
+            for reply in ("是", "1", "生产环境"):
+                assert tool not in tools_of(reply, surface, {"pending_question": foreign})
+                prepare.func(envelope, "current", config_for(reply, surface, {"pending_question": foreign}))
+                assert calls == []
+            kept = recall_analysis_turn(key, actor)
+            assert kept["awaiting"] is True
+            assert kept["instruction"] == ORIGINAL
+
+            assert tool in tools_of("1", surface, {"pending_question": matched})
+            prepare.func(envelope, "current", config_for("1", surface, {"pending_question": matched}))
+            assert calls and calls[-1][0] == tool
+            assert ORIGINAL in calls[-1][1]
+            assert "10条" in calls[-1][1]
+            calls.clear()
+
+            remember_analysis_turn(key, actor, _open_task(surface))
+            for number in ("10", "5"):
+                assert tool in tools_of(number, surface)
+                prepare.func(envelope, "current", config_for(number, surface))
+                assert calls and calls[-1][0] == tool
+                assert ORIGINAL in calls[-1][1]
+                assert number in calls[-1][1]
+                calls.clear()
+                remember_analysis_turn(key, actor, _open_task(surface))

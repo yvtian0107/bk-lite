@@ -544,7 +544,29 @@ def test_named_height_or_chart_type_still_blocks_when_origin_matches(monkeypatch
     assert "用 PostgreSQL，地址 localhost:5432/bk_lite，高度用 8" in hint
 
 
-def _coverage_result(monkeypatch, proposal, sentence, origins, missing, *, current=None, history=None):
+def _open_dashboard_task(config, instruction):
+    """这些跟进句本身没有写授权。with 块里的方案调用才能读到这条仍在等待的任务。"""
+    from contextlib import contextmanager
+
+    from django.test import override_settings
+
+    from apps.operation_analysis.services.analysis_ai_harness import remember_analysis_turn
+
+    @contextmanager
+    def _opened():
+        config["configurable"]["conversation_key"] = "dashboard-open-task"
+        with override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "dashboard-open-task"}}):
+            remember_analysis_turn(
+                "dashboard-open-task",
+                {"user": "alice", "team": 7},
+                {"intent": "build", "surface": "dashboard", "awaiting": True, "instruction": instruction, "targetId": "426"},
+            )
+            yield
+
+    return _opened()
+
+
+def _coverage_result(monkeypatch, proposal, sentence, origins, missing, *, current=None, history=None, open_instruction=None):
     from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
 
     spoken = current if current is not None else sentence
@@ -564,6 +586,9 @@ def _coverage_result(monkeypatch, proposal, sentence, origins, missing, *, curre
         "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage",
         lambda judge_request, prompt: json.dumps({"covered": False, "missing": missing, "ask_user": False}, ensure_ascii=False),
     )
+    if open_instruction:
+        with _open_dashboard_task(config, open_instruction):
+            return prepare_dashboard_proposal.func(proposal, "current", config)
     return prepare_dashboard_proposal.func(proposal, "current", config)
 
 
@@ -615,7 +640,8 @@ def test_later_nats_selection_does_not_recheck_the_finished_postgres_sentence(mo
         },
     )
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage", fake_judge)
-    result = prepare_dashboard_proposal.func(proposal, "current", config)
+    with _open_dashboard_task(config, _NATS_LINE_SENTENCE):
+        result = prepare_dashboard_proposal.func(proposal, "current", config)
 
     spoken = seen["prompt"].split("用户原话：", 1)[1].split("方案：", 1)[0]
     assert "加一个折线图" in spoken
@@ -639,6 +665,7 @@ def test_unmet_nats_chart_still_blocks_after_an_earlier_postgres_request(monkeyp
         ],
         current="默认命名空间",
         history=_nats_then_postgres_history(),
+        open_instruction=_NATS_LINE_SENTENCE,
     )
 
     assert result["data"]["ok"] is True
@@ -660,6 +687,7 @@ def test_earlier_origin_sentence_is_satisfied_on_a_later_turn(monkeypatch, curre
         ],
         current=current,
         history=[{"event": "user", "message": _POSTGRES_ORIGIN_SENTENCE}],
+        open_instruction=_POSTGRES_ORIGIN_SENTENCE,
     )
 
     assert result["data"]["ok"] is True
@@ -779,7 +807,8 @@ def test_choice_reply_is_checked_against_the_original_dashboard_sentence(monkeyp
 
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage", fake_judge)
-    result = prepare_dashboard_proposal.func(proposal, "current", config)
+    with _open_dashboard_task(config, "用叠加图验收搭建折线图和柱状图叠加的图表，放在图表分组里"):
+        result = prepare_dashboard_proposal.func(proposal, "current", config)
 
     assert result["data"]["ok"] is True
     assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
@@ -2382,7 +2411,8 @@ def test_follow_up_answer_uses_earlier_user_sentences(monkeypatch):
             {"event": "assistant", "message": "请选择时间字段"},
         ]
     )
-    result = prepare_dashboard_proposal.func(_bare_alarm_proposal(), "current", config)
+    with _open_dashboard_task(config, "用「告警中心分布」加一张柱状图，按状态分组。"):
+        result = prepare_dashboard_proposal.func(_bare_alarm_proposal(), "current", config)
 
     assert "按状态分组" in seen["utterance"]
     assert "最近30天" in seen["utterance"]
@@ -2409,7 +2439,8 @@ def test_follow_up_answer_also_reads_user_requests_when_history_is_empty(monkeyp
     config["configurable"]["user_message"] = "创建时间"
     config["configurable"]["user_requests"] = ("用「告警中心分布」加一张柱状图，按状态分组。", "最近30天")
     config["configurable"]["graph_request"] = _HistoryRequest([])
-    result = prepare_dashboard_proposal.func(_bare_alarm_proposal(), "current", config)
+    with _open_dashboard_task(config, "用「告警中心分布」加一张柱状图，按状态分组。"):
+        result = prepare_dashboard_proposal.func(_bare_alarm_proposal(), "current", config)
 
     assert result["success"] is True
     params = {item["name"]: item["value"] for item in result["data"]["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"] if "value" in item}
@@ -2484,7 +2515,8 @@ def test_later_turn_time_preset_overrides_the_written_one(monkeypatch):
             {"event": "user", "message": "最近7天"},
         ]
     )
-    result = prepare_dashboard_proposal.func(proposal, "current", config)
+    with _open_dashboard_task(config, "新建一个告警折线图"):
+        result = prepare_dashboard_proposal.func(proposal, "current", config)
 
     assert result["success"] is True
     params = {item["name"]: item["value"] for item in result["data"]["proposal"]["layout"][0]["valueConfig"]["dataSourceParams"] if "value" in item}

@@ -25,9 +25,12 @@ from apps.operation_analysis.services.analysis_ai_harness import (
     SCREEN_GEOMETRY_CONTRACT,
     SCREEN_LOCKED_MODES,
     WRITE_INTENTS,
+    analysis_reply_state,
+    analysis_turn_update,
     build_turn_record,
     classify_analysis_turn,
     follow_up_for_reason,
+    is_affirmation,
     merge_analysis_notice,
     notice_for,
     resolve_analysis_turn,
@@ -693,6 +696,131 @@ def _dashboard_instruction(config: RunnableConfig | None) -> str:
     return _answer_context(config, current)
 
 
+def _request_extra(config: RunnableConfig | None) -> dict:
+    configurable = _configurable(config)
+    request = configurable.get("graph_request")
+    extra = getattr(request, "extra_config", None) if request is not None else None
+    if not isinstance(extra, dict):
+        extra = configurable.get("extra_config")
+    return extra if isinstance(extra, dict) else {}
+
+
+_FOREIGN_CARD_KEYS = ("k8s_analysis", "skill_package_draft", "tool_input_call_id", "job_target_inventory", "job_confirmation", "job_target_choice")
+
+
+def _card_matches_open_task(pending, prior) -> bool:
+    """提问卡要带得回当前仍在等待的任务。另一张卡的存在不授权画布写入。"""
+    if not _open_write_record(prior) or not isinstance(pending, dict):
+        return False
+    if any(pending.get(key) for key in _FOREIGN_CARD_KEYS):
+        return False
+    instruction = str(prior.get("instruction") or "").strip()
+    if len(instruction) < 4:
+        return False
+    for text in pending.get("user_requests") or []:
+        cleaned = str(text or "").strip()
+        if len(cleaned) < 4:
+            continue
+        if cleaned in instruction or instruction in cleaned:
+            return True
+    return False
+
+
+_OPTION_INDEX = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _option_labels(pending) -> list[str]:
+    if not isinstance(pending, dict):
+        return []
+    labels = []
+    for option in pending.get("options") or []:
+        if isinstance(option, dict):
+            label = str(option.get("label") or option.get("key") or "").strip()
+        else:
+            label = str(option or "").strip()
+        if label:
+            labels.append(label)
+    return labels
+
+
+def _choice_index(text: str) -> int | None:
+    if re.fullmatch(r"[1-9]\d?", text):
+        return int(text)
+    matched = re.fullmatch(r"第([一二三四五六七八九十]|\d{1,2})(?:个|项|种)?", text)
+    if not matched:
+        return None
+    token = matched.group(1)
+    if token.isdigit():
+        return int(token)
+    return _OPTION_INDEX.get(token)
+
+
+def _selected_option_label(utterance: str, pending) -> str:
+    """回复对上当前卡的某个选项时，返回该选项的展示文本。对不上就是空，数字本身不是选项。"""
+    labels = _option_labels(pending)
+    if not labels:
+        return ""
+    text = "".join(str(utterance or "").split())
+    if not text:
+        return ""
+    for label in labels:
+        if text == "".join(label.split()):
+            return label
+    index = _choice_index(text)
+    if index is not None and 1 <= index <= len(labels):
+        return labels[index - 1]
+    return ""
+
+
+def _open_task_context(config: RunnableConfig | None, message: str, prior) -> str:
+    """任务已经获准续接时，用历史补全指令。历史本身不产生这次授权。"""
+    from apps.operation_analysis.services.analysis_ai_harness import analysis_instruction
+
+    if not _open_write_record(prior):
+        return ""
+    utterance = analysis_instruction(message)
+    if not utterance or is_affirmation(utterance) or _is_bare_choice(utterance):
+        return ""
+    joined = _answer_context(config, utterance)
+    stored = str(prior.get("instruction") or "")
+    if joined and stored and stored in joined:
+        return joined
+    return ""
+
+
+def resolve_live_analysis_turn(config, message, *, prior=None, canvas=None, surface="dashboard", on_canvas=False) -> dict:
+    """检索、规划和方案工具共用。仪表盘与大屏使用同一套续接条件。"""
+    from apps.operation_analysis.services.analysis_ai_harness import analysis_instruction
+
+    extra = _request_extra(config)
+    pending = extra.get("pending_question")
+    reply = analysis_reply_state(extra)
+    # 正在回答另一张卡时，不能把这句当成没有卡的参数补充。原任务记录保持不动。
+    if reply == "valid" and not _card_matches_open_task(pending, prior):
+        reply = "invalid"
+    resolved = resolve_analysis_turn(
+        message,
+        on_canvas=on_canvas,
+        prior=prior,
+        canvas=canvas,
+        surface=surface,
+        reply=reply,
+    )
+    if not resolved.get("continued") or not isinstance(prior, dict):
+        return resolved
+    utterance = analysis_instruction(message)
+    selected = _selected_option_label(utterance, pending) if reply == "valid" else ""
+    if selected and prior.get("instruction"):
+        instruction = str(prior.get("instruction") or "")
+        if selected not in instruction:
+            instruction = f"{instruction}\n{selected}".strip()
+        return {**resolved, "instruction": instruction, "delta": utterance}
+    context = _open_task_context(config, message, prior)
+    if context:
+        return {**resolved, "instruction": context}
+    return resolved
+
+
 _SIZE_FILLER_RE = re.compile(r"[\d\s个单位网格列行度高宽长调整成到为用把图表组件的]")
 
 
@@ -1141,37 +1269,33 @@ def search_data_sources(requirements: list[dict], config: RunnableConfig) -> dic
     return _annotate_search(payload, config, caller, utterance, catalog)
 
 
+def _open_write_record(prior) -> bool:
+    return bool(isinstance(prior, dict) and prior.get("awaiting") is True and prior.get("intent") in WRITE_INTENTS and prior.get("instruction"))
+
+
+def _noted_turn_record(resolved: dict, prior, *, surface: str, temperature: str | None):
+    """续接、替换和结束才改记录。没接上的短回复不覆盖仍在等待的任务。"""
+    return analysis_turn_update(resolved, prior, surface=surface, temperature=temperature)
+
+
 def _annotate_search(payload: dict, config, caller, utterance: str, catalog: bool) -> dict:
-    """把上一轮结构化结果带进检索提示。搭建和修改仍由随后的方案工具记本轮结果。"""
+    """把上一轮结构化结果带进检索提示。记录与方案工具使用同一次意图判断。"""
     from apps.operation_analysis.services.analysis_ai_harness import prior_turn_text, recall_analysis_turn
 
     surface = "screen" if _screen_canvas(config) else "dashboard"
     canvas = _screen_canvas(config) or _dashboard_canvas(config)
-    prior = prior_turn_text(recall_analysis_turn(_conversation_key(config), _analysis_actor(caller)), canvas=canvas, surface=surface)
+    stored = recall_analysis_turn(_conversation_key(config), _analysis_actor(caller))
+    prior = prior_turn_text(stored, canvas=canvas, surface=surface)
     if prior:
         hint = str(payload.get("_next_step_hint") or "")
         payload["_next_step_hint"] = f"{hint}{prior}" if hint else prior
-    intent = "catalog" if catalog else classify_analysis_turn(utterance)
-    if intent in WRITE_INTENTS:
-        from apps.operation_analysis.services.analysis_ai_harness import _drop_unsolicited_choice
-
-        if _drop_unsolicited_choice(intent, utterance):
-            return payload
-        record = build_turn_record(
-            intent=intent,
-            surface=surface,
-            outcome="noted",
-            temperature=_analysis_temperature(config),
-            instruction=utterance,
-            awaiting=True,
-        )
-        return _finish_analysis_payload(payload, record, caller, config)
-    record = build_turn_record(
-        intent=intent if intent != "none" else "clarify",
-        surface=surface,
-        outcome="noted",
-        temperature=_analysis_temperature(config),
-    )
+    if catalog:
+        resolved = {"intent": "catalog", "instruction": utterance, "delta": utterance, "continued": False, "ended": "replaced"}
+    else:
+        resolved = resolve_live_analysis_turn(config, utterance, prior=stored, canvas=canvas, surface=surface, on_canvas=bool(canvas))
+    record = _noted_turn_record(resolved, stored, surface=surface, temperature=_analysis_temperature(config))
+    if record is None:
+        return payload
     return _finish_analysis_payload(payload, record, caller, config)
 
 
@@ -1461,15 +1585,11 @@ def _analysis_turn_intent(config, screen: bool, utterance: str, canvas, caller):
 
     surface = "screen" if screen else "dashboard"
     prior = recall_analysis_turn(_conversation_key(config), _analysis_actor(caller))
-    resolved = resolve_analysis_turn(utterance, on_canvas=bool(canvas), prior=prior, canvas=canvas, surface=surface)
+    resolved = resolve_live_analysis_turn(config, utterance, prior=prior, canvas=canvas, surface=surface, on_canvas=bool(canvas))
     saved = _configurable(config).get("_dashboard_origin_turn_result")
     saved_source = isinstance(saved, dict) and saved.get("action") == "saved" and bool(saved.get("widgets"))
     if saved_source and resolved["intent"] == "none":
         resolved = {**resolved, "intent": "build"}
-    elif not resolved["continued"] and resolved["intent"] == "none" and utterance and not screen:
-        instruction = _dashboard_instruction(config)
-        if instruction != utterance:
-            resolved = resolve_analysis_turn(instruction, on_canvas=bool(canvas), prior=prior, canvas=canvas, surface=surface)
     return resolved, saved, saved_source, prior
 
 
@@ -1537,12 +1657,54 @@ def _prepare_analysis(surface, proposal, requested, config):
 
     def refuse(reason, result=None, hint=""):
         data = _model_failure(result) if result else {"ok": False, "reason": reason}
-        data["action"] = follow_up_for_reason(reason)
+        action = follow_up_for_reason(reason)
+        data["action"] = action
         if result and result.get("fields"):
             data["fields"] = result["fields"]
-        record = build_turn_record(
-            intent=intent, surface=surface, outcome="refused", temperature=temperature, reasons=[reason], fields=data.get("fields")
+        record = (
+            None
+            if action == "stop"
+            else analysis_turn_update(
+                resolved,
+                prior,
+                surface=surface,
+                temperature=temperature,
+                outcome="refused",
+                reasons=[reason],
+                fields=data.get("fields"),
+            )
         )
+        if action == "stop":
+            record = build_turn_record(
+                intent="read_only" if resolved.get("ended") == "cancel" else (intent if intent in WRITE_INTENTS else "clarify"),
+                surface=surface,
+                outcome="refused",
+                temperature=temperature,
+                reasons=[reason],
+                fields=data.get("fields"),
+            )
+        elif record is None and _open_write_record(prior):
+            record = build_turn_record(
+                intent=prior.get("intent") or "clarify",
+                surface=surface,
+                outcome="refused",
+                temperature=temperature,
+                reasons=[reason],
+                fields=data.get("fields"),
+                instruction=prior.get("instruction") or "",
+                awaiting=True,
+                focus_ids=prior.get("focusIds"),
+                gaps=prior.get("gaps"),
+            )
+        elif record is None:
+            record = build_turn_record(
+                intent=intent if intent in WRITE_INTENTS else "clarify",
+                surface=surface,
+                outcome="refused",
+                temperature=temperature,
+                reasons=[reason],
+                fields=data.get("fields"),
+            )
         notice = hint or notice_for(reason)
         notice += "回复只能说明没有写入和原因，不要按这份方案说已经分组、已经提交或已经改好。"
         return _finish_analysis_payload({"success": False, "error": notice, "data": data}, record, caller, config)

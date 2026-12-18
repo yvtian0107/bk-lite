@@ -1017,18 +1017,24 @@ def ensure_dashboard_prepare_follows_search(
 ) -> ToolExecutionPlan:
     """按本轮意图决定要不要在检索后补方案。询问步骤保留。"""
     from apps.operation_analysis.services.analysis_ai_harness import (
+        ANALYSIS_TOOLS,
         WRITE_INTENTS,
-        build_turn_record,
+        analysis_turn_update,
         gate_analysis_tool_plan,
         remember_analysis_turn,
-        resolve_analysis_turn,
     )
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import resolve_live_analysis_turn
     from apps.opspilot.utils.pending_question import resolve_conversation_key_from_mapping
 
     before = {tool for step in plan.steps for tool in step.tools}
     screen = screen_canvas or (not on_canvas and ("## 大屏编辑状态" in user_message or "## 大屏组件编号" in user_message))
     surface = "screen" if screen else "dashboard"
     prior, canvas = _analysis_plan_context(config, surface)
+    resolved = (
+        resolve_live_analysis_turn(config, user_message, prior=prior, canvas=canvas, surface=surface, on_canvas=on_canvas or screen)
+        if config is not None
+        else None
+    )
     fixed = gate_analysis_tool_plan(
         plan,
         message=user_message,
@@ -1039,24 +1045,23 @@ def ensure_dashboard_prepare_follows_search(
         prior=prior,
         canvas=canvas,
         surface=surface,
+        resolved=resolved,
     )
-    planned = {tool for step in fixed.steps for tool in step.tools}
-    if config and "request_user_choice" in planned and not planned & {"search_data_sources", "prepare_dashboard_proposal", "prepare_screen_proposal"}:
-        resolved = resolve_analysis_turn(user_message, on_canvas=on_canvas or screen, prior=prior, canvas=canvas, surface=surface)
-        if resolved["intent"] in WRITE_INTENTS or resolved["continued"]:
+    if config is not None and available_names & ANALYSIS_TOOLS and isinstance(resolved, dict):
+        update = analysis_turn_update(resolved, prior, surface=surface)
+        store = bool(update) and (
+            resolved.get("continued")
+            or resolved.get("ended")
+            or resolved.get("intent") in WRITE_INTENTS
+            or resolved.get("intent") in {"catalog", "unsupported", "add_datasource"}
+        )
+        if store:
+            if isinstance(canvas, dict) and canvas.get(surface + "Id") is not None and resolved.get("ended") != "switch":
+                update["targetId"] = str(canvas.get(surface + "Id"))
+            elif isinstance(prior, dict) and prior.get("targetId") and resolved.get("continued"):
+                update["targetId"] = str(prior.get("targetId"))
             identity = ((config.get("configurable") or {}).get("caller_identity")) or {}
-            remember_analysis_turn(
-                resolve_conversation_key_from_mapping(config.get("configurable") or {}),
-                identity,
-                build_turn_record(
-                    intent=resolved["intent"] if resolved["intent"] in WRITE_INTENTS else "clarify",
-                    surface=surface,
-                    outcome="noted",
-                    instruction=resolved["instruction"],
-                    awaiting=True,
-                    focus_ids=(prior or {}).get("focusIds"),
-                ),
-            )
+            remember_analysis_turn(resolve_conversation_key_from_mapping(config.get("configurable") or {}), identity, update)
     added = {tool for step in fixed.steps for tool in step.tools} - before
     prepare_tool = next((tool for tool in ("prepare_screen_proposal", "prepare_dashboard_proposal") if tool in added), "")
     if prepare_tool and "search_data_sources" in before:
@@ -2603,9 +2608,24 @@ class ToolExecutionPlanner:
         if not lookup_tools and source:
             lookup_tools = self._tools_describing_source(tools, source)
         source_plan = None
-        from apps.operation_analysis.services.analysis_ai_harness import is_analysis_task
+        from apps.operation_analysis.services.analysis_ai_harness import ANALYSIS_TOOLS, is_analysis_task
 
-        canvas_edit = is_analysis_task(user_message, {_tool_name(tool) for tool in tools}, request_extra)
+        tool_names = {_tool_name(tool) for tool in tools}
+        live_resolution = None
+        if tool_names & ANALYSIS_TOOLS:
+            from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import resolve_live_analysis_turn
+
+            live_surface = "screen" if open_screen else "dashboard"
+            live_prior, live_canvas = _analysis_plan_context(config, live_surface)
+            live_resolution = resolve_live_analysis_turn(
+                config,
+                user_message,
+                prior=live_prior,
+                canvas=live_canvas,
+                surface=live_surface,
+                on_canvas=on_canvas or open_screen,
+            )
+        canvas_edit = is_analysis_task(user_message, tool_names, request_extra, resolved=live_resolution)
         if (free_reply or conversation_followup) and not completed_steps and not failure and not canvas_edit:
             model_started = monotonic_ms()
             source, lookup_tools, source_plan = await self._source_lookup_tools(tools, conversation_messages, user_message, config=config)

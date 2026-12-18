@@ -235,6 +235,11 @@ _SETTLED_REVISE_RE = re.compile(
 _MULTI_SUBJECT_RE = re.compile(r"(?:和|与|、).{0,16}(?:的)?(?:标题|高度|宽度|名字|名称|图)")
 _NAMED_CLAUSE_RE = re.compile(r"把\s*.{1,24}?的")
 _CANCEL_RE = re.compile(r"^(?:请|帮我|那|先)?(?:停止|取消|算了|停下|不要了|先别动)(?:吧|啊|了)?[。！!]*$")
+# 与规划器承接语里的短确认同一组。只用来拒绝「没有有效提问时默认写画布」，不用来授予写权限。
+# 「确认」仍走原有的编号选择和历史拼接，不放进这组。
+_AFFIRMATION_RE = re.compile(r"^(?:好的?|继续|是|是的|可以|同意|嗯|对|行)[。！!？?，,\s]*$")
+_REPLACEMENT_INTENTS = frozenset({"catalog", "read_only", "unsupported", "add_datasource", "redesign"})
+_TASK_END_INTENTS = frozenset({"catalog", "unsupported", "add_datasource"})
 _REDESIGN_RE = re.compile(r"重新设计|改版|换一种风格|更适合.{0,12}汇报")
 _PRODUCE_RE = re.compile(r"(?:帮我|请|麻烦|给(?:我)?)?(?:做|搭建|配置|制作|新建|创建|添加|增加|加)(?:一)?(?:个|张|份)?")
 _DELIVERABLE_RE = re.compile(r"概览|总览|分布|趋势|总数|数量|占比|排行|清单|明细|组件|图表|卡片|指标|大屏|仪表盘|看板")
@@ -337,6 +342,39 @@ def _canvas_switched(prior: dict, canvas: dict | None, surface: str | None) -> b
     return current is not None and str(current) != str(target)
 
 
+def is_affirmation(text: str) -> bool:
+    return bool(_AFFIRMATION_RE.match(analysis_instruction(text).strip()))
+
+
+def analysis_reply_state(extra: dict | None) -> str:
+    """用户是否正在回答一张仍有效的通用提问卡。
+
+    valid：本轮消费了运营分析可用的 user_choice。
+    invalid：选择已过期或对不上当前卡。
+    none：没有这张卡。单独的 choice_reply_text 不算。
+    """
+    if not isinstance(extra, dict):
+        return "none"
+    if extra.get("stale_choice"):
+        return "invalid"
+    pending = extra.get("pending_question")
+    if not isinstance(pending, dict) or pending.get("kind") != "user_choice":
+        return "none"
+    if pending.get("job_confirmation") or pending.get("job_target_choice"):
+        return "none"
+    return "valid"
+
+
+def _open_write(prior: dict | None) -> bool:
+    return bool(isinstance(prior, dict) and prior.get("awaiting") is True and prior.get("intent") in WRITE_INTENTS and prior.get("instruction"))
+
+
+def _opens_new_task(utterance: str, intent: str) -> bool:
+    if intent in _REPLACEMENT_INTENTS or intent == "build":
+        return True
+    return bool(_PRODUCE_RE.search(utterance) and _DELIVERABLE_RE.search(utterance))
+
+
 def resolve_analysis_turn(
     message: str,
     *,
@@ -344,29 +382,48 @@ def resolve_analysis_turn(
     prior: dict | None = None,
     canvas: dict | None = None,
     surface: str | None = None,
+    reply: str = "none",
+    restored_instruction: str = "",
 ) -> dict:
-    """规划、工具和写范围共用这一份判断。短回答续接原任务，取消和换画布不继承写权限。"""
+    """规划、检索和方案工具共用这一份判断。
+
+    只有仍在等待的任务记录可以续接。历史原文不授予写权限，调用方最多把它补进已经续接的指令。
+    「是」「好的」还要本轮回复状态是 valid。组件在不在画布上不决定这句是不是原任务。
+    """
     utterance = analysis_instruction(message)
+    # 历史拼接不能变成写授权，参数只保留给旧调用方。
+    del restored_instruction
+    original = prior if isinstance(prior, dict) else None
     if _CANCEL_RE.match(utterance.strip()) or (utterance and not _positive_clause(utterance)):
-        return {"intent": "read_only", "instruction": utterance, "delta": utterance, "continued": False}
-    remembered = prior if isinstance(prior, dict) else None
+        result = {"intent": "read_only", "instruction": utterance, "delta": utterance, "continued": False}
+        if _CANCEL_RE.match(utterance.strip()) and _open_write(original):
+            result["ended"] = "cancel"
+        return result
+    remembered = original
+    switched = bool(remembered and _canvas_switched(remembered, canvas, surface) and _open_write(remembered))
     if remembered and _canvas_switched(remembered, canvas, surface):
         remembered = None
     intent = classify_analysis_turn(message, on_canvas=on_canvas)
+    affirmation = is_affirmation(utterance)
     can_continue = (
-        remembered
-        and remembered.get("intent") in WRITE_INTENTS
-        and remembered.get("instruction")
-        and remembered.get("awaiting")
-        and intent in {"none", "clarify"}
-        and not _PRODUCE_RE.search(utterance)
-        and not _CANVAS_EDIT_RE.search(utterance)
+        _open_write(remembered)
+        and reply != "invalid"
+        and not _opens_new_task(utterance, intent)
         and len(utterance) <= 48
+        and ((not affirmation and intent in {"none", "clarify", "revise"}) or (affirmation and reply == "valid" and intent in {"none", "clarify"}))
     )
     if can_continue:
         instruction = f"{remembered['instruction']}\n{utterance}".strip()
         return {"intent": remembered["intent"], "instruction": instruction, "delta": utterance, "continued": True, "prior": remembered}
-    return {"intent": intent, "instruction": utterance, "delta": utterance, "continued": False}
+    ended = None
+    if switched:
+        ended = "replaced" if intent in WRITE_INTENTS or intent in _TASK_END_INTENTS else "switch"
+    elif _open_write(original) and (intent in WRITE_INTENTS or intent in _TASK_END_INTENTS):
+        ended = "replaced"
+    result = {"intent": intent, "instruction": utterance, "delta": utterance, "continued": False}
+    if ended:
+        result["ended"] = ended
+    return result
 
 
 def scope_utterance(resolved: dict, canvas: dict | None) -> str:
@@ -445,15 +502,23 @@ def _settled_revise(instruction: str) -> bool:
     return len(_NAMED_CLAUSE_RE.findall(positive)) <= 1
 
 
-def is_analysis_task(message: str, available_names: set[str], extra: dict) -> bool:
-    """在混合工具集里，仅凭注册了工具不能改变其他任务的模型参数或注入历史。"""
+def is_analysis_task(message: str, available_names: set[str], extra: dict, resolved: dict | None = None) -> bool:
+    """在混合工具集里，仅凭注册了工具不能改变其他任务的模型参数或注入历史。
+
+    传入的 resolved 必须和门禁、方案工具用的是同一次判断。没传入时只根据本轮原话和提问卡，
+    不从历史搭建句单独授权。
+    """
     if not available_names & ANALYSIS_TOOLS:
         return False
-    text = analysis_instruction(message)
+    if not isinstance(extra, dict):
+        extra = {}
     on_canvas = any(isinstance(extra.get(key), dict) for key in ("dashboard_canvas", "screen_canvas"))
-    intent = classify_analysis_turn(message, on_canvas=on_canvas)
-    if intent in WRITE_INTENTS or intent in {"clarify", "catalog", "add_datasource", "unsupported"}:
+    if resolved is None:
+        resolved = resolve_analysis_turn(message, on_canvas=on_canvas, reply=analysis_reply_state(extra))
+    intent = resolved.get("intent")
+    if resolved.get("continued") or intent in WRITE_INTENTS or intent in {"clarify", "catalog", "add_datasource", "unsupported"}:
         return True
+    text = analysis_instruction(message)
     if _CANVAS_RE.search(text):
         return True
     return on_canvas and bool(_CANVAS_EDIT_RE.search(text) or _VAGUE_EDIT_RE.fullmatch(text))
@@ -766,6 +831,87 @@ def build_turn_record(
     return record
 
 
+def analysis_turn_update(
+    resolved: dict,
+    prior,
+    *,
+    surface: str,
+    temperature: str | None = None,
+    outcome: str = "noted",
+    reasons: list | None = None,
+    fields: list | None = None,
+) -> dict | None:
+    """按同一次判断更新已有任务记录。没有结束或续接时返回 None，调用方不得改缓存。"""
+    if not isinstance(resolved, dict):
+        return None
+    focus = prior.get("focusIds") if isinstance(prior, dict) else None
+    gaps = prior.get("gaps") if isinstance(prior, dict) else None
+    if resolved.get("continued"):
+        intent = resolved.get("intent") if resolved.get("intent") in WRITE_INTENTS else (prior or {}).get("intent") or "clarify"
+        return build_turn_record(
+            intent=intent,
+            surface=surface,
+            outcome=outcome,
+            temperature=temperature,
+            reasons=reasons,
+            fields=fields,
+            instruction=resolved.get("instruction") or "",
+            awaiting=True,
+            focus_ids=focus,
+            gaps=gaps,
+        )
+    ended = resolved.get("ended")
+    if ended == "switch" and isinstance(prior, dict):
+        return build_turn_record(
+            intent=prior.get("intent") if prior.get("intent") in INTENTS else "clarify",
+            surface=prior.get("surface") or surface,
+            outcome=outcome,
+            temperature=temperature,
+            reasons=reasons,
+            fields=fields,
+            instruction=prior.get("instruction") or "",
+            awaiting=False,
+        )
+    if ended == "cancel":
+        return build_turn_record(intent="read_only", surface=surface, outcome=outcome, temperature=temperature, reasons=reasons, fields=fields)
+    if ended == "replaced" or resolved.get("intent") in _TASK_END_INTENTS:
+        intent = resolved.get("intent") or "clarify"
+        if intent in WRITE_INTENTS:
+            return build_turn_record(
+                intent=intent,
+                surface=surface,
+                outcome=outcome,
+                temperature=temperature,
+                reasons=reasons,
+                fields=fields,
+                instruction=resolved.get("instruction") or "",
+                awaiting=True,
+            )
+        return build_turn_record(
+            intent=intent if intent in INTENTS else "clarify",
+            surface=surface,
+            outcome=outcome,
+            temperature=temperature,
+            reasons=reasons,
+            fields=fields,
+        )
+    if resolved.get("intent") in WRITE_INTENTS:
+        return build_turn_record(
+            intent=resolved["intent"],
+            surface=surface,
+            outcome=outcome,
+            temperature=temperature,
+            reasons=reasons,
+            fields=fields,
+            instruction=resolved.get("instruction") or "",
+            awaiting=True,
+        )
+    if _open_write(prior if isinstance(prior, dict) else None):
+        return None
+    intent = resolved.get("intent") if resolved.get("intent") in INTENTS else "clarify"
+    return build_turn_record(intent=intent, surface=surface, outcome=outcome, temperature=temperature, reasons=reasons, fields=fields)
+
+
 def _step_tools(steps) -> set[str]:
     return {tool for step in steps for tool in (step.tools or [])}
 
@@ -814,6 +960,9 @@ def gate_analysis_tool_plan(
     prior: dict | None = None,
     canvas: dict | None = None,
     surface: str | None = None,
+    reply: str = "none",
+    restored_instruction: str = "",
+    resolved: dict | None = None,
 ):
     """只收敛运营分析步骤。写权限来自同一份意图判断，未授权时不切换画布。"""
     from apps.opspilot.metis.llm.agent.tool_execution_planner import _DASHBOARD_PREPARE_OBJECTIVE, _SCREEN_PREPARE_OBJECTIVE, ToolExecutionStep
@@ -821,13 +970,16 @@ def gate_analysis_tool_plan(
     planned = _step_tools(plan.steps)
     if not available_names & ANALYSIS_TOOLS or (planned - {CHOICE_TOOL} and not planned & ANALYSIS_TOOLS):
         return plan
-    resolved = resolve_analysis_turn(
-        message,
-        on_canvas=on_canvas or screen_canvas,
-        prior=prior,
-        canvas=canvas,
-        surface=surface or ("screen" if screen_canvas else "dashboard"),
-    )
+    if resolved is None:
+        resolved = resolve_analysis_turn(
+            message,
+            on_canvas=on_canvas or screen_canvas,
+            prior=prior,
+            canvas=canvas,
+            surface=surface or ("screen" if screen_canvas else "dashboard"),
+            reply=reply,
+            restored_instruction=restored_instruction,
+        )
     intent = resolved["intent"]
     instruction = resolved["instruction"]
     if not planned & ANALYSIS_TOOLS and not resolved["continued"]:
