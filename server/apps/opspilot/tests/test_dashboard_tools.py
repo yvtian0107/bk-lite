@@ -27,6 +27,7 @@ def test_dashboard_toolkit_is_loaded_only_when_selected():
     assert {item.name for item in tools} == {
         "search_data_sources",
         "prepare_dashboard_proposal",
+        "prepare_screen_proposal",
         "resolve_dashboard_data_origin",
     }
 
@@ -66,6 +67,15 @@ def test_prepare_and_search_hints_match_the_editor_contract():
     assert "写了也会被去掉" in text
     assert "仪表盘没有自动滚动" in text
     assert "大屏画布" in text
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_screen_proposal
+
+    screen_text = prepare_screen_proposal.description
+    assert "items" in screen_text
+    assert "像素" in screen_text
+    assert "prepare_screen_proposal" not in text
+    assert "仪表盘没有自动滚动" not in screen_text
+    assert "groups 或 groupId" in screen_text
+    assert "composedLineBar" in screen_text
     assert "写成空字符串" in text
     assert "不写这个键不会删掉" in text
     assert "会留下画布上的旧上游" in text
@@ -222,11 +232,7 @@ def test_instruction_gap_is_not_applied(monkeypatch):
         assert request.temperature == 0
         assert "response_format" not in request.extra_config
         assert "主数值用新建工单数" not in prompt
-        return (
-            '{"covered": false, "missing": ['
-            '{"quote": "折线和柱状叠在一起", "expected": "服务台处理"}, '
-            '"高度用 8", "模型自己编的要求"], "ask_user": false}'
-        )
+        return '{"covered": false, "missing": [' '{"quote": "折线和柱状叠在一起", "expected": "服务台处理"}, ' '"高度用 8", "模型自己编的要求"], "ask_user": false}'
 
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
     monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage", fake_judge)
@@ -1099,7 +1105,82 @@ def test_search_plan_without_prepare_gets_an_apply_step(caplog):
         )
         assert step.steps[-1].tools == ["prepare_dashboard_proposal"]
         assert step.steps[-1].objective == _DASHBOARD_PREPARE_OBJECTIVE
-    assert "没点名的图表配置、位置、宽高和分组都不要写" in _DASHBOARD_PREPARE_OBJECTIVE
+    assert "如果方案里新建了分组，属于这些组的新组件必须写 groupId，值用这个分组的编号" in _DASHBOARD_PREPARE_OBJECTIVE
+    assert "没点名的图表配置、位置、宽高和分组都不要写" not in _DASHBOARD_PREPARE_OBJECTIVE
+
+
+def test_success_hint_does_not_claim_grouping_without_group_ids(monkeypatch):
+    """方案有分组、组件没有对应 groupId 时，成功回复不要说已经分组。"""
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = {
+        "schemaVersion": "1.0",
+        "groups": [{"i": "g1", "name": "总览指标"}, {"i": "g2", "name": "实例分布"}],
+        "layout": [
+            {"i": "card-1", "name": "监控对象", "valueConfig": {"chartType": "single", "dataSource": 11}},
+            {"i": "card-2", "name": "监控实例", "valueConfig": {"chartType": "single", "dataSource": 12}},
+        ],
+    }
+
+    def fake_run(method, **kwargs):
+        return {"ok": True, "proposal": proposal, "pending": []}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    result = prepare_dashboard_proposal.func(proposal, "current", _config())
+    hint = result["_next_step_hint"]
+    assert result["success"] is True
+    assert "没有写上对应 groupId 的组件不要说已经分好组" in hint
+
+
+def test_unmatched_group_skip_says_the_widget_did_not_join(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = {
+        "schemaVersion": "1.0",
+        "groups": [{"i": "g1", "name": "总览指标"}],
+        "layout": [{"i": "card-new", "name": "监控对象", "valueConfig": {"chartType": "single", "dataSource": 11}}],
+    }
+
+    def fake_run(method, **kwargs):
+        return {
+            "ok": True,
+            "proposal": proposal,
+            "pending": [],
+            "skipped": [{"i": "card-new", "name": "监控对象", "reason": "group-unmatched"}],
+        }
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    result = prepare_dashboard_proposal.func(proposal, "current", _config())
+    hint = result["_next_step_hint"]
+    assert "没有进组" in hint
+    assert "其余配置已写入" in hint
+    assert "没有放进将要应用的方案" not in hint
+    assert result["data"]["pageAction"]["value"]["skips"][0]["reason"] == "group-unmatched"
+
+
+def test_dashboard_prepare_instructions_require_group_id_for_new_groups():
+    """用户没点名分组时，不要改已有组件的组；方案新建分组时，新组件必须写 groupId。"""
+    from apps.opspilot.metis.llm.agent.tool_execution_planner import _DASHBOARD_PREPARE_OBJECTIVE
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    required = (
+        "用户没提分组时，不要改已有组件原来属于哪一组",
+        "如果方案里新建了分组，属于这些组的新组件必须写 groupId，值用这个分组的编号",
+        "已有组件不写 groupId 则留在原来的组里",
+    )
+    forbidden = (
+        "没点名的图表字段、位置、宽高和分组都不要写",
+        "没点名的图表配置、位置、宽高和分组都不要写",
+        "i 和 groupId 必须是当前画布上的编号",
+    )
+    for text in (prepare_dashboard_proposal.description, _DASHBOARD_PREPARE_OBJECTIVE):
+        for phrase in required:
+            assert phrase in text
+        for phrase in forbidden:
+            assert phrase not in text
+    assert "放入已有分组时，groupId 用该分组的编号" in prepare_dashboard_proposal.description
+    assert "groupId 对不上分组编号，也不是这次新建分组的唯一名称时，只去掉这项，其余配置仍写入" in prepare_dashboard_proposal.description
+    assert "组件或分组编号对不上则方案不写入" not in prepare_dashboard_proposal.description
 
 
 def test_search_catalog_stays_in_the_next_step_summary():
@@ -1594,6 +1675,45 @@ def test_origin_hint_does_not_call_an_uncertain_fork_a_change_to_the_original(mo
     assert "不要说已经改好了原来那条" in result["_next_step_hint"]
 
 
+def test_screen_canvas_search_prepares_the_screen_not_the_dashboard():
+    from apps.opspilot.metis.llm.agent.tool_execution_planner import ToolExecutionPlan, ToolExecutionStep, ensure_dashboard_prepare_follows_search
+
+    plan = ToolExecutionPlan(
+        goal="改大屏",
+        steps=[ToolExecutionStep(objective="检索", tools=["search_data_sources"])],
+    )
+    names = {"search_data_sources", "prepare_dashboard_proposal", "prepare_screen_proposal"}
+    screen = ensure_dashboard_prepare_follows_search(
+        plan,
+        names,
+        max_steps=4,
+        user_message="把列表改成自动滚动\n\n## 大屏编辑状态\n{}",
+    )
+    dashboard = ensure_dashboard_prepare_follows_search(
+        plan,
+        names,
+        max_steps=4,
+        user_message="帮我搭建一个仪表盘\n\n## 仪表盘编辑状态\n{}",
+    )
+    assert [step.tools for step in screen.steps] == [["search_data_sources"], ["prepare_screen_proposal"]]
+    assert [step.tools for step in dashboard.steps] == [["search_data_sources"], ["prepare_dashboard_proposal"]]
+    swapped = ensure_dashboard_prepare_follows_search(
+        ToolExecutionPlan(goal="改背景", steps=[ToolExecutionStep(objective="套用", tools=["prepare_dashboard_proposal"])]),
+        names,
+        max_steps=4,
+        user_message="把背景改成蓝色\n\n## 大屏组件编号\n{}",
+    )
+    assert [step.tools for step in swapped.steps] == [["prepare_screen_proposal"]]
+    from_canvas = ensure_dashboard_prepare_follows_search(
+        plan,
+        names,
+        max_steps=4,
+        user_message="把告警列表的数据源换掉",
+        screen_canvas=True,
+    )
+    assert [step.tools for step in from_canvas.steps] == [["search_data_sources"], ["prepare_screen_proposal"]]
+
+
 def test_tool_metadata_and_translations_are_registered():
     opspilot = Path(__file__).resolve().parents[1]
     metadata = yaml.safe_load((opspilot / "management/tools/tools.yml").read_text(encoding="utf-8"))
@@ -1602,6 +1722,7 @@ def test_tool_metadata_and_translations_are_registered():
     assert {item["name"] for item in toolkit["tools"]} == {
         "search_data_sources",
         "prepare_dashboard_proposal",
+        "prepare_screen_proposal",
         "resolve_dashboard_data_origin",
     }
     assert toolkit["tools"][0]["parameters"]
@@ -1618,6 +1739,7 @@ def test_tool_metadata_and_translations_are_registered():
         assert set(translated["tools"]) == {
             "search_data_sources",
             "prepare_dashboard_proposal",
+            "prepare_screen_proposal",
             "resolve_dashboard_data_origin",
         }
         assert "layout" in translated["tools"]["prepare_dashboard_proposal"]["description"]
