@@ -42,6 +42,7 @@ def _dashboard_config(message, conversation, token="req-1"):
                     "widgets": [dict(HOST)],
                     "canvasRevision": 1,
                     "sessionEpoch": "e1",
+                    "requestTurn": 1,
                 }
             },
             "analysis_write_grant": TITLE_GRANT,
@@ -63,6 +64,7 @@ def _screen_config(message, conversation, token="req-1"):
                     "items": [dict(SCREEN_HOST)],
                     "canvasRevision": 1,
                     "sessionEpoch": "e1",
+                    "requestTurn": 1,
                 }
             },
             "analysis_write_grant": {"grants": [{"target": "host", "fields": ["title"]}], "exclude": [], "values": {}, "requirements": []},
@@ -149,7 +151,7 @@ def test_planner_gate_then_prepare_still_renames_an_existing_screen_widget(monke
 
 
 def test_second_request_does_not_reuse_the_previous_open_grant():
-    canvas = {"dashboardId": "7", "widgets": [dict(HOST)], "canvasRevision": 1, "sessionEpoch": "e1"}
+    canvas = {"dashboardId": "7", "widgets": [dict(HOST)], "canvasRevision": 1, "sessionEpoch": "e1", "requestTurn": 1}
     with override_settings(CACHES={**LOCMEM, "default": {**LOCMEM["default"], "LOCATION": "batch1-grant"}}):
         first = begin_analysis_request("conv-grant", ACTOR, token="req-1", continued=False)
         remember_analysis_turn(

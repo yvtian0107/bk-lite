@@ -179,7 +179,7 @@ import {
 import { createCanvasWrites, presentAnalysisTurn } from '@/app/ops-analysis/utils/analysisTurnNotice';
 import { createCanvasIdentity } from '@/app/ops-analysis/utils/analysisWriteIdentity';
 import { changedAppliedIds, diffCanvasWrite } from '@/app/ops-analysis/utils/canvasWriteDiff';
-import { grantAllowsCanvasField, restoreCanvasByGrant } from '@/app/ops-analysis/utils/canvasWriteGrant';
+import { restoreCanvasByGrant } from '@/app/ops-analysis/utils/canvasWriteGrant';
 import { untouchedNodesChanged } from '@/app/ops-analysis/utils/untouchedCanvasWrite';
 import {
   cloneDashboardUndoEntry,
@@ -1323,11 +1323,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           const proposedOther = applied.otherConfig
             ? withCurrentDashboardGrid({ ...current.otherConfig, ...applied.otherConfig })
             : current.otherConfig;
-          const nextOther = grantAllowsCanvasField(action.grant, 'otherConfig') ? proposedOther : current.otherConfig;
           const proposedInterval = applied.refreshInterval ?? current.savedRefreshInterval;
-          const nextInterval = grantAllowsCanvasField(action.grant, 'refreshInterval')
-            ? proposedInterval
-            : current.savedRefreshInterval;
           const mentioned = new Set(
             [...(action.proposal.layout || []), ...(action.proposal.groups || [])]
               .map((item) => item.i || item.id)
@@ -1350,9 +1346,9 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
             beforeFilterValues: current.filterValues,
             afterFilterValues: nextValues,
             beforeOtherConfig: current.otherConfig,
-            afterOtherConfig: nextOther,
+            afterOtherConfig: proposedOther,
             beforeRefreshInterval: current.savedRefreshInterval,
-            afterRefreshInterval: nextInterval,
+            afterRefreshInterval: proposedInterval,
             proposal: action.proposal,
           });
           const restored = restoreCanvasByGrant({
@@ -1366,6 +1362,12 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
             return;
           }
           const grantedLayout = restored.nodes as typeof syncedLayout;
+          const nextOther = restored.top.otherConfig !== undefined
+            ? restored.top.otherConfig as typeof current.otherConfig
+            : proposedOther;
+          const nextInterval = restored.top.refreshInterval !== undefined
+            ? restored.top.refreshInterval as typeof current.savedRefreshInterval
+            : proposedInterval;
           const grantedFilters = restored.restored.length ? buildFiltersFromLayout(grantedLayout, applied.filters) : mergedFilters;
           const grantedValues = restored.restored.length
             ? preserveClearedFilterValues(

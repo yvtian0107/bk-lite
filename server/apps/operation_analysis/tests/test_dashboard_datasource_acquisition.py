@@ -1035,6 +1035,32 @@ def test_cancelling_a_canvas_datasource_task_clears_the_origin_goal(actor):
     assert cancelled["canvasId"] == ""
     assert cancelled["taskSeq"] is None
 
+    stopped_stage = _resolve(
+        actor,
+        "给当前仪表盘新建数据源并做成图表",
+        intent,
+        canvas_id="7",
+        surface="dashboard",
+        task_seq=4,
+        conversation_key="conv-stop-origin",
+    )
+    assert stopped_stage["goal"]
+    stopped = _resolve(
+        actor,
+        "停止",
+        intent,
+        stopped_stage["ledger"],
+        canvas_id="7",
+        surface="dashboard",
+        task_seq=4,
+        conversation_key="conv-stop-origin",
+    )
+    assert stopped["action"] == "cancelled"
+    assert stopped["goal"] == ""
+    assert stopped["surface"] == ""
+    assert stopped["canvasId"] == ""
+    assert stopped["taskSeq"] is None
+
     actor.is_superuser = False
     actor.permission = {}
     denied_stage = _resolve(actor, "再新建一次数据源", intent)
@@ -1045,6 +1071,75 @@ def test_cancelling_a_canvas_datasource_task_clears_the_origin_goal(actor):
     assert SECRET not in denied["message"]
     assert DataSourceAPIModel.objects.count() == 0
     assert DataConnection.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_canvas_stop_clears_the_origin_goal_without_calling_origin(actor, monkeypatch):
+    from apps.operation_analysis.services.analysis_ai_harness import remember_analysis_turn
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
+    staged = _resolve(
+        actor,
+        "给当前仪表盘新建数据源并做成图表",
+        intent,
+        canvas_id="7",
+        surface="dashboard",
+        task_seq=5,
+        conversation_key="conv-canvas-stop",
+    )
+    assert staged["goal"]
+    assert staged["canvasId"] == "7"
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {"ok": True, "proposal": {"schemaVersion": "1.0", "layout": []}},
+    )
+    config = {
+        "configurable": {
+            "conversation_key": "conv-canvas-stop",
+            "caller_identity": {
+                "username": actor.username,
+                "domain": actor.domain,
+                "team_id": TEAM,
+                "include_children": False,
+            },
+            "user_message": "停止",
+            "extra_config": {
+                "dashboard_canvas": {
+                    "dashboardId": "7",
+                    "mode": "edit",
+                    "widgets": [],
+                    "canvasRevision": 1,
+                    "sessionEpoch": "e1",
+                    "requestTurn": 2,
+                }
+            },
+            "_analysis_request_token": "req-stop",
+        }
+    }
+    remember_analysis_turn(
+        "conv-canvas-stop",
+        {"user": actor.username, "team": TEAM},
+        {
+            "intent": "build",
+            "instruction": "给当前仪表盘新建数据源并做成图表",
+            "awaiting": True,
+            "surface": "dashboard",
+            "targetId": "7",
+            "taskSeq": 5,
+        },
+    )
+    prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": []}, "current", config)
+    cleared = _resolve(
+        actor,
+        "继续看看",
+        intent,
+        conversation_key="conv-canvas-stop",
+    )
+    assert cleared["goal"] == ""
+    assert cleared["surface"] == ""
+    assert cleared["canvasId"] == ""
+    assert cleared["taskSeq"] is None
 
 
 @pytest.mark.django_db

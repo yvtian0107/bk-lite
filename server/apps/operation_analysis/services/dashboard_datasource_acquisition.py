@@ -84,7 +84,7 @@ _MISSING_ORDER = (
     "namespace",
 )
 _CONFIRM_RE = re.compile(r"^(确认(保存)?|好的?|可以|同意|保存|是|yes|ok|就按这个|按这个保存)[。.!！]?$", re.I)
-_CANCEL_RE = re.compile(r"^(取消|不用了|算了|不要(保存)?|先不要|否|不)[。.!！]?$")
+_CANCEL_RE = re.compile(r"^(?:(?:请|帮我|那|先)?(?:停止|取消|算了|停下|不要了|先别动)(?:吧|啊|了)?|不用了|不要(?:保存)?|先不要|否|不)[。.!！]?$")
 _DATASOURCE_OBJECT_RE = re.compile(r"(?:新增|新建|添加|另建|单独建|再建|建一条|建一个).{0,24}(?:数据源|连接)")
 _RESTATE_CREATE_RE = re.compile(r"^(?:另建一条|单独建(?:一条)?|单独新建|(?:仍然|还是|仍要|还要)?要?(?:单独|另)?(?:新建|新增|再建)(?:一条)?)[。.!！]?$")
 _ACCEPT_OFFER_RE = re.compile(
@@ -220,6 +220,27 @@ def _origin_state_key(conversation_key: str, actor, team_id: int) -> str:
     domain = getattr(actor, "domain", "") or ""
     material = "\0".join((conversation_key, username, domain, str(int(team_id))))
     return f"{_ORIGIN_STATE_PREFIX}:{hashlib.sha256(material.encode()).hexdigest()}"
+
+
+def clear_origin_canvas_task(conversation_key: str, actor, team_id: int) -> None:
+    """画布取消时清掉来源账本里的任务目标，避免下一句串回旧画布。"""
+    conversation_key = str(conversation_key or "").strip()
+    if not conversation_key:
+        return
+    token = _recall_origin_state(conversation_key, actor, team_id)
+    if not token:
+        return
+    state = _load_ledger(token, actor, team_id)
+    state["staged"] = None
+    state["staged_utterance"] = ""
+    state["phase"] = ""
+    state["disclosed_ids"] = []
+    state["collected"] = {}
+    state["goal"] = ""
+    state["surface"] = ""
+    state["canvasId"] = ""
+    state["taskSeq"] = None
+    _remember_origin_state(conversation_key, actor, team_id, _dump_ledger(actor, team_id, state))
 
 
 def _remember_origin_state(conversation_key: str, actor, team_id: int, token: str) -> None:

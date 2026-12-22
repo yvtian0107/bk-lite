@@ -44,6 +44,7 @@ def _config(message="搭建五个组件", conversation="conv-b2", token="req-1",
                     "widgets": list(widgets or []),
                     "canvasRevision": 1,
                     "sessionEpoch": "e1",
+                    "requestTurn": 1,
                 }
             },
             "analysis_write_grant": GRANT,

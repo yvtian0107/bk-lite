@@ -163,6 +163,24 @@ test('screen source change replaces params instead of keeping the old ones', () 
   assert.equal(after.valueConfig.autoScroll, true);
 });
 
+test('screen source change without params does not keep the previous source params', () => {
+  const result = applyScreen({
+    schemaVersion: '1.0',
+    items: [{
+      id: 'rank-1',
+      chartType: 'topN',
+      valueConfig: { dataSource: 8 },
+    }],
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const after = result.viewSets.items.find((item) => item.id === 'rank-1');
+  assert.ok(after && after.kind === 'widget');
+  if (!after || after.kind !== 'widget') return;
+  assert.equal(after.valueConfig.dataSource, 8);
+  assert.equal(after.valueConfig.dataSourceParams, undefined);
+});
+
 test('screen height, frame and scroll edits still apply on their own', () => {
   const result = applyScreen({
     schemaVersion: '1.0',

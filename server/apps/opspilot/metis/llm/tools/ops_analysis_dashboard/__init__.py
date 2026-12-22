@@ -1638,11 +1638,10 @@ def _canvas_write_identity(canvas, prior):
     task_seq = prior.get("taskSeq") if isinstance(prior, dict) else None
     if not isinstance(task_seq, int) or isinstance(task_seq, bool) or task_seq < 1:
         task_seq = 1
-    identity = {"taskSeq": task_seq, "baseRevision": revision, "sessionEpoch": epoch}
     request_turn = canvas.get("requestTurn")
-    if isinstance(request_turn, int) and not isinstance(request_turn, bool):
-        identity["requestTurn"] = request_turn
-    return identity
+    if not isinstance(request_turn, int) or isinstance(request_turn, bool):
+        return None
+    return {"taskSeq": task_seq, "baseRevision": revision, "sessionEpoch": epoch, "requestTurn": request_turn}
 
 
 def _analysis_request_token(config) -> str:
@@ -1661,13 +1660,28 @@ def _begin_canvas_request(config, caller, resolved, cancelled=False):
     conversation = _conversation_key(config)
     if not conversation or isinstance(caller, ValueError):
         return None
-    return begin_analysis_request(
+    opened = begin_analysis_request(
         conversation,
         _analysis_actor(caller),
         token=_analysis_request_token(config),
         continued=bool(resolved.get("continued")),
         cancelled=cancelled or resolved.get("ended") == "cancel",
     )
+    if cancelled or resolved.get("ended") == "cancel":
+        _clear_origin_canvas_task(config, caller)
+    return opened
+
+
+def _clear_origin_canvas_task(config, caller):
+    from types import SimpleNamespace
+
+    from apps.operation_analysis.services.dashboard_datasource_acquisition import clear_origin_canvas_task
+
+    conversation = _conversation_key(config)
+    if not conversation or not isinstance(caller, dict) or caller.get("team") in (None, ""):
+        return
+    actor = SimpleNamespace(username=str(caller.get("user") or ""), domain=str(caller.get("domain") or ""))
+    clear_origin_canvas_task(conversation, actor, int(caller["team"]))
 
 
 def _claim_canvas_delivery(conversation, actor, proposal_id) -> bool:

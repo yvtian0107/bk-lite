@@ -327,6 +327,25 @@ test('relative growth keeps a larger height and restores a smaller one', () => {
   assert.equal((shrunk.nodes[0] as typeof widget).h, 10);
 });
 
+test('widget star grant restores an unauthorized background change', () => {
+  const diffs = diffCanvasWrite({
+    beforeNodes: [widget],
+    afterNodes: [widget],
+    beforeOtherConfig: { background: 'white' },
+    afterOtherConfig: { background: 'navy' },
+    proposal: { layout: [{ i: 'host' }], otherConfig: { background: 'navy' } },
+  });
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [widget],
+    afterNodes: [widget],
+    diffs,
+    grant: { grants: [{ target: 'host', fields: ['*'] }], exclude: [], values: {} },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  assert.deepEqual(restored.top?.otherConfig, { background: 'white' });
+});
+
 test('appliedIds only include widgets that actually changed', () => {
   const other = { ...widget, i: 'cpu', name: 'CPU' };
   const after = [{ ...widget, name: '服务器总数' }, other];

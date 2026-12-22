@@ -56,6 +56,7 @@ DASHBOARD_TOP_LEVEL = frozenset(
         "proposalId",
         "baseRevision",
         "sessionEpoch",
+        "requestTurn",
     }
 )
 SCREEN_TOP_LEVEL = frozenset(
@@ -72,6 +73,7 @@ SCREEN_TOP_LEVEL = frozenset(
         "proposalId",
         "baseRevision",
         "sessionEpoch",
+        "requestTurn",
     }
 )
 FORBIDDEN_TOP_LEVEL = frozenset(
@@ -252,6 +254,7 @@ _SETTLED_REVISE_RE = re.compile(
 _MULTI_SUBJECT_RE = re.compile(r"(?:和|与|、).{0,16}(?:的)?(?:标题|高度|宽度|名字|名称|图)")
 _NAMED_CLAUSE_RE = re.compile(r"把\s*.{1,24}?的")
 _CANCEL_RE = re.compile(r"^(?:请|帮我|那|先)?(?:停止|取消|算了|停下|不要了|先别动)(?:吧|啊|了)?[。！!]*$")
+_INDEPENDENT_ASIDE_RE = re.compile(r"有没有|我想了解|我想知道|了解一下|发我|顺便|请问|告诉我|值班安排|发布窗口")
 # 与规划器承接语里的短确认同一组。只用来拒绝「没有有效提问时默认写画布」，不用来授予写权限。
 # 「确认」仍走原有的编号选择和历史拼接，不放进这组。
 _AFFIRMATION_RE = re.compile(r"^(?:好的?|继续|是|是的|可以|同意|嗯|对|行)[。！!？?，,\s]*$")
@@ -446,12 +449,13 @@ def resolve_analysis_turn(
     affirmation = is_affirmation(utterance)
     stored = str((remembered or {}).get("instruction") or "")
     same_opening = bool(utterance and stored and utterance == stored)
+    follow_up = intent in {"clarify", "revise"} or (intent == "none" and (reply == "valid" or not _INDEPENDENT_ASIDE_RE.search(utterance)))
     can_continue = (
         _open_write(remembered)
         and reply != "invalid"
         and not _opens_new_task(utterance, intent)
         and not same_opening
-        and ((not affirmation and intent in {"none", "clarify", "revise"}) or (affirmation and reply == "valid" and intent in {"none", "clarify"}))
+        and ((not affirmation and follow_up) or (affirmation and reply == "valid" and intent in {"none", "clarify"}))
     )
     if can_continue:
         instruction = f"{remembered['instruction']}\n{utterance}".strip()

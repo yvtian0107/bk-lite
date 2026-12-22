@@ -34,6 +34,7 @@ def _config(message="搭建五个组件", conversation="conv-hold", token="req-1
         "widgets": [],
         "canvasRevision": 1,
         "sessionEpoch": "e1",
+        "requestTurn": 1,
     }
     return {
         "configurable": {

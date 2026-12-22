@@ -287,6 +287,38 @@ def test_wrong_grant_still_cannot_delete_an_explicitly_kept_widget():
     assert written["layout"] == [{"i": "mem", "removed": True}]
 
 
+def test_widget_star_fields_do_not_allow_canvas_background_or_refresh():
+    canvas = {
+        **DASHBOARD,
+        "otherConfig": {"background": "white"},
+        "refreshInterval": 0,
+    }
+    written = apply(
+        {
+            "schemaVersion": "1.0",
+            "layout": [{"i": "host", "name": "主机总数"}],
+            "otherConfig": {"background": "navy"},
+            "refreshInterval": 60,
+        },
+        grant(grants=[{"target": "host", "fields": ["*"]}]),
+        "改主机总数",
+        canvas=canvas,
+    )
+    assert "otherConfig" not in written
+    assert "refreshInterval" not in written
+    allowed = apply(
+        {
+            "schemaVersion": "1.0",
+            "layout": [{"i": "host", "name": "主机总数"}],
+            "otherConfig": {"background": "navy"},
+        },
+        grant(grants=[{"target": "*", "fields": ["otherConfig"]}]),
+        "把背景改成深蓝",
+        canvas=canvas,
+    )
+    assert allowed["otherConfig"] == {"background": "navy"}
+
+
 def test_screen_and_dashboard_grants_do_not_share_foreign_fields():
     screen = apply(
         {"schemaVersion": "1.0", "items": [{"id": "cpu", "title": "负载"}]},

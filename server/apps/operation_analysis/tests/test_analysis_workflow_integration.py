@@ -66,6 +66,7 @@ def _dashboard_config(message, conversation, token="req-1", widgets=None, grant=
                     "widgets": list(widgets if widgets is not None else [dict(HOST)]),
                     "canvasRevision": 1,
                     "sessionEpoch": "e1",
+                    "requestTurn": 1,
                 }
             },
             "analysis_write_grant": grant or TITLE_GRANT,
@@ -87,6 +88,7 @@ def _screen_config(message, conversation, token="req-1"):
                     "items": [dict(SCREEN_HOST)],
                     "canvasRevision": 1,
                     "sessionEpoch": "e1",
+                    "requestTurn": 1,
                 }
             },
             "analysis_write_grant": {"grants": [{"target": "host", "fields": ["title"]}], "exclude": [], "values": {}, "requirements": []},

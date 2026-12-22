@@ -53,7 +53,7 @@ def _seed_hold(conversation, token=TOKEN):
             "proposal": {"schemaVersion": "1.0", "layout": [{"i": "a", "name": "A"}, {"i": "b", "name": "B"}, {"i": "c", "name": "C"}]},
             "grant": GRANT,
             "skips": [{"i": "d", "reason": "unknown_field"}, {"i": "e", "reason": "param-required"}],
-            "identity": {"taskSeq": opened["taskSeq"], "baseRevision": 1, "sessionEpoch": "e1"},
+            "identity": {"taskSeq": opened["taskSeq"], "baseRevision": 1, "sessionEpoch": "e1", "requestTurn": 1},
             "instruction": "搭建五个组件",
             "intent": "build",
         },
@@ -172,7 +172,7 @@ def _flushed(result):
 def _canvas_request(message="搭建五个组件"):
     req = _request(
         user_message=message,
-        extra_config={"dashboard_canvas": {"dashboardId": 7, "mode": "edit", "canvasRevision": 1, "sessionEpoch": "e1"}},
+        extra_config={"dashboard_canvas": {"dashboardId": 7, "mode": "edit", "canvasRevision": 1, "sessionEpoch": "e1", "requestTurn": 1}},
     )
     req.model_copy = lambda update=None: SimpleNamespace(**{**req.__dict__, **(update or {})})
     return req
@@ -183,8 +183,9 @@ def test_repairable_prepare_failure_replans_in_tools_nodes(widget_id):
     node = ToolsNodes()
     node.all_tools = [_tool("prepare_dashboard_proposal"), _tool("describe_dashboard_capability")]
     captured = {}
-    with override_settings(CACHES=_locmem(f"planner-replan-{widget_id}")), patch.object(
-        ToolsNodes, "_build_knowledge_retrieve_tool", return_value=None
+    with (
+        override_settings(CACHES=_locmem(f"planner-replan-{widget_id}")),
+        patch.object(ToolsNodes, "_build_knowledge_retrieve_tool", return_value=None),
     ):
         _run_planned(
             node,

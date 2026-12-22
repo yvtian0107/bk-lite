@@ -483,14 +483,21 @@ def _grant_groups(groups_in, grant, canvas, surface, utterance, stripped) -> lis
     return groups
 
 
+def _canvas_grant_allows_top(grant, top, canvas, surface) -> bool:
+    for item in grant.get("grants") or []:
+        if item.get("target") not in {"*", top}:
+            continue
+        entry = _grant_for(grant, item["target"], canvas, surface, existing=True)
+        if _allows(entry, top):
+            return True
+    return False
+
+
 def _grant_top_fields(result, proposal, grant, canvas, surface, stripped) -> None:
     for top in ("filters", "filterValues", "refreshInterval", "otherConfig", "viewport", "decorations", "name", "description"):
         if top not in proposal:
             continue
-        entry = _grant_for(grant, "*", canvas, surface, existing=True) or _grant_for(grant, top, canvas, surface, existing=True)
-        if not _allows(entry, top) and not any(
-            _allows(_grant_for(grant, item["target"], canvas, surface, existing=True), top) for item in grant.get("grants") or []
-        ):
+        if not _canvas_grant_allows_top(grant, top, canvas, surface):
             if canvas and canvas.get(top) != proposal.get(top):
                 result.pop(top, None)
                 stripped.append({"field": top})

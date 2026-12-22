@@ -182,6 +182,36 @@ def test_illegal_envelope_is_rejected_before_business_logic():
         )
         is None
     )
+    assert (
+        validate_proposal_envelope(
+            {
+                "schemaVersion": "1.0",
+                "layout": [{"i": "a", "h": 4}],
+                "taskSeq": 1,
+                "proposalId": "p",
+                "requestTurn": 3,
+                "baseRevision": 0,
+                "sessionEpoch": "e1",
+            },
+            "dashboard",
+        )
+        is None
+    )
+    assert (
+        validate_proposal_envelope(
+            {
+                "schemaVersion": "1.0",
+                "items": [{"id": "a"}],
+                "taskSeq": 1,
+                "proposalId": "p",
+                "requestTurn": 3,
+                "baseRevision": 0,
+                "sessionEpoch": "e1",
+            },
+            "screen",
+        )
+        is None
+    )
 
 
 def test_identity_delta_passes_and_locked_dashboard_does_not():

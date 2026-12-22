@@ -263,6 +263,7 @@ def test_saved_origin_does_not_bind_after_canvas_switch(monkeypatch):
         "widgets": [],
         "canvasRevision": 1,
         "sessionEpoch": "e1",
+        "requestTurn": 1,
     }
     config = {
         "configurable": {

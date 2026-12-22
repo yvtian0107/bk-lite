@@ -54,7 +54,9 @@ def test_standalone_saved_origin_does_not_plan_or_apply_a_canvas_write(monkeypat
             "conversation_key": "conv-standalone",
             "caller_identity": {"username": "alice", "domain": "default", "team_id": 7, "include_children": False},
             "user_message": "确认",
-            "extra_config": {"dashboard_canvas": {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1"}},
+            "extra_config": {
+                "dashboard_canvas": {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1", "requestTurn": 1}
+            },
             "analysis_write_grant": GRANT,
             "_dashboard_origin_turn_result": {
                 "action": "saved",
@@ -99,7 +101,9 @@ def test_saved_origin_on_another_canvas_does_not_write(monkeypatch):
             "conversation_key": "conv-canvas-switch",
             "caller_identity": {"username": "alice", "domain": "default", "team_id": 7, "include_children": False},
             "user_message": "确认",
-            "extra_config": {"dashboard_canvas": {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1"}},
+            "extra_config": {
+                "dashboard_canvas": {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1", "requestTurn": 1}
+            },
             "analysis_write_grant": GRANT,
             "_dashboard_origin_turn_result": {
                 "action": "saved",

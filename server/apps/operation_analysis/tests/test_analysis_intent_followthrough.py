@@ -85,6 +85,11 @@ def test_choice_continuation_keeps_the_original_task_and_a_correction_wins():
     continued = resolve_analysis_turn(long_reply, prior=prior, canvas=canvas, surface="dashboard")
     assert continued["continued"] is True
     assert continued["instruction"].endswith(long_reply)
+    unrelated = "监控中心最近有没有新的告警策略上线，我想了解一下平台本身的功能变化，顺便把值班安排和发布窗口也发我一份"
+    assert len(unrelated) > 48
+    aside = resolve_analysis_turn(unrelated, prior=prior, canvas=canvas, surface="dashboard")
+    assert aside["continued"] is False
+    assert aside["instruction"] == unrelated
     assert classify_analysis_turn("停止") == "read_only"
 
 

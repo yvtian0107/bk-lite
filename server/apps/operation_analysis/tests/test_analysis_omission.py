@@ -230,7 +230,7 @@ def test_prepare_holds_authorized_omission_and_flush_keeps_legal_widgets(monkeyp
         "apps.operation_analysis.services.analysis_write_grant.obtain_write_grant",
         lambda *args, **kwargs: GRANT_ALL,
     )
-    canvas = {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1"}
+    canvas = {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1", "requestTurn": 1}
     config = {
         "configurable": {
             "conversation_key": "conv-omit",
@@ -269,7 +269,7 @@ def test_grant_omission_delivers_legal_widgets_without_expanding_grant(monkeypat
         "apps.operation_analysis.services.analysis_write_grant.obtain_write_grant",
         lambda *args, **kwargs: GRANT_TWO,
     )
-    canvas = {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1"}
+    canvas = {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1", "requestTurn": 1}
     config = {
         "configurable": {
             "conversation_key": "conv-omit-grant",
@@ -298,7 +298,7 @@ def test_coverage_timeout_does_not_veto_legal_widgets(monkeypatch):
 
     widgets = [_query("a", "主机总数", 1, ["host_count"])]
 
-    canvas = {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1"}
+    canvas = {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1", "requestTurn": 1}
 
     class Request:
         model = "judge"

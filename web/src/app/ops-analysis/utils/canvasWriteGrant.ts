@@ -76,8 +76,13 @@ const keptId = (grant: CanvasWriteGrant, id: string, node?: Record<string, unkno
   listedId(grant.keep || [], id, node)
 );
 
+const CANVAS_TOP_FIELDS = new Set(['otherConfig', 'refreshInterval', 'viewport', 'decorations', 'name', 'description']);
+
 export const grantAllowsCanvasField = (grant: CanvasWriteGrant, field: string) => (
-  grant.grants.some((item) => item.fields.includes('*') || item.fields.includes(field) || item.target === field)
+  grant.grants.some((item) => (
+    (item.target === '*' || item.target === field)
+    && (item.fields.includes('*') || item.fields.includes(field))
+  ))
 );
 
 const grantFor = (grant: CanvasWriteGrant, id: string, node?: Record<string, unknown>, existing = Boolean(node)) => {
@@ -164,7 +169,7 @@ export const restoreCanvasByGrant = (input: {
   afterNodes: readonly object[];
   diffs: CanvasFieldDiff[];
   grant: CanvasWriteGrant;
-}): { ok: true; nodes: object[]; restored: CanvasFieldDiff[] } | { ok: false } => {
+}): { ok: true; nodes: object[]; restored: CanvasFieldDiff[]; top: Record<string, unknown> } | { ok: false } => {
   const beforeById = new Map(input.beforeNodes.flatMap((item) => {
     const node = item as Record<string, unknown>;
     const id = ident(node);
@@ -176,9 +181,20 @@ export const restoreCanvasByGrant = (input: {
     return id ? [[id, item] as const] : [];
   }));
   const restored: CanvasFieldDiff[] = [];
+  const top: Record<string, unknown> = {};
 
   for (const diff of input.diffs) {
-    if (!diff.i || diff.kind === 'derived' || DERIVED_FIELDS.has(diff.field)) continue;
+    if (!diff.i) {
+      if (diff.kind === 'derived' || DERIVED_FIELDS.has(diff.field) || !CANVAS_TOP_FIELDS.has(diff.field)) continue;
+      if (grantAllowsCanvasField(input.grant, diff.field)) {
+        top[diff.field] = diff.after;
+        continue;
+      }
+      top[diff.field] = diff.before;
+      restored.push(diff);
+      continue;
+    }
+    if (diff.kind === 'derived' || DERIVED_FIELDS.has(diff.field)) continue;
     const before = beforeById.get(diff.i);
     const excluded = excludedId(input.grant, diff.i, before);
     const kept = keptId(input.grant, diff.i, before);
@@ -242,5 +258,5 @@ export const restoreCanvasByGrant = (input: {
     restored.push(diff);
   }
 
-  return { ok: true, nodes: next, restored };
+  return { ok: true, nodes: next, restored, top };
 };

@@ -272,6 +272,33 @@ def test_prepare_stamps_canvas_identity_onto_the_page_action(monkeypatch):
     assert result["data"]["turn"]["baseRevision"] == 4
 
 
+def test_prepare_does_not_stamp_identity_without_request_turn(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = {
+        "schemaVersion": "1.0",
+        "layout": [{"name": "告警趋势", "valueConfig": {"chartType": "line", "dataSource": 193}}],
+    }
+
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {"ok": True, "proposal": proposal},
+    )
+    config = _build_config()
+    config["configurable"]["extra_config"]["dashboard_canvas"] = {
+        "dashboardId": 426,
+        "mode": "edit",
+        "widgets": [],
+        "canvasRevision": 4,
+        "sessionEpoch": "e1",
+    }
+    result = prepare_dashboard_proposal.func(proposal, "dashboard_426", config)
+    action = result["data"]["pageAction"]["value"]
+    assert "requestTurn" not in action
+    assert "baseRevision" not in action
+    assert "sessionEpoch" not in action
+
+
 class _JudgeRequest:
     model = "judge"
     extra_config = {"response_format": {"type": "json_object"}, "dashboard_canvas": {"dashboardId": 426, "mode": "edit", "widgets": []}}

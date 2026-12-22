@@ -30,7 +30,7 @@ import { proposalSkipMessageParts } from "@/app/ops-analysis/utils/proposalSkipN
 import { createCanvasWrites, presentAnalysisTurn } from "@/app/ops-analysis/utils/analysisTurnNotice";
 import { createCanvasIdentity } from "@/app/ops-analysis/utils/analysisWriteIdentity";
 import { changedAppliedIds, diffCanvasWrite } from "@/app/ops-analysis/utils/canvasWriteDiff";
-import { restoreCanvasByGrant } from "@/app/ops-analysis/utils/canvasWriteGrant";
+import { grantAllowsCanvasField, restoreCanvasByGrant } from "@/app/ops-analysis/utils/canvasWriteGrant";
 import { useScreenApi } from "@/app/ops-analysis/api/screen";
 import { readPlaybackInitialDetail, usePlaybackInitialDetail } from "@/app/ops-analysis/context/playbackInitialDetail";
 import { useDirectoryApi } from "@/app/ops-analysis/api";
@@ -1272,6 +1272,16 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
       }
       if (accepted.changed && restored.restored.length) {
         accepted.session.document.viewSets.items = restored.nodes as typeof afterItems;
+      }
+      if (accepted.changed && restored.top.viewport !== undefined) {
+        accepted.session.document.viewSets.viewport = restored.top.viewport as typeof accepted.session.document.viewSets.viewport;
+      } else if (accepted.changed && !grantAllowsCanvasField(action.grant, "viewport")) {
+        accepted.session.document.viewSets.viewport = (current.editMode ? current.draftViewSets : current.viewSets).viewport;
+      }
+      if (accepted.changed && restored.top.decorations !== undefined) {
+        accepted.session.document.viewSets.decorations = restored.top.decorations as typeof accepted.session.document.viewSets.decorations;
+      } else if (accepted.changed && !grantAllowsCanvasField(action.grant, "decorations")) {
+        accepted.session.document.viewSets.decorations = (current.editMode ? current.draftViewSets : current.viewSets).decorations;
       }
       const grantedItems = accepted.changed ? accepted.session.document.viewSets.items : beforeItems;
       const beforeDocument = {

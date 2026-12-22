@@ -149,7 +149,9 @@ def test_production_prepare_review_marks_omission_and_does_not_claim_complete(mo
             "conversation_key": "conv-review",
             "caller_identity": {"username": "alice", "domain": "default", "team_id": 7, "include_children": False},
             "user_message": "展示主机数量、数据库数量和网络设备数量",
-            "extra_config": {"dashboard_canvas": {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1"}},
+            "extra_config": {
+                "dashboard_canvas": {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1", "requestTurn": 1}
+            },
             "analysis_write_grant": {
                 "grants": [{"target": "*", "fields": ["*"], "create": True}],
                 "exclude": [],
@@ -250,7 +252,9 @@ def test_tool_result_does_not_leak_origin_sql_or_ledger(monkeypatch):
             "conversation_key": "conv-leak",
             "caller_identity": {"username": "alice", "domain": "default", "team_id": 7, "include_children": False},
             "user_message": "展示主机总数",
-            "extra_config": {"dashboard_canvas": {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1"}},
+            "extra_config": {
+                "dashboard_canvas": {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1", "requestTurn": 1}
+            },
             "analysis_write_grant": {
                 "grants": [{"target": "*", "fields": ["*"], "create": True}],
                 "exclude": [],
