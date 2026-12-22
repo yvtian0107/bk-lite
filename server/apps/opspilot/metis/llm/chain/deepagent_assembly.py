@@ -565,7 +565,7 @@ class DeepAgentAssemblyMixin:
             visible.append(chosen)
         return visible
 
-    _DASHBOARD_APPLY_TOOL = "prepare_dashboard_proposal"
+    _CANVAS_APPLY_TOOLS = frozenset({"prepare_dashboard_proposal", "prepare_screen_proposal"})
     _FALSE_DASHBOARD_APPLY_RE = re.compile(r"已提交|已写入|已经写入|已经分组|已分组")
     _HONEST_DASHBOARD_MISS_RE = re.compile(r"未写入|没有写入|未能写入|没有改动")
     _UNAPPLIED_DASHBOARD_REPLY = "方案没有写入画布，当前仪表盘没有改动。"
@@ -579,8 +579,9 @@ class DeepAgentAssemblyMixin:
     def _unapplied_dashboard_reply(cls, messages) -> str:
         """最后一次仪表盘方案没有写入时，返回给用户的那一句。后来有一次写入成功则没有。"""
         reply = ""
+        delivered = False
         for message in messages or []:
-            if not isinstance(message, ToolMessage) or str(getattr(message, "name", "") or "") != cls._DASHBOARD_APPLY_TOOL:
+            if not isinstance(message, ToolMessage) or str(getattr(message, "name", "") or "") not in cls._CANVAS_APPLY_TOOLS:
                 continue
             payload = cls._parse_tool_result_payload(getattr(message, "content", None))
             if not isinstance(payload, dict):
@@ -589,6 +590,9 @@ class DeepAgentAssemblyMixin:
             applied = payload.get("success") is True and data.get("ok") is True and isinstance(data.get("pageAction"), dict)
             if applied:
                 reply = ""
+                delivered = True
+                continue
+            if delivered:
                 continue
             if payload.get("success") is False or payload.get("error") or data.get("ok") is False:
                 reply = cls._UNAPPLIED_DASHBOARD_REPLY

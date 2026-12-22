@@ -846,6 +846,74 @@ def tools_invoked_in_step(messages: List[BaseMessage] | None) -> list[str]:
     return names
 
 
+_CANVAS_PROPOSAL_TOOLS = frozenset({"prepare_dashboard_proposal", "prepare_screen_proposal"})
+_CANVAS_DELIVERED_NOTICE = "方案已交到当前页面编辑态，请确认后再保存。"
+_TOOL_FAIL_PREFIX_RE = re.compile(r"^工具\s+\S+\s+执行失败:\s*")
+_MODEL_ONLY_NOTICE_RE = re.compile(r"回复只能说明没有写入和原因[^。\n]*。?|不要把这段提示给用户。?")
+
+
+def _tool_result_payload(content):
+    if isinstance(content, dict):
+        return content
+    text = str(content or "").strip()
+    if not text:
+        return None
+    if text[0] not in "{[":
+        marker = "执行失败:"
+        if marker in text:
+            text = text.split(marker, 1)[1].strip()
+        if not text or text[0] not in "{[":
+            return None
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def canvas_proposal_delivered(messages) -> bool:
+    for message in messages or []:
+        if not isinstance(message, ToolMessage):
+            continue
+        if str(getattr(message, "name", "") or "") not in _CANVAS_PROPOSAL_TOOLS:
+            continue
+        payload = _tool_result_payload(getattr(message, "content", None))
+        if not isinstance(payload, dict) or payload.get("success") is not True:
+            continue
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        turn = data.get("turn") if isinstance(data.get("turn"), dict) else {}
+        delivered = turn.get("delivered") is True or data.get("delivered") is True
+        if data.get("ok") is True and (isinstance(data.get("pageAction"), dict) or delivered):
+            return True
+    return False
+
+
+def tool_result_requests_stop(content) -> bool:
+    payload = _tool_result_payload(content)
+    if not isinstance(payload, dict):
+        return False
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    action = data.get("action") or payload.get("action")
+    reason = data.get("reason") or payload.get("reason")
+    return action == "stop" or reason == "already_delivered"
+
+
+def user_facing_planned_notice(notice: str, *, delivered: bool) -> str:
+    if delivered:
+        return _CANVAS_DELIVERED_NOTICE
+    lines = []
+    for raw_line in str(notice or "").splitlines():
+        piece = _TOOL_FAIL_PREFIX_RE.sub("", raw_line.strip())
+        payload = _tool_result_payload(piece)
+        if isinstance(payload, dict):
+            piece = str(payload.get("notice") or payload.get("message") or payload.get("error") or "").strip()
+        piece = _MODEL_ONLY_NOTICE_RE.sub("", piece).strip()
+        if piece and piece[0] not in "{[" and "_next_step_hint" not in piece:
+            lines.append(piece)
+    cleaned = "\n".join(lines).strip()
+    return cleaned or "这一步没有完成。请稍后重试。"
+
+
 def build_planned_step_end_payload(
     *,
     step_index: int,
@@ -3995,6 +4063,8 @@ class ToolsNodes(
                         return f"已有作业号 #{task_id}。本轮未生成新的脚本确认卡。" if task_id else "本轮未收到脚本确认卡回执，没有提交新的作业。"
 
                     async def _end_step_with_notice(messages, notice):
+                        delivered = canvas_proposal_delivered([*collected_output_messages, *(messages or [])])
+                        notice = user_facing_planned_notice(notice, delivered=delivered)
                         await _emit_step_boundary(
                             "planned_execution_step",
                             _step_end_payload(
@@ -4449,6 +4519,11 @@ class ToolsNodes(
                                     if read_key not in observed_reads:
                                         observed_reads.add(read_key)
                                         fresh_reads.append(receipt)
+                        if _CANVAS_PROPOSAL_TOOLS.intersection(step.tools or []) and canvas_proposal_delivered(step_messages):
+                            failures = [(args, receipt) for args, receipt in failures if receipt.name in _CANVAS_PROPOSAL_TOOLS]
+                            unrecoverable_failure = any(
+                                is_non_replanable_tool_failure(receipt.content, receipt.status) for _, receipt in failures
+                            )
                         failure = "\n".join(f"工具 {receipt.name or '未知工具'} 执行失败: {str(receipt.content)[:800]}" for _, receipt in failures)[:1600]
                         agent_state = step_result
                         if k8s_target_lookup_exhausted_from_messages(step_messages):
@@ -4478,6 +4553,26 @@ class ToolsNodes(
                                     status="target_unresolved",
                                 ),
                             )
+                            step_finished = True
+                            break
+                        stop_receipts = [receipt for _, receipt in step_receipts if tool_result_requests_stop(receipt.content)]
+                        if stop_receipts:
+                            delivered = canvas_proposal_delivered([*collected_output_messages, *step_messages])
+                            notice = user_facing_planned_notice(str(stop_receipts[-1].content), delivered=delivered)
+                            _collect_output_messages(step_messages)
+                            completed_steps.append(CompletedExecutionStep(objective=step.objective, result=notice))
+                            await _emit_step_boundary(
+                                "planned_execution_step",
+                                _step_end_payload(
+                                    step_index=step_index,
+                                    total_steps=total_steps,
+                                    objective=step.objective,
+                                    planned_tools=list(step.tools),
+                                    step_messages=step_messages,
+                                ),
+                            )
+                            pending_steps.clear()
+                            agent_state = _compact_agent_state_with_summaries(overflow=False)
                             step_finished = True
                             break
                         if failure:
@@ -4750,6 +4845,8 @@ class ToolsNodes(
                     # 若分析步因上限提前结束，仍要在最终总结前补上修复闭环。
                     await _maybe_run_repair_workflow()
                     completed_text = "\n".join(f"- {step.objective}: {step.result}" for step in completed_steps) or "没有需要执行工具的步骤"
+                    if canvas_proposal_delivered(collected_output_messages):
+                        completed_text = f"{completed_text}\n{_CANVAS_DELIVERED_NOTICE}"
                     repair_already_done = any(
                         getattr(message, "type", "") == "tool" and getattr(message, "name", "") == "generate_repair_report"
                         for message in collected_output_messages
