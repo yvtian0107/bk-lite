@@ -414,8 +414,22 @@ def _grant_removed_item(item, ident, grant, canvas, surface, utterance, next_ite
     next_items.append(item)
 
 
+def _grant_for_created(grant: dict, canvas: dict | None, surface: str) -> dict | None:
+    matched = [item for item in grant.get("grants") or [] if item.get("create") is True and resolve_target(item["target"], canvas, surface) is None]
+    if not matched:
+        return None
+    fields: list[str] = []
+    for item in matched:
+        fields.extend(item["fields"])
+    return {"fields": list(dict.fromkeys(fields)), "create": True, "delete": False}
+
+
 def _grant_created_item(item, ident, grant, canvas, surface, next_items, stripped) -> None:
-    entry = _grant_for(grant, ident or "*", canvas, surface, existing=False) or _grant_for(grant, "*", canvas, surface, existing=False)
+    entry = (
+        _grant_for(grant, ident or "*", canvas, surface, existing=False)
+        or _grant_for(grant, "*", canvas, surface, existing=False)
+        or _grant_for_created(grant, canvas, surface)
+    )
     if not entry or not (entry["create"] or "*" in entry["fields"]):
         stripped.append({"i": ident, "field": "created"})
         return
@@ -596,7 +610,7 @@ def grant_prompt(utterance: str, canvas: dict | None, surface: str, pending: lis
         "根据用户原话和当前画布对象，给出本轮允许的操作授权。不要假设即将提交的方案，也不要读取方案。\n"
         "只输出 JSON，字段为 grants、exclude、keep、values、requirements。\n"
         'grants 每项含 target（组件编号）、fields（允许改的字段，全部可写时用 ["*"]）、'
-        "新建时 create 为 true，删除时 delete 为 true。\n"
+        '新建时 create 为 true，删除时 delete 为 true。新建组件时 target 写 "*"。\n'
         'exclude 是不能改任何属性的对象编号。keep 是不能删除但仍可改已授权属性的对象编号。values 按对象编号书写，例如 {"cpu": {"h": 20}} 或 {"cpu": {"h": {"compare": "gt"}}}。\n'
         "requirements 列出用户要完成的业务需求。\n"
         "用户没指定图表或布局时，开放搭建或整理可以授权相应展示字段，不要因为没说字段名就收成空授权。\n"
@@ -651,6 +665,11 @@ def obtain_write_grant(
     if injected:
         return injected
     token = (configurable or {}).get("_analysis_request_token")
+    cached_slot = (configurable or {}).get("_analysis_write_grant_cache")
+    if isinstance(cached_slot, dict) and token and cached_slot.get("token") == token:
+        cached = normalize_grant(cached_slot.get("grant"))
+        if cached:
+            return cached
     if isinstance(prior, dict) and token and prior.get("requestToken") == token:
         cached = normalize_grant(prior.get("grant"))
         if cached:
@@ -667,4 +686,7 @@ def obtain_write_grant(
             exc_info=(RuntimeError, RuntimeError("analysis write grant failed"), exc.__traceback__),
         )
         return None
-    return _parse_grant_text(raw if isinstance(raw, str) else "")
+    grant = _parse_grant_text(raw if isinstance(raw, str) else "")
+    if grant and token and isinstance(configurable, dict):
+        configurable["_analysis_write_grant_cache"] = {"token": token, "grant": grant}
+    return grant

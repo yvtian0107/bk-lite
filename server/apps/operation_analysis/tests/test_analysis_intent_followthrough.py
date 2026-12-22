@@ -563,7 +563,9 @@ def test_partial_success_keeps_the_valid_widgets_and_names_the_gap():
     skipped = prepared["skipped"]
     assert skipped[0]["reason"] == "param-required"
     assert "status" in skipped[0]["missing"]
-    review = review_analysis_requirements("展示主机总数、资源类型分布、各业务资源数量和近一个月资源增长趋势", candidate=prepared["proposal"]["layout"])
+    review = review_analysis_requirements(
+        "展示主机总数、资源类型分布、各业务资源数量和近一个月资源增长趋势", candidate=prepared["proposal"]["layout"]
+    )
     gaps = review["missing"] + review["unknown"]
     assert any("分布" in item or "数量" in item or "趋势" in item for item in gaps)
     assert all(item["verdict"] != "met" for item in review["requirements"])
@@ -836,7 +838,9 @@ def test_search_and_proposal_keep_one_resolution(monkeypatch):
         assert stored["awaiting"] is True
         assert ORIGINAL in stored["instruction"] and supplement in stored["instruction"]
         assert live["instruction"] == stored["instruction"]
-        _annotate_search({"success": True, "data": {"candidates": []}}, config_for("现在有哪些监控的数据源", extra), actor, "现在有哪些监控的数据源", True)
+        _annotate_search(
+            {"success": True, "data": {"candidates": []}}, config_for("现在有哪些监控的数据源", extra), actor, "现在有哪些监控的数据源", True
+        )
         catalogued = recall_analysis_turn(key, actor)
         assert catalogued["intent"] == "catalog"
         assert catalogued.get("awaiting") is not True
@@ -1117,3 +1121,130 @@ def test_foreign_card_replies_do_not_continue_and_numeric_parameters_stay(monkey
                 assert number in calls[-1][1]
                 calls.clear()
                 remember_analysis_turn(key, actor, _open_task(surface))
+
+
+def test_consecutive_clarification_cards_stay_on_the_same_task(monkeypatch):
+    from django.test import override_settings
+
+    from apps.operation_analysis.services.analysis_ai_harness import (
+        analysis_turn_update,
+        begin_analysis_request,
+        recall_analysis_turn,
+        remember_analysis_turn,
+    )
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import _card_matches_open_task, prepare_dashboard_proposal, resolve_live_analysis_turn
+
+    locmem = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "analysis-clarify-chain"}}
+    actor = {"user": "alice", "team": 7}
+    key = "conv-clarify-chain"
+    original = "帮我做一个告警监控仪表盘"
+    canvas = {"dashboardId": "7", "mode": "edit", "widgets": []}
+    calls = []
+
+    class Request:
+        def __init__(self, message, extra):
+            self.user_message = message
+            self.graph_user_message = message
+            self.extra_config = extra
+            self.chat_history = []
+
+    def config_for(message, extra):
+        return {
+            "configurable": {
+                "conversation_key": key,
+                "caller_identity": {"username": "alice", "domain": "default", "team_id": 7, "include_children": False},
+                "user_message": message,
+                "extra_config": extra,
+                "graph_request": Request(message, extra),
+                "analysis_write_grant": {
+                    "grants": [{"target": "*", "fields": ["*"], "create": True}],
+                    "exclude": [],
+                    "values": {},
+                    "requirements": [],
+                },
+            }
+        }
+
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: calls.append((method, kwargs.get("utterance"))) or {"ok": False, "reason": "schema"},
+    )
+    card1 = {
+        "kind": "user_choice",
+        "choice_id": "group-by",
+        "question": "按什么分组？",
+        "options": [],
+        "user_requests": [original],
+    }
+    card2 = {
+        "kind": "user_choice",
+        "choice_id": "range",
+        "question": "时间范围用哪一个？",
+        "options": [],
+        "user_requests": ["按状态"],
+    }
+    foreign = {
+        "kind": "user_choice",
+        "choice_id": "host-1",
+        "question": "要继续检查同名主机吗？",
+        "options": [{"key": "prod", "label": "生产环境"}],
+        "user_requests": ["检查这台主机为什么重启"],
+        "job_confirmation": {"id": "job"},
+    }
+    with override_settings(CACHES=locmem):
+        prior = {
+            "intent": "build",
+            "instruction": original,
+            "awaiting": True,
+            "surface": "dashboard",
+            "targetId": "7",
+            "taskSeq": 1,
+        }
+        begin_analysis_request(key, actor, token="clarify-r1", continued=False)
+        remember_analysis_turn(key, actor, prior)
+        extra_r2 = {"dashboard_canvas": canvas, "pending_question": card1, "selected_choice": True}
+        resolved_r2 = resolve_live_analysis_turn(
+            config_for("按状态", extra_r2),
+            "按状态",
+            prior=recall_analysis_turn(key, actor),
+            canvas=canvas,
+            surface="dashboard",
+            on_canvas=True,
+        )
+        assert resolved_r2["continued"] is True
+        begin_analysis_request(key, actor, token="clarify-r2", continued=True)
+        update = analysis_turn_update(resolved_r2, recall_analysis_turn(key, actor), surface="dashboard")
+        remember_analysis_turn(key, actor, update)
+        opened = recall_analysis_turn(key, actor)
+        assert original in opened["instruction"]
+        assert "按状态" in opened["instruction"]
+        assert _card_matches_open_task(card2, opened) is True
+
+        extra_r3 = {"dashboard_canvas": canvas, "pending_question": card2, "selected_choice": True}
+        resolved_r3 = resolve_live_analysis_turn(
+            config_for("最近7天", extra_r3),
+            "最近7天",
+            prior=opened,
+            canvas=canvas,
+            surface="dashboard",
+            on_canvas=True,
+        )
+        assert resolved_r3["continued"] is True
+        assert original in resolved_r3["instruction"]
+        prepare_dashboard_proposal.func(
+            {"schemaVersion": "1.0", "layout": []},
+            "current",
+            config_for("最近7天", extra_r3),
+        )
+        assert calls and calls[0][0] == "prepare_dashboard_proposal"
+        assert original in calls[0][1]
+
+        calls.clear()
+        extra_foreign = {"dashboard_canvas": canvas, "pending_question": foreign, "selected_choice": True}
+        assert _card_matches_open_task(foreign, opened) is False
+        prepare_dashboard_proposal.func(
+            {"schemaVersion": "1.0", "layout": []},
+            "current",
+            config_for("是", extra_foreign),
+        )
+        assert calls == []

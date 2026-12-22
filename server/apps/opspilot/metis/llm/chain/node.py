@@ -3758,6 +3758,7 @@ class ToolsNodes(
                     discovery_notice = "本步未取得资源查询结果，无法确认有哪些资源可用。"
                     attachment_call_nudged = False
                     skill_call_nudged = False
+                    proposal_call_nudged = False
                     rewrite_nudged = False
                     ppt_write_nudged = 0
                     ppt_recursion_nudged = False
@@ -4028,7 +4029,11 @@ class ToolsNodes(
                                     graph_request,
                                     tools=active_tools,
                                 )
-                                long_output = 8000 if "generate_attachment_file" in (step.tools or []) else 0
+                                long_output = (
+                                    8000
+                                    if {"generate_attachment_file", "prepare_dashboard_proposal", "prepare_screen_proposal"} & set(step.tools or [])
+                                    else 0
+                                )
                                 if long_output:
                                     try:
                                         current_limit = int(saved_max_tokens or 0)
@@ -4551,6 +4556,35 @@ class ToolsNodes(
                                     + [_internal_message("本步还没有调用技能。立刻用 read_file 读取目录中给出的 SKILL.md，再按正文执行。不要把工具调用写进正文。")],
                                 }
                                 continue
+                        proposal_tools = [name for name in (step.tools or []) if name in {"prepare_dashboard_proposal", "prepare_screen_proposal"}]
+                        if proposal_tools and not any(isinstance(msg, ToolMessage) for msg in step_messages):
+                            if not proposal_call_nudged:
+                                proposal_call_nudged = True
+                                agent_state = step_result
+                                planned = " 或 ".join(proposal_tools)
+                                step_payload = {
+                                    **agent_state,
+                                    "messages": list(agent_state.get("messages") or [])
+                                    + [_internal_message(f"本步还没有调用画布提案工具。现在调用一次 {planned}。调用成功前不要说已经生成方案。")],
+                                }
+                                continue
+                            notice = "本步未调用画布提案工具，画布未写入"
+                            completed_steps.append(CompletedExecutionStep(objective=step.objective, result=notice))
+                            await _emit_step_boundary(
+                                "planned_execution_step",
+                                _step_end_payload(
+                                    step_index=step_index,
+                                    total_steps=total_steps,
+                                    objective=step.objective,
+                                    planned_tools=list(step.tools),
+                                    step_messages=step_messages,
+                                    status="failed",
+                                    error=notice,
+                                ),
+                            )
+                            agent_state = _compact_agent_state_with_summaries(overflow=False)
+                            step_finished = True
+                            break
                         tool_results = [msg for msg in step_messages if isinstance(msg, ToolMessage)]
                         if step_receipts:
                             failed_recovery_started = None

@@ -176,6 +176,54 @@ def test_grant_prompt_does_not_include_a_proposal():
     assert "服务器总数" in prompt
     assert "layout" not in prompt
     assert "proposal" not in prompt
+    assert '新建组件时 target 写 "*"' in prompt
+
+
+EMPTY = {"dashboardId": "7", "widgets": []}
+
+
+def test_empty_canvas_create_grant_accepts_a_new_widget_id():
+    written = apply(
+        {"schemaVersion": "1.0", "layout": [{"i": "alert_dist_card", "name": "告警分布"}]},
+        grant(grants=[{"target": "new_card", "fields": ["*"], "create": True}]),
+        "搭建一个告警监控仪表盘",
+        canvas=EMPTY,
+    )
+    assert written["layout"] == [{"i": "alert_dist_card", "name": "告警分布"}]
+
+
+def test_create_false_or_existing_target_still_blocks_a_new_widget():
+    denied = apply(
+        {"schemaVersion": "1.0", "layout": [{"i": "alert_dist_card", "name": "告警分布"}]},
+        grant(grants=[{"target": "new_card", "fields": ["*"], "create": False}]),
+        "搭建一个告警监控仪表盘",
+        canvas=EMPTY,
+    )
+    assert denied["layout"] == []
+    existing = apply(
+        {"schemaVersion": "1.0", "layout": [{"i": "alert_dist_card", "name": "告警分布"}]},
+        grant(grants=[{"target": "cpu", "fields": ["*"], "create": True}]),
+        "再加一张告警分布",
+        canvas={"widgets": [{"i": "cpu", "name": "CPU"}]},
+    )
+    assert existing["layout"] == []
+
+
+def test_same_request_token_reuses_the_grant_without_calling_the_model(monkeypatch):
+    calls = []
+
+    def fake_invoke(request, prompt):
+        calls.append(prompt)
+        return '{"grants":[{"target":"*","fields":["*"],"create":true}],"exclude":[],"keep":[],"values":{},"requirements":[]}'
+
+    monkeypatch.setattr("apps.operation_analysis.services.analysis_write_grant._invoke_grant", fake_invoke)
+    request = type("Request", (), {"model": "grant-model"})()
+    config = {"configurable": {"graph_request": request, "_analysis_request_token": "turn-1"}}
+    first = obtain_write_grant("搭建一个告警监控仪表盘", EMPTY, surface="dashboard", config=config)
+    second = obtain_write_grant("搭建一个告警监控仪表盘", EMPTY, surface="dashboard", config=config)
+    assert first["grants"][0]["create"] is True
+    assert second == first
+    assert len(calls) == 1
 
 
 def test_injected_grant_is_used_without_a_model():

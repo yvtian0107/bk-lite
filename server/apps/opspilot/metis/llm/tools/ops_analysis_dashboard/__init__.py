@@ -721,12 +721,20 @@ def _card_matches_open_task(pending, prior) -> bool:
     instruction = str(prior.get("instruction") or "").strip()
     if len(instruction) < 4:
         return False
+    chain = []
+    for item in list(prior.get("chain") or []) + instruction.splitlines() + [instruction]:
+        text = str(item or "").strip()
+        if text and text not in chain:
+            chain.append(text)
     for text in pending.get("user_requests") or []:
         cleaned = str(text or "").strip()
-        if len(cleaned) < 4:
+        if not cleaned:
             continue
-        if cleaned in instruction or instruction in cleaned:
-            return True
+        for item in chain:
+            if cleaned == item:
+                return True
+            if len(cleaned) >= 4 and (cleaned in item or item in cleaned):
+                return True
     return False
 
 

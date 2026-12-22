@@ -646,7 +646,7 @@ def review_analysis_requirements(
     }
 
 
-_PUBLIC_DROP_KEYS = frozenset({"held", "origins", "ledger"})
+_PUBLIC_DROP_KEYS = frozenset({"held", "origins", "ledger", "chain"})
 _PUBLIC_REDACT_KEYS = frozenset(
     {
         "password",
@@ -1256,6 +1256,20 @@ def build_turn_record(
     return record
 
 
+def _instruction_chain(prior, resolved: dict) -> list[str]:
+    chain = []
+    if isinstance(prior, dict):
+        for item in list(prior.get("chain") or []) + str(prior.get("instruction") or "").splitlines():
+            text = str(item or "").strip()
+            if text and text not in chain:
+                chain.append(text)
+    for item in str(resolved.get("instruction") or "").splitlines() + [resolved.get("delta") or ""]:
+        text = str(item or "").strip()
+        if text and text not in chain:
+            chain.append(text)
+    return chain
+
+
 def analysis_turn_update(
     resolved: dict,
     prior,
@@ -1273,7 +1287,7 @@ def analysis_turn_update(
     gaps = prior.get("gaps") if isinstance(prior, dict) else None
     if resolved.get("continued"):
         intent = resolved.get("intent") if resolved.get("intent") in WRITE_INTENTS else (prior or {}).get("intent") or "clarify"
-        return build_turn_record(
+        record = build_turn_record(
             intent=intent,
             surface=surface,
             outcome=outcome,
@@ -1285,6 +1299,8 @@ def analysis_turn_update(
             focus_ids=focus,
             gaps=gaps,
         )
+        record["chain"] = _instruction_chain(prior, resolved)
+        return record
     ended = resolved.get("ended")
     if ended == "switch" and isinstance(prior, dict):
         record = build_turn_record(
@@ -1335,7 +1351,7 @@ def analysis_turn_update(
         record["awaiting"] = False
         return record
     if resolved.get("intent") in WRITE_INTENTS:
-        return build_turn_record(
+        record = build_turn_record(
             intent=resolved["intent"],
             surface=surface,
             outcome=outcome,
@@ -1345,6 +1361,8 @@ def analysis_turn_update(
             instruction=resolved.get("instruction") or "",
             awaiting=True,
         )
+        record["chain"] = _instruction_chain(prior, resolved)
+        return record
     if _open_write(prior if isinstance(prior, dict) else None):
         return None
     intent = resolved.get("intent") if resolved.get("intent") in INTENTS else "clarify"
@@ -1488,6 +1506,11 @@ def gate_analysis_tool_plan(
     blocked = set(ANALYSIS_TOOLS | {CHOICE_TOOL}) if settled else set(CANVAS_WRITE_TOOLS)
     if _drop_unsolicited_choice(intent, instruction):
         blocked.add(CHOICE_TOOL)
+    if goal != "create_then_canvas":
+        from apps.operation_analysis.services.dashboard_proposal_service import utterance_supplies_origin
+
+        if not utterance_supplies_origin(instruction):
+            blocked.add(ORIGIN_TOOL)
     kept = _keep_capability(_without_tools(plan, blocked), available_names, screen_canvas)
     if goal == "create_then_canvas" and ORIGIN_TOOL in available_names and ORIGIN_TOOL not in {tool for step in kept for tool in step.tools}:
         kept.insert(0, ToolExecutionStep(objective="核对或新增本轮图表要用的数据源", tools=[ORIGIN_TOOL]))

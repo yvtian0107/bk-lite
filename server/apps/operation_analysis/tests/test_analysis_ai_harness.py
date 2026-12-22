@@ -103,6 +103,38 @@ def test_intent_gates_tools_and_keeps_the_question():
     )
     assert _tools(build) == [["search_data_sources"], ["prepare_dashboard_proposal"]]
 
+    fuzzy_origin = gate_analysis_tool_plan(
+        _plan([("检索", ["search_data_sources", "resolve_dashboard_data_origin"]), ("套用", ["prepare_dashboard_proposal"])]),
+        message="帮我搭建一个告警监控仪表盘",
+        available_names=NAMES,
+        screen_canvas=False,
+        max_steps=4,
+    )
+    fuzzy_tools = [tool for step in _tools(fuzzy_origin) for tool in step]
+    assert "resolve_dashboard_data_origin" not in fuzzy_tools
+    assert "search_data_sources" in fuzzy_tools
+    assert "prepare_dashboard_proposal" in fuzzy_tools
+
+    sql_origin = gate_analysis_tool_plan(
+        _plan([("新增", ["resolve_dashboard_data_origin"])]),
+        message="用这两条 SQL 新增数据源并生成两个图表",
+        available_names=NAMES,
+        screen_canvas=False,
+        max_steps=4,
+    )
+    assert "resolve_dashboard_data_origin" in [tool for step in _tools(sql_origin) for tool in step]
+
+    api_origin = gate_analysis_tool_plan(
+        _plan([("新增", ["resolve_dashboard_data_origin"]), ("套用", ["prepare_dashboard_proposal"])]),
+        message="新增一个数据源，接口 alert/get_alert_level_trend，并搭一张仪表盘",
+        available_names=NAMES,
+        screen_canvas=False,
+        max_steps=4,
+    )
+    api_tools = [tool for step in _tools(api_origin) for tool in step]
+    assert "resolve_dashboard_data_origin" in api_tools
+    assert "prepare_dashboard_proposal" in api_tools
+
     revise = gate_analysis_tool_plan(
         _plan([("检索", ["search_data_sources"])]),
         message="柱状图开启叠加",
@@ -330,7 +362,9 @@ def test_structured_turn_is_readable_on_the_next_plan():
     from apps.opspilot.metis.llm.agent.tool_execution_planner import _prior_analysis_turn_text
 
     actor = {"user": "alice", "team": 7}
-    record = build_turn_record(intent="revise", surface="screen", outcome="partial", reasons=[], skips=[{"reason": "screen-no-groups", "name": "分组"}])
+    record = build_turn_record(
+        intent="revise", surface="screen", outcome="partial", reasons=[], skips=[{"reason": "screen-no-groups", "name": "分组"}]
+    )
     remember_analysis_turn("conversation-1", actor, record)
     assert recall_analysis_turn("conversation-1", actor)["outcome"] == "partial"
     text = prior_turn_text(recall_analysis_turn("conversation-1", actor))
