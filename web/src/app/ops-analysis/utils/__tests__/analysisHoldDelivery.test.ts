@@ -6,7 +6,6 @@ import { createCanvasWrites, presentAnalysisTurn } from '../analysisTurnNotice';
 import {
   bumpAnalysisTurn,
   createCanvasIdentity,
-  currentAnalysisTurn,
   resetAnalysisTurnForTests,
 } from '../analysisWriteIdentity';
 import { restoreCanvasByGrant } from '../canvasWriteGrant';
@@ -45,6 +44,7 @@ const flushed = {
         grant: { grants: [{ target: '*', fields: ['*'], create: true }], exclude: [], values: {} },
         taskSeq: 1,
         proposalId: 'flush-1',
+        requestTurn: 0,
         baseRevision: 0,
         sessionEpoch: 'e1',
         skips: [{ i: 'e', reason: 'param-required' }],
@@ -67,9 +67,9 @@ test('a flushed prepare result parses, merges once, and records one write', () =
     ...canvas.readIdentity(action as unknown as Record<string, unknown>),
     sessionEpoch: canvas.snapshot().sessionEpoch,
     baseRevision: canvas.snapshot().canvasRevision,
+    requestTurn: canvas.snapshot().requestTurn,
   };
-  const started = currentAnalysisTurn();
-  assert.equal(canvas.accept(identity, started), true);
+  assert.equal(canvas.accept(identity), true);
   const applied = applyDashboardProposal({
     layout: [],
     filters: [],
@@ -99,7 +99,7 @@ test('a flushed prepare result parses, merges once, and records one write', () =
   const seen = new Set<string>();
   assert.equal(claimToolCall(seen, 'analysis-flush-1'), true);
   assert.equal(claimToolCall(seen, 'analysis-flush-1'), false);
-  assert.equal(canvas.accept(identity, started), false);
+  assert.equal(canvas.accept(identity), false);
 });
 
 test('a user edit during async validation refuses the flushed write', () => {
@@ -110,10 +110,11 @@ test('a user edit during async validation refuses the flushed write', () => {
   const identity = {
     taskSeq: 1,
     proposalId: 'flush-1',
+    requestTurn: started,
     baseRevision: canvas.snapshot().canvasRevision,
     sessionEpoch: canvas.snapshot().sessionEpoch,
   };
-  assert.equal(canvas.accept(identity, started), true);
+  assert.equal(canvas.accept(identity), true);
   canvas.bumpRevision();
-  assert.equal(canvas.accept(identity, started), false);
+  assert.equal(canvas.accept(identity), false);
 });

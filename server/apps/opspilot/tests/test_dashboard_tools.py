@@ -229,6 +229,7 @@ def test_prepare_returns_page_action_without_dispatching_or_caching(monkeypatch)
                 "grant": {
                     "grants": [{"target": "*", "fields": ["*"], "create": True, "delete": False}],
                     "exclude": [],
+                    "keep": [],
                     "values": {},
                     "requirements": [],
                 },
@@ -259,12 +260,14 @@ def test_prepare_stamps_canvas_identity_onto_the_page_action(monkeypatch):
         "widgets": [],
         "canvasRevision": 4,
         "sessionEpoch": "e1",
+        "requestTurn": 3,
     }
     result = prepare_dashboard_proposal.func(proposal, "dashboard_426", config)
     action = result["data"]["pageAction"]["value"]
     assert action["taskSeq"] == 1
     assert action["baseRevision"] == 4
     assert action["sessionEpoch"] == "e1"
+    assert action["requestTurn"] == 3
     assert action["proposalId"] == result["data"]["turn"]["proposalId"]
     assert result["data"]["turn"]["baseRevision"] == 4
 
@@ -1987,31 +1990,34 @@ def test_success_hint_survives_execution_result_compaction(monkeypatch):
     assert terminal_success_denial(retry) is not None
 
 
-def test_write_scope_stops_after_two_failures_or_the_same_proposal():
+def test_repairable_prepare_retry_is_not_blocked_by_write_scope_middleware():
     from types import SimpleNamespace
 
     from langchain_core.messages import AIMessage, ToolMessage
 
-    from apps.opspilot.metis.llm.middleware.tool_runtime import write_scope_retry_denial
+    from apps.opspilot.metis.llm.middleware import tool_runtime
 
-    refused = json.dumps({"ok": False, "reason": "write_scope", "pending": [{"fields": ["layout.valueConfig.chartType"]}]})
+    assert not hasattr(tool_runtime, "write_scope_retry_denial")
+    refused = json.dumps({"success": False, "data": {"ok": False, "failureClass": "repairable", "reason": "write_scope"}})
     first = {"id": "call-1", "name": "prepare_dashboard_proposal", "args": {"proposal": {"layout": [{"i": "c1", "h": 9}]}}}
-    changed = {"id": "call-2", "name": "prepare_dashboard_proposal", "args": {"proposal": {"layout": [{"i": "c1", "h": 10}]}}}
-    same = {"id": "call-2", "name": "prepare_dashboard_proposal", "args": first["args"]}
+    second = {"id": "call-2", "name": "prepare_dashboard_proposal", "args": {"proposal": {"layout": [{"i": "c1", "h": 10}]}}}
+    retry = {"id": "call-3", "name": "prepare_dashboard_proposal", "args": {"proposal": {"layout": [{"i": "c1", "h": 11}]}}}
     history = [
-        AIMessage(content="", tool_calls=[first]),
+        AIMessage(content="", tool_calls=[first, second]),
         ToolMessage(content=refused, tool_call_id="call-1", name="prepare_dashboard_proposal", status="error"),
+        ToolMessage(content=refused, tool_call_id="call-2", name="prepare_dashboard_proposal", status="error"),
     ]
-    assert write_scope_retry_denial(SimpleNamespace(tool_call=changed, messages=history)) is None
-    assert "已经因为超出授权" in write_scope_retry_denial(SimpleNamespace(tool_call=same, messages=history)).content
-    history.extend(
-        [
-            AIMessage(content="", tool_calls=[changed]),
-            ToolMessage(content=refused, tool_call_id="call-2", name="prepare_dashboard_proposal", status="error"),
-        ]
-    )
-    third = {"id": "call-3", "name": "prepare_dashboard_proposal", "args": {"proposal": {"layout": [{"i": "c1", "h": 11}]}}}
-    assert "已经两次超出" in write_scope_retry_denial(SimpleNamespace(tool_call=third, messages=history)).content
+    tool = SimpleNamespace(name="prepare_dashboard_proposal")
+    middleware = tool_runtime.ToolVisibilityMiddleware(business_tools=[tool], active_tools=[tool])
+    called = {"ok": False}
+
+    def handler(request):
+        called["ok"] = True
+        return "retried"
+
+    result = middleware.wrap_tool_call(SimpleNamespace(tool_call=retry, messages=history), handler)
+    assert called["ok"] is True
+    assert result == "retried"
 
 
 @pytest.mark.parametrize("layout", [None, {}, "widgets"])

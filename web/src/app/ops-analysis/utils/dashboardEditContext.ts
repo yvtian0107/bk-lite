@@ -105,7 +105,7 @@ export const buildDashboardCanvasTargetsSection = (
   mode?: DashboardEditSnapshotInput['mode'],
   dashboardId?: string | number,
   lastWrite?: CanvasWriteReceipt,
-  identity?: { canvasRevision: number; sessionEpoch: string },
+  identity?: { canvasRevision: number; sessionEpoch: string; requestTurn?: number },
 ): AiContextSection => {
   const widgets: Record<string, unknown>[] = [];
   const groups: { i: string; name: string }[] = [];
@@ -137,6 +137,7 @@ export const buildDashboardCanvasTargetsSection = (
   if (identity) {
     body.canvasRevision = identity.canvasRevision;
     body.sessionEpoch = identity.sessionEpoch;
+    if (identity.requestTurn != null) body.requestTurn = identity.requestTurn;
   }
   if (mode === 'share' || mode === 'homepage' || mode === 'playback' || mode === 'render') {
     body.mode = mode;

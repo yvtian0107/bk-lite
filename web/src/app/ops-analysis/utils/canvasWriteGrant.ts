@@ -8,6 +8,7 @@ import type { CanvasFieldDiff } from './canvasWriteDiff';
 export interface CanvasWriteGrant {
   grants: Array<{ target: string; fields: string[]; create?: boolean; delete?: boolean }>;
   exclude: string[];
+  keep?: string[];
   values: Record<string, Record<string, unknown>>;
   requirements?: Array<{ id: string; text: string }>;
 }
@@ -38,8 +39,11 @@ export const readCanvasWriteGrant = (value: unknown): CanvasWriteGrant | null =>
   const exclude = Array.isArray(value.exclude)
     ? value.exclude.filter((item): item is string => typeof item === 'string' && item.length > 0)
     : [];
+  const keep = Array.isArray(value.keep)
+    ? value.keep.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : [];
   const values = normalizeGrantValues(value.values);
-  return { grants, exclude, values };
+  return { grants, exclude, keep, values };
 };
 
 const VALUE_FIELD_HINTS = new Set(['h', 'w', 'x', 'y', 'name', 'title', 'limit', 'model', 'color']);
@@ -60,8 +64,20 @@ const namesOf = (item: Record<string, unknown> | undefined) => {
   return [item.name, item.title].filter((value): value is string => typeof value === 'string' && value.length > 0);
 };
 
+const listedId = (tokens: string[], id: string, node?: Record<string, unknown>) => (
+  tokens.includes(id) || namesOf(node).some((name) => tokens.includes(name))
+);
+
 const excludedId = (grant: CanvasWriteGrant, id: string, node?: Record<string, unknown>) => (
-  grant.exclude.includes(id) || namesOf(node).some((name) => grant.exclude.includes(name))
+  listedId(grant.exclude, id, node)
+);
+
+const keptId = (grant: CanvasWriteGrant, id: string, node?: Record<string, unknown>) => (
+  listedId(grant.keep || [], id, node)
+);
+
+export const grantAllowsCanvasField = (grant: CanvasWriteGrant, field: string) => (
+  grant.grants.some((item) => item.fields.includes('*') || item.fields.includes(field) || item.target === field)
 );
 
 const grantFor = (grant: CanvasWriteGrant, id: string, node?: Record<string, unknown>, existing = Boolean(node)) => {
@@ -98,12 +114,17 @@ const allows = (entry: { fields: string[] } | null, field: string) => {
 
 const paramChangeAllowed = (grant: CanvasWriteGrant, id: string, field: string, entry: { fields: string[] } | null) => {
   if (!field.startsWith('valueConfig.dataSourceParams.')) return true;
+  if (entry?.fields.includes('*')) return true;
   const name = field.slice('valueConfig.dataSourceParams.'.length);
   const values = isRecord(grant.values[id]) ? grant.values[id] : isRecord(grant.values['*']) ? grant.values['*'] : undefined;
-  if (!values) return allows(entry, field);
-  const named = Object.keys(values).filter((key) => !['h', 'w', 'x', 'y', 'name', 'title', 'color'].includes(key));
-  if (!named.length) return allows(entry, field);
-  return named.includes(name) || named.includes(`dataSourceParams.${name}`);
+  const named = values
+    ? Object.keys(values).filter((key) => (
+      key.startsWith('dataSourceParams.') || !['h', 'w', 'x', 'y', 'name', 'title', 'color', 'chartType', 'dataSource'].includes(key)
+    ))
+    : [];
+  if (named.length) return named.includes(name) || named.includes(`dataSourceParams.${name}`);
+  if (entry?.fields.includes('dataSourceParams')) return true;
+  return allows(entry, field);
 };
 
 const expectedValue = (grant: CanvasWriteGrant, id: string, field: string) => {
@@ -117,10 +138,21 @@ const expectedValue = (grant: CanvasWriteGrant, id: string, field: string) => {
   return item[field] ?? item[short];
 };
 
+const asNumber = (value: unknown) => {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+};
+
 const valueOk = (expected: unknown, before: unknown, after: unknown) => {
   if (isRecord(expected) && (expected.compare === 'gt' || expected.compare === 'lt')) {
-    if (typeof before !== 'number' || typeof after !== 'number') return false;
-    return expected.compare === 'gt' ? after > before : after < before;
+    const left = asNumber(before);
+    const right = asNumber(after);
+    if (left == null || right == null) return false;
+    return expected.compare === 'gt' ? right > left : right < left;
   }
   return after === expected;
 };
@@ -149,6 +181,7 @@ export const restoreCanvasByGrant = (input: {
     if (!diff.i || diff.kind === 'derived' || DERIVED_FIELDS.has(diff.field)) continue;
     const before = beforeById.get(diff.i);
     const excluded = excludedId(input.grant, diff.i, before);
+    const kept = keptId(input.grant, diff.i, before);
     const entry = grantFor(input.grant, diff.i, before || (diff.after as Record<string, unknown> | undefined), Boolean(before));
     if (diff.field === 'created') {
       if (!excluded && entry && (entry.create || entry.fields.includes('*'))) continue;
@@ -158,7 +191,7 @@ export const restoreCanvasByGrant = (input: {
       continue;
     }
     if (diff.field === 'removed') {
-      if (!excluded && entry?.delete && before) continue;
+      if (!excluded && !kept && entry?.delete && before) continue;
       if (before && !nextById.has(diff.i)) {
         next.push(cloneNode(before));
         nextById.set(diff.i, next[next.length - 1]);
@@ -166,6 +199,11 @@ export const restoreCanvasByGrant = (input: {
       restored.push(diff);
       continue;
     }
+    const sourceChanged = input.diffs.some((item) => (
+      item.i === diff.i && (item.field === 'valueConfig.dataSource' || item.field === 'dataSource')
+    ));
+    const sourceAllowed = allows(entry, 'dataSource') || allows(entry, 'valueConfig.dataSource');
+    if (sourceChanged && sourceAllowed && diff.field.startsWith('valueConfig.dataSourceParams.')) continue;
     const allowed = !excluded && allows(entry, diff.field) && paramChangeAllowed(input.grant, diff.i, diff.field, entry);
     const expected = expectedValue(input.grant, diff.i, diff.field);
     const valueAllowed = expected === undefined || valueOk(expected, diff.before, diff.after);

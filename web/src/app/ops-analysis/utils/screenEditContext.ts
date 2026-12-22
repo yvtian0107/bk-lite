@@ -15,6 +15,7 @@ export interface ScreenEditSnapshotInput {
   lastWrite?: CanvasWriteReceipt;
   canvasRevision?: number;
   sessionEpoch?: string;
+  requestTurn?: number;
   name?: string;
   mode?: ScreenContextMode;
   viewSets: ScreenViewSets;
@@ -113,6 +114,7 @@ export const screenContextSections = (input: ScreenEditSnapshotInput): AiContext
         lastWrite: input.lastWrite,
         ...(input.canvasRevision != null ? { canvasRevision: input.canvasRevision } : {}),
         ...(input.sessionEpoch ? { sessionEpoch: input.sessionEpoch } : {}),
+        ...(input.requestTurn != null ? { requestTurn: input.requestTurn } : {}),
         ...(input.selectedItemId ? { selectedItemId: input.selectedItemId } : {}),
       }),
     },

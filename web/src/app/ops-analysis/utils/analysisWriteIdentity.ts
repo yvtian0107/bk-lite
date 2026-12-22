@@ -1,11 +1,12 @@
 /**
- * 画布写入身份。任务序号、提案编号、修订号和会话代次分开核对。
- * 本地回合代号在用户发出新请求或停止生成时加一，用来拒绝上一轮迟到结果。
+ * 画布写入身份。页面用本轮回合、修订号和会话代次拒绝迟到结果。
+ * 提案编号只防止同一动作被应用两次。
  */
 
 export interface AnalysisWriteIdentity {
   taskSeq?: number;
   proposalId?: string;
+  requestTurn?: number;
   baseRevision?: number;
   sessionEpoch?: string;
 }
@@ -13,7 +14,7 @@ export interface AnalysisWriteIdentity {
 export interface CanvasIdentitySnapshot {
   canvasRevision: number;
   sessionEpoch: string;
-  localTurn: number;
+  requestTurn: number;
   acceptedTaskSeq: number;
 }
 
@@ -48,7 +49,7 @@ export const createCanvasIdentity = () => {
       return {
         canvasRevision,
         sessionEpoch,
-        localTurn,
+        requestTurn: localTurn,
         acceptedTaskSeq,
       };
     },
@@ -75,22 +76,24 @@ export const createCanvasIdentity = () => {
       return {
         taskSeq: typeof value.taskSeq === 'number' && Number.isFinite(value.taskSeq) ? value.taskSeq : undefined,
         proposalId: typeof value.proposalId === 'string' && value.proposalId ? value.proposalId : undefined,
+        requestTurn: typeof value.requestTurn === 'number' && Number.isFinite(value.requestTurn) ? value.requestTurn : undefined,
         baseRevision: typeof value.baseRevision === 'number' && Number.isFinite(value.baseRevision)
           ? value.baseRevision
           : undefined,
         sessionEpoch: typeof value.sessionEpoch === 'string' && value.sessionEpoch ? value.sessionEpoch : undefined,
       };
     },
-    accept(identity: AnalysisWriteIdentity, startedTurn: number) {
+    accept(identity: AnalysisWriteIdentity) {
       if (
         identity.taskSeq == null
         || !identity.proposalId
+        || identity.requestTurn == null
         || identity.baseRevision == null
         || !identity.sessionEpoch
       ) {
         return false;
       }
-      if (startedTurn !== localTurn) return false;
+      if (identity.requestTurn !== localTurn) return false;
       if (identity.sessionEpoch !== sessionEpoch) return false;
       if (identity.baseRevision !== canvasRevision) return false;
       if (identity.taskSeq < acceptedTaskSeq) return false;

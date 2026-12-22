@@ -161,12 +161,13 @@ def test_production_prepare_review_marks_omission_and_does_not_claim_complete(mo
     with override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "b4-review"}}):
         first = prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": widgets}, "current", config)
         flushed = flush_held_analysis_delivery(config)
-    review = ((flushed or first).get("data") or {}).get("turn", {}).get("requirementReview") or {}
+    delivered = flushed or first
+    review = (delivered.get("data") or {}).get("turn", {}).get("requirementReview") or {}
     assert review.get("complete") is not True
     missing = " ".join(review.get("missing") or [])
     unknown = " ".join(review.get("unknown") or [])
     assert "网络设备" in missing or "网络设备" in unknown
-    assert "pageAction" in ((flushed or {}).get("data") or {})
+    assert "pageAction" in (delivered.get("data") or {})
 
 
 def test_next_turn_review_uses_matched_receipt_and_canvas(monkeypatch):

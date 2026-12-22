@@ -7,7 +7,6 @@ import { applyDashboardProposal } from '../applyDashboardProposal';
 import { createCanvasWrites, presentAnalysisTurn } from '../analysisTurnNotice';
 import {
   createCanvasIdentity,
-  currentAnalysisTurn,
   resetAnalysisTurnForTests,
 } from '../analysisWriteIdentity';
 import { restoreCanvasByGrant } from '../canvasWriteGrant';
@@ -79,6 +78,7 @@ const dashboardPayload = (overrides: Record<string, unknown> = {}) => JSON.strin
         },
         taskSeq: 1,
         proposalId: 'p-limit',
+        requestTurn: 0,
         baseRevision: 0,
         sessionEpoch: 'e1',
         ...overrides,
@@ -102,9 +102,9 @@ test('a prepared dashboard action merges, restores unauthorized params, and reco
     ...canvas.readIdentity(action as unknown as Record<string, unknown>),
     sessionEpoch: canvas.snapshot().sessionEpoch,
     baseRevision: canvas.snapshot().canvasRevision,
+    requestTurn: canvas.snapshot().requestTurn,
   };
-  const started = currentAnalysisTurn();
-  assert.equal(canvas.accept(identity, started), true);
+  assert.equal(canvas.accept(identity), true);
   const applied = applyDashboardProposal({
     layout: [before],
     filters: [],
@@ -147,7 +147,7 @@ test('a prepared dashboard action merges, restores unauthorized params, and reco
   });
   const seen = new Set<string>();
   assert.equal(claimToolCall(seen, 'call-1'), true);
-  assert.equal(canvas.accept(identity, started), false);
+  assert.equal(canvas.accept(identity), false);
   const duplicate = writes.begin('7', action.proposalId);
   duplicate.finish('refused');
   assert.equal(writes.read('7')?.outcome, 'applied');
@@ -192,6 +192,7 @@ test('a screen background action is accepted, enters edit history, and parses as
           grant: { grants: [{ target: '*', fields: ['viewport', 'background'] }], exclude: [], values: {} },
           taskSeq: 1,
           proposalId: 'p-bg',
+          requestTurn: 0,
           baseRevision: 0,
           sessionEpoch: 'e1',
         },
@@ -224,14 +225,14 @@ test('a late dashboard action with a stale revision is refused', () => {
   resetAnalysisTurnForTests();
   const canvas = createCanvasIdentity();
   canvas.armRevision();
-  const started = currentAnalysisTurn();
   const identity = {
     taskSeq: 1,
     proposalId: 'p-late',
+    requestTurn: canvas.snapshot().requestTurn,
     baseRevision: canvas.snapshot().canvasRevision,
     sessionEpoch: canvas.snapshot().sessionEpoch,
   };
-  assert.equal(canvas.accept(identity, started), true);
+  assert.equal(canvas.accept(identity), true);
   canvas.bumpRevision();
-  assert.equal(canvas.accept(identity, started), false);
+  assert.equal(canvas.accept(identity), false);
 });

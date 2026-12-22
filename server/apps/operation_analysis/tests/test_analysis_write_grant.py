@@ -74,6 +74,50 @@ def test_exact_height_must_match_the_granted_value():
     assert accepted["layout"] == [{"i": "cpu", "h": 20}]
 
 
+def test_keep_does_not_block_a_granted_color_change():
+    written = apply(
+        {"schemaVersion": "1.0", "layout": [{"i": "cpu", "valueConfig": {"color": "blue"}}]},
+        grant(grants=[{"target": "cpu", "fields": ["color"]}]),
+        "把 CPU 的颜色改蓝，不要删除 CPU",
+    )
+    assert written["layout"] == [{"i": "cpu", "valueConfig": {"color": "blue"}}]
+    assert all(item.get("removed") is not True for item in written["layout"])
+
+
+def test_switching_datasource_does_not_restore_old_params():
+    written = apply(
+        {
+            "schemaVersion": "1.0",
+            "layout": [{"i": "cpu", "valueConfig": {"dataSource": 8, "dataSourceParams": [{"name": "region", "value": "cn"}]}}],
+        },
+        grant(grants=[{"target": "cpu", "fields": ["dataSource"]}], values={"cpu": {"limit": 10}}),
+        "把 CPU 换成内存数据源",
+    )
+    params = {item["name"]: item["value"] for item in written["layout"][0]["valueConfig"]["dataSourceParams"]}
+    assert written["layout"][0]["valueConfig"]["dataSource"] == 8
+    assert params == {"region": "cn"}
+    assert "limit" not in params
+
+
+def test_clearing_a_granted_param_keeps_the_empty_value():
+    written = apply(
+        {"schemaVersion": "1.0", "layout": [{"i": "cpu", "valueConfig": {"dataSourceParams": [{"name": "limit", "value": ""}]}}]},
+        grant(grants=[{"target": "cpu", "fields": ["dataSourceParams"]}]),
+        "清空 CPU 的返回条数",
+    )
+    params = {item["name"]: item["value"] for item in written["layout"][0]["valueConfig"]["dataSourceParams"]}
+    assert params["limit"] == ""
+
+
+def test_relative_growth_accepts_a_larger_numeric_height():
+    written = apply(
+        {"schemaVersion": "1.0", "layout": [{"i": "cpu", "h": "12"}]},
+        grant(grants=[{"target": "cpu", "fields": ["h"]}], values={"cpu": {"h": {"compare": "gt"}}}),
+        "把这个组件再大一点",
+    )
+    assert written["layout"] == [{"i": "cpu", "h": "12"}]
+
+
 def test_explicit_keep_blocks_delete_even_when_grant_and_proposal_both_delete():
     written = apply(
         {"schemaVersion": "1.0", "layout": [{"i": "cpu", "removed": True}, {"i": "mem", "valueConfig": {"color": "blue"}}]},

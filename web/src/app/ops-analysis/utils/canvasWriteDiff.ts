@@ -70,6 +70,14 @@ export const diffCanvasWrite = (input: {
   beforeFilterValues?: unknown;
   afterFilterValues?: unknown;
   proposal: { layout?: unknown; items?: unknown; groups?: unknown };
+  beforeOtherConfig?: unknown;
+  afterOtherConfig?: unknown;
+  beforeRefreshInterval?: unknown;
+  afterRefreshInterval?: unknown;
+  beforeViewport?: unknown;
+  afterViewport?: unknown;
+  beforeDecorations?: unknown;
+  afterDecorations?: unknown;
 }): CanvasFieldDiff[] => {
   const diffs: CanvasFieldDiff[] = [];
   const mentioned = mentionedIds(input.proposal);
@@ -178,5 +186,38 @@ export const diffCanvasWrite = (input: {
       after: input.afterFilterValues,
     });
   }
+  const topFields: Array<[string, unknown, unknown]> = [
+    ['otherConfig', input.beforeOtherConfig, input.afterOtherConfig],
+    ['refreshInterval', input.beforeRefreshInterval, input.afterRefreshInterval],
+    ['viewport', input.beforeViewport, input.afterViewport],
+    ['decorations', input.beforeDecorations, input.afterDecorations],
+  ];
+  topFields.forEach(([field, before, after]) => {
+    if (before === undefined && after === undefined) return;
+    if (same(before, after)) return;
+    diffs.push({ field, kind: 'submitted', before, after });
+  });
   return diffs;
+};
+
+const nodeId = (item: object) => ident(item as Record<string, unknown>);
+
+export const changedAppliedIds = (beforeNodes: readonly object[], afterNodes: readonly object[]) => {
+  const beforeById = new Map(beforeNodes.flatMap((item) => {
+    const id = nodeId(item);
+    return id ? [[id, item] as const] : [];
+  }));
+  const afterById = new Map(afterNodes.flatMap((item) => {
+    const id = nodeId(item);
+    return id ? [[id, item] as const] : [];
+  }));
+  const changed: Array<{ submittedId: string; appliedId: string }> = [];
+  afterById.forEach((after, id) => {
+    const before = beforeById.get(id);
+    if (!before || !same(before, after)) changed.push({ submittedId: id, appliedId: id });
+  });
+  beforeById.forEach((_before, id) => {
+    if (!afterById.has(id)) changed.push({ submittedId: id, appliedId: id });
+  });
+  return changed;
 };

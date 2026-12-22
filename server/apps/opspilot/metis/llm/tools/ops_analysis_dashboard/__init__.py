@@ -1535,7 +1535,9 @@ _SCREEN_PROPOSAL_HINT = (
     "用户要求改这张大屏时必须调用本工具，不能只输出文字方案。不要声称已经保存。"
 )
 _SCREEN_CAPABILITY_HINT = (
-    "读取大屏编辑器某一类配置的字段和合法值。category 由你根据要改的内容选择，例如 titleFrame、appearance、widget、text、clock、decoration、shape、viewport、filters、scroll。不要根据用户原话里的词来决定类别。"
+    "读取大屏编辑器某一类配置的字段和合法值。"
+    "category 由你根据要改的内容选择，例如 titleFrame、appearance、widget、text、clock、decoration、shape、viewport、filters、scroll。"
+    "不要根据用户原话里的词来决定类别。"
 )
 
 
@@ -1636,7 +1638,11 @@ def _canvas_write_identity(canvas, prior):
     task_seq = prior.get("taskSeq") if isinstance(prior, dict) else None
     if not isinstance(task_seq, int) or isinstance(task_seq, bool) or task_seq < 1:
         task_seq = 1
-    return {"taskSeq": task_seq, "baseRevision": revision, "sessionEpoch": epoch}
+    identity = {"taskSeq": task_seq, "baseRevision": revision, "sessionEpoch": epoch}
+    request_turn = canvas.get("requestTurn")
+    if isinstance(request_turn, int) and not isinstance(request_turn, bool):
+        identity["requestTurn"] = request_turn
+    return identity
 
 
 def _analysis_request_token(config) -> str:
@@ -1784,7 +1790,7 @@ def flush_held_analysis_tool_message(config):
 def _analysis_entry_refusal(config, caller, resolved, opened, request_token, intent, instruction, utterance, canvas, saved, saved_source, prior):
     """入口拦截：返回拒绝原因和提示，没有拦截时返回 None。"""
     if isinstance(opened, dict) and opened.get("requestToken") and opened.get("requestToken") != request_token:
-        return {"reason": "write_scope", "hint": "这一次请求已经失效。"}
+        return {"reason": "request_stale", "hint": "这一次请求已经失效。"}
     if isinstance(opened, dict) and opened.get("cancelled") is True and resolved.get("ended") != "cancel":
         return {"reason": "intent_blocked", "hint": "这次请求已经取消。"}
     if intent == "catalog":
@@ -1948,7 +1954,7 @@ def _deliver_prepared_analysis(
         }
         return _finish_analysis_payload(payload, record, caller, config)
     if conversation and not _claim_canvas_delivery(conversation, actor, proposal_id):
-        return refuse("write_scope", hint="这一次请求已经送过页面动作。")
+        return refuse("already_delivered", hint="这一次请求已经送过页面动作。")
     result["pageAction"] = {"name": f"{surface}_config_apply", "value": value}
     hint = "只说明大屏方案中准备应用的内容和跳过的原因。不要再次调用，也不要说已经修改或已经保存。是否改上画布以页面提示为准。" if screen else _proposal_next_hint(result)
     written = prepared.get("items") if screen else prepared.get("layout")

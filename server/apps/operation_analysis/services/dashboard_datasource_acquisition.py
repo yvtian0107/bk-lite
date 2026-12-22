@@ -194,6 +194,10 @@ def resolve_dashboard_data_origin(
         state["phase"] = ""
         state["disclosed_ids"] = []
         state["collected"] = {}
+        state["goal"] = ""
+        state["surface"] = ""
+        state["canvasId"] = ""
+        state["taskSeq"] = None
         result = _emit(state, actor, team_id, action="cancelled", message="已取消，没有保存。", secrets=_secrets(body))
     elif state.get("staged") and _is_confirm(text) and state.get("staged_utterance") != text:
         result = _commit(state, actor, team_id, editing_dashboard_id)

@@ -131,6 +131,9 @@ def screen_canvas_from_page_context(page_context) -> dict | None:
         epoch = identity_source.get("sessionEpoch")
         if isinstance(epoch, str) and epoch:
             canvas["sessionEpoch"] = epoch
+        request_turn = identity_source.get("requestTurn")
+        if isinstance(request_turn, int) and not isinstance(request_turn, bool):
+            canvas["requestTurn"] = request_turn
     if isinstance(compact, dict) and str(compact.get("screenId")) == str(screen_id) and isinstance(compact.get("lastWrite"), dict):
         canvas["lastWrite"] = compact["lastWrite"]
     selected = compact.get("selectedItemId") if isinstance(compact, dict) else None

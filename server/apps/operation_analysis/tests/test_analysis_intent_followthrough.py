@@ -80,6 +80,11 @@ def test_choice_continuation_keeps_the_original_task_and_a_correction_wins():
     assert corrected["instruction"].endswith("已恢复的")
     switched = resolve_analysis_turn("当前未恢复的", prior=prior, canvas={"dashboardId": "8", "widgets": []}, surface="dashboard")
     assert switched["continued"] is False
+    long_reply = "把刚才那个组件的统计口径改成当前未恢复，并且范围限定为生产环境主机，时间范围继续沿用原来的最近一天，分组也保持现在这样"
+    assert len(long_reply) > 48
+    continued = resolve_analysis_turn(long_reply, prior=prior, canvas=canvas, surface="dashboard")
+    assert continued["continued"] is True
+    assert continued["instruction"].endswith(long_reply)
     assert classify_analysis_turn("停止") == "read_only"
 
 
@@ -528,7 +533,7 @@ def test_partial_success_keeps_the_valid_widgets_and_names_the_gap():
     assert skipped[0]["reason"] == "param-required"
     assert "status" in skipped[0]["missing"]
     review = review_analysis_requirements("展示主机总数、资源类型分布、各业务资源数量和近一个月资源增长趋势", candidate=prepared["proposal"]["layout"])
-    gaps = review["missing"]
+    gaps = review["missing"] + review["unknown"]
     assert any("分布" in item or "数量" in item or "趋势" in item for item in gaps)
     assert all(item["verdict"] != "met" for item in review["requirements"])
     assert review["complete"] is False

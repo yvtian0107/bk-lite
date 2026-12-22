@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import type { DashboardWidgetLayoutItem } from '@/app/ops-analysis/types/dashBoard';
 import { applyDashboardProposal } from '../applyDashboardProposal';
-import { diffCanvasWrite } from '../canvasWriteDiff';
+import { changedAppliedIds, diffCanvasWrite } from '../canvasWriteDiff';
 import { restoreCanvasByGrant } from '../canvasWriteGrant';
 import { buildWidgetRequestParams } from '../widgetDataTransform';
 
@@ -85,6 +85,81 @@ test('legal display change stays when the same proposal also changes a binding',
   assert.equal(after.valueConfig.dataSource, 9);
 });
 
+test('keep restores a deleted widget but still allows a granted color change', () => {
+  const cpu = { ...widget, i: 'cpu', name: 'CPU', valueConfig: { ...widget.valueConfig, color: 'red' } };
+  const after = { ...cpu, valueConfig: { ...cpu.valueConfig, color: 'blue' } };
+  const diffs = diffCanvasWrite({
+    beforeNodes: [cpu],
+    afterNodes: [after],
+    proposal: { layout: [{ i: 'cpu', valueConfig: { color: 'blue' } }] },
+  });
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [cpu],
+    afterNodes: [after],
+    diffs,
+    grant: {
+      grants: [{ target: 'cpu', fields: ['color'] }],
+      exclude: [],
+      keep: ['cpu'],
+      values: {},
+    },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  const node = restored.nodes[0] as typeof cpu;
+  assert.equal(node.valueConfig.color, 'blue');
+});
+
+test('switching datasource does not restore the previous source params', () => {
+  const before = widget;
+  const after = {
+    ...widget,
+    valueConfig: {
+      ...widget.valueConfig,
+      dataSource: 3,
+      dataSourceParams: [{ name: 'region', alias_name: '区域', value: 'cn' }],
+    },
+  };
+  const diffs = diffCanvasWrite({
+    beforeNodes: [before],
+    afterNodes: [after],
+    proposal: { layout: [{ i: 'host', valueConfig: after.valueConfig }] },
+  });
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [before],
+    afterNodes: [after],
+    diffs,
+    grant: { grants: [{ target: 'host', fields: ['dataSource'] }], exclude: [], values: { host: { limit: 10 } } },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  const node = restored.nodes[0] as typeof widget;
+  assert.equal(node.valueConfig.dataSource, 3);
+  assert.deepEqual(buildWidgetRequestParams({ config: node.valueConfig }), { region: 'cn' });
+});
+
+test('background-only grant still restores an unauthorized height change', () => {
+  const after = { ...widget, h: 16 };
+  const diffs = diffCanvasWrite({
+    beforeNodes: [widget],
+    afterNodes: [after],
+    beforeOtherConfig: { background: 'white' },
+    afterOtherConfig: { background: 'navy' },
+    proposal: { layout: [{ i: 'host', h: 16 }], otherConfig: { background: 'navy' } },
+  });
+  assert.equal(diffs.some((item) => item.field === 'otherConfig'), true);
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [widget],
+    afterNodes: [after],
+    diffs,
+    grant: { grants: [{ target: '*', fields: ['otherConfig'] }], exclude: [], values: {} },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  const node = restored.nodes[0] as typeof widget;
+  assert.equal(node.h, 10);
+});
+
 test('explicit keep restores a deleted widget even when the grant also allows delete', () => {
   const cpu = { ...widget, i: 'cpu', name: 'CPU' };
   const mem = { ...widget, i: 'mem', name: '内存' };
@@ -94,7 +169,8 @@ test('explicit keep restores a deleted widget even when the grant also allows de
     diffs: [{ i: 'cpu', field: 'removed', kind: 'submitted', before: cpu, after: undefined }],
     grant: {
       grants: [{ target: 'cpu', fields: ['removed'], delete: true }, { target: 'mem', fields: ['name'] }],
-      exclude: ['CPU'],
+      exclude: [],
+      keep: ['CPU'],
       values: {},
     },
   });
@@ -201,4 +277,58 @@ test('create grant does not keep an edit of an existing widget', () => {
   if (!restored.ok) return;
   const node = restored.nodes[0] as typeof widget;
   assert.equal(node.valueConfig.dataSource, 9);
+});
+
+test('clearing a granted param keeps the empty value', () => {
+  const after = {
+    ...widget,
+    valueConfig: {
+      ...widget.valueConfig,
+      dataSourceParams: [{ name: 'limit', alias_name: '返回条数', value: '' }],
+    },
+  };
+  const diffs = diffCanvasWrite({
+    beforeNodes: [widget],
+    afterNodes: [after],
+    proposal: { layout: [{ i: 'host', valueConfig: after.valueConfig }] },
+  });
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [widget],
+    afterNodes: [after],
+    diffs,
+    grant: { grants: [{ target: 'host', fields: ['dataSourceParams'] }], exclude: [], values: {} },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  const node = restored.nodes[0] as typeof widget;
+  assert.equal(node.valueConfig.dataSourceParams?.[0]?.value, '');
+});
+
+test('relative growth keeps a larger height and restores a smaller one', () => {
+  const larger = { ...widget, h: 14 };
+  const smaller = { ...widget, h: 6 };
+  const grant = { grants: [{ target: 'host', fields: ['h'] }], exclude: [], values: { host: { h: { compare: 'gt' } } } };
+  const grown = restoreCanvasByGrant({
+    beforeNodes: [widget],
+    afterNodes: [larger],
+    diffs: diffCanvasWrite({ beforeNodes: [widget], afterNodes: [larger], proposal: { layout: [{ i: 'host', h: 14 }] } }),
+    grant,
+  });
+  const shrunk = restoreCanvasByGrant({
+    beforeNodes: [widget],
+    afterNodes: [smaller],
+    diffs: diffCanvasWrite({ beforeNodes: [widget], afterNodes: [smaller], proposal: { layout: [{ i: 'host', h: 6 }] } }),
+    grant,
+  });
+  assert.equal(grown.ok, true);
+  assert.equal(shrunk.ok, true);
+  if (!grown.ok || !shrunk.ok) return;
+  assert.equal((grown.nodes[0] as typeof widget).h, 14);
+  assert.equal((shrunk.nodes[0] as typeof widget).h, 10);
+});
+
+test('appliedIds only include widgets that actually changed', () => {
+  const other = { ...widget, i: 'cpu', name: 'CPU' };
+  const after = [{ ...widget, name: '服务器总数' }, other];
+  assert.deepEqual(changedAppliedIds([widget, other], after), [{ submittedId: 'host', appliedId: 'host' }]);
 });

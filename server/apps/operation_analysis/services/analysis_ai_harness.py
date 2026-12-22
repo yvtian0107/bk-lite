@@ -93,6 +93,8 @@ SCREEN_LOCKED_MODES = frozenset({"share", "playback"})
 # 失败、跳过、待处理。对照未跑成和采样未改温度另记在 review / temperature，不挡写入。
 REASON_ACTIONS = {
     "write_scope": "retry",
+    "request_stale": "stop",
+    "already_delivered": "stop",
     "intent_blocked": "stop",
     "rpc_failed": "stop",
     "dashboard_missing": "stop",
@@ -194,6 +196,8 @@ _SKIP_NOTICES = {
 
 _NOTICES = {
     "write_scope": "方案超出了本轮授权或与明确要求不符。只提交点名组件和字段，按要求修正后再试。",
+    "request_stale": "这一次请求已经失效，不要再提交旧方案。",
+    "already_delivered": "这一次请求已经送过页面动作，不要再次投递。",
     "intent_blocked": "本轮没有授权修改画布。不要调用方案工具。",
     "rpc_failed": "校验服务未返回有效结果。请稍后重新发起操作。",
     "dashboard_missing": "当前没有可定位的仪表盘，请打开目标仪表盘。",
@@ -260,7 +264,6 @@ _BARE_MEASURE_RE = re.compile(r"数量|总数|计数")
 _MEASURE_QUALIFIER_RE = re.compile(r"未恢复|已恢复|启用|停用|按[\u4e00-\u9fffA-Za-z0-9]{1,12}(?:分组|统计)|最近|今天|本月|本周|新增|净增|增长")
 _CLAUSE_SPLIT_RE = re.compile(r"[、，,]|以及|(?<=[\u4e00-\u9fff])和(?=[\u4e00-\u9fff])")
 _REQUIREMENT_MARK_RE = re.compile(r"总数|数量|分布|趋势|占比|排行|清单|明细")
-_GENERIC_REQUIREMENT_RE = re.compile(r"资源|数据|展示|当前|一个|近一|个月|各|的|了")
 _ENVELOPE_ITEM_RE = ("children", "row", "panels")
 _PAGE_RECEIPTS = frozenset({"applied", "partial", "noop", "refused"})
 
@@ -448,7 +451,6 @@ def resolve_analysis_turn(
         and reply != "invalid"
         and not _opens_new_task(utterance, intent)
         and not same_opening
-        and len(utterance) <= 48
         and ((not affirmation and intent in {"none", "clarify", "revise"}) or (affirmation and reply == "valid" and intent in {"none", "clarify"}))
     )
     if can_continue:
@@ -485,19 +487,6 @@ def scope_utterance(resolved: dict, canvas: dict | None) -> str:
     if stored and not focus:
         return str(resolved.get("delta") or "")
     return str(resolved.get("instruction") or "")
-
-
-def _content_tokens(text: str) -> set[str]:
-    tokens = set()
-    compact = re.sub(r"[\s，。！？、的了]", "", str(text or ""))
-    for index in range(len(compact) - 1):
-        token = compact[index : index + 2]
-        if _GENERIC_REQUIREMENT_RE.fullmatch(token) or _REQUIREMENT_MARK_RE.fullmatch(token):
-            continue
-        if token in {"一个月", "近一", "资源", "数据", "展示", "当前", "各业"}:
-            continue
-        tokens.add(token)
-    return tokens
 
 
 def _widget_body(item: dict) -> dict:
@@ -549,46 +538,6 @@ def _widget_ident(item: dict) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _origin_for(item: dict, origins: list | None) -> dict | None:
-    source = _widget_body(item).get("dataSource") or item.get("dataSource")
-    for origin in origins or []:
-        if isinstance(origin, dict) and str(origin.get("id")) == str(source):
-            return origin
-    return None
-
-
-def _widget_blob(item: dict, origins: list | None) -> str:
-    body = _widget_body(item)
-    parts = [item.get("name"), item.get("title"), body.get("chartType"), item.get("chartType"), item.get("kind"), item.get("type")]
-    for key in ("selectedFields", "fields"):
-        value = body.get(key) if body.get(key) not in (None, "") else item.get(key)
-        if isinstance(value, list):
-            parts.extend(str(entry) for entry in value)
-        elif value not in (None, ""):
-            parts.append(str(value))
-    for key in ("dimensionField", "valueField", "groupField"):
-        value = body.get(key) if body.get(key) not in (None, "") else item.get(key)
-        if value not in (None, ""):
-            parts.append(str(value))
-    origin = _origin_for(item, origins)
-    if origin:
-        parts.extend(origin.get(key) for key in ("name", "sql", "path", "index", "query", "desc", "address") if origin.get(key))
-    return re.sub(r"\s+", "", "".join(str(part) for part in parts if part not in (None, "")))
-
-
-def _widget_addresses(text: str, item: dict, origins: list | None) -> bool:
-    tokens = _content_tokens(text)
-    blob = _widget_blob(item, origins)
-    if tokens:
-        return any(token in blob for token in tokens)
-    chart = str(_widget_body(item).get("chartType") or item.get("chartType") or "")
-    if "分布" in text:
-        return chart in {"pie", "bar", "topN"}
-    if re.search(r"趋势|增长", text):
-        return chart in {"line", "bar"}
-    return _query_bound(item)
-
-
 def _confirmed_candidate(candidate: list | None, receipt: dict | None, confirm_page: bool) -> list:
     items = [item for item in candidate or [] if isinstance(item, dict)]
     if not confirm_page:
@@ -637,8 +586,6 @@ def review_analysis_requirements(
         for item in widgets:
             if data_needed and (_text_or_decor(item) or not _query_bound(item)):
                 continue
-            if not _widget_addresses(text, item, origins):
-                continue
             capable.append(item)
         reason = ""
         if data_needed and not capable:
@@ -655,8 +602,6 @@ def review_analysis_requirements(
             if any(status == "mismatch" for status in statuses):
                 verdict = "unknown"
                 reason = "caliber"
-            elif evidence and any(status == "ok" for status in statuses):
-                verdict = "met"
             elif evidence and any(status == "empty" for status in statuses):
                 verdict = "unknown"
                 reason = "empty"

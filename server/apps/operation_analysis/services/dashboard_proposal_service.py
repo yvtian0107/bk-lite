@@ -3594,6 +3594,9 @@ def _copy_canvas_identity(targets: dict, source: dict) -> None:
     epoch = source.get("sessionEpoch")
     if isinstance(epoch, str) and epoch:
         targets["sessionEpoch"] = epoch
+    request_turn = source.get("requestTurn")
+    if isinstance(request_turn, int) and not isinstance(request_turn, bool):
+        targets["requestTurn"] = request_turn
 
 
 def dashboard_canvas_targets(page_context) -> dict | None:
@@ -4733,10 +4736,6 @@ def user_utterance(message: str) -> str:
     return text
 
 
-def is_widget_removal(message: str) -> bool:
-    return bool(_REMOVE_RE.search(user_utterance(message)))
-
-
 _DEFERRED_RE = re.compile(r"字段|筛选|单位|小数|阈值|精度|换算|值映射")
 _UNSUPPORTED_RE = re.compile(r"分组|刷新周期|刷新间隔|另存|导出|网络拓扑|关联拓扑|场景组件|仪表盘改名|盘名")
 _BUILD_RE = re.compile(r"搭盘|搭一个|搭建|搞一个|帮我.*仪表盘|加一张|加个|再加|新建.*仪表盘|创建.*仪表盘")
@@ -4752,7 +4751,6 @@ _IMPLICIT_WIDGET_GOAL_RE = re.compile(
 _BUILD_NEGATION_RE = re.compile(r"(?:不想|不要|无需|别).{0,6}(?:搭建|创建|新建|新增|增加|生成|制作|配置)")
 _SPLIT_RE = re.compile(r"加一张|加个|再加|搭一个|(?:新建|新增|增加|创建).*仪表盘")
 _EDIT_RE = re.compile(r"改成|改为|换成|调成|调整|改名|标题|布局|每行|一行|宽度|高度|并排|挪到|移到|交换|删除|去掉|移除")
-_REVISE_RE = _EDIT_RE
 _CHART_ALIASES = (
     ("事件时间线", "eventTimeline"),
     ("时间线", "eventTimeline"),
@@ -4773,14 +4771,14 @@ _CHART_ALIASES = (
     ("表格", "table"),
     ("卡片", "cardList"),
 )
-_TITLE_RE = re.compile(r"把(?P<src>.+?)的?(?:标题|名字)(?:改成|改为|换成)(?P<dst>.+)")
-_DESC_RE = re.compile(r"把(?P<src>.+?)的说明(?:改成|改为|换成)(?P<dst>.+)")
-_CHART_RE = re.compile(r"把(?P<src>.+?)(?:改成|换成|改为)(?P<chart>事件时间线|时间线|事件表格|卡片列表|节点关系图|关系拓扑|柱状图|柱状|折线图|折线|饼图|雷达图|雷达|多值指标|多值|单值指标|单值|排行|TopN|表格|卡片)")
-_MOVE_RE = re.compile(r"把(?P<src>.+?)(?:挪到|移到)(?P<place>上面|下面|底部|左边|右边)")
-_SIDE_RE = re.compile(r"把(?P<a>.+?)和(?P<b>.+?)并排")
-_SWAP_RE = re.compile(r"交换(?P<a>.+?)和(?P<b>.+)")
-_WIDTH_ONE_RE = re.compile(r"把(?P<src>.+?)的?宽度(?:改成|改为|为|到)(?P<size>\d+)")
-_HEIGHT_ONE_RE = re.compile(r"把(?P<src>.+?)的?高度(?:改成|改为|为|到)(?P<size>\d+)")
+
+
+def _chart_type_from_text(text: str) -> str:
+    folded = str(text or "")
+    for label, chart_type in _CHART_ALIASES:
+        if label.lower() in folded.lower():
+            return chart_type
+    return ""
 
 
 def _creates_new_dashboard(utterance: str) -> bool:
@@ -4847,174 +4845,3 @@ def preserve_placed_widgets(layout: list[dict]) -> list[dict]:
         else:
             omitted.append(item)
     return fit_layout_to_grid(placed, columns) + omitted
-
-
-def _trim_clause(text: str) -> str:
-    return re.sub(r"(吗|吧|了|啊|呀)+$", "", str(text or "").strip(" ，。！？、"))
-
-
-def _match_widgets(layout: list[dict], needle: str) -> list[dict]:
-    compact_needle = compact_text(_trim_clause(needle))
-    if len(compact_needle) < 1:
-        return []
-    matched = []
-    for item in layout:
-        if not isinstance(item, dict):
-            continue
-        name = compact_text(str(item.get("name") or ""))
-        widget_id = compact_text(str(item.get("i") or ""))
-        if name and (name in compact_needle or compact_needle in name):
-            matched.append(item)
-        elif widget_id and widget_id in compact_needle:
-            matched.append(item)
-    return matched
-
-
-def _one_widget(layout: list[dict], needle: str) -> tuple[dict | None, str]:
-    matched = _match_widgets(layout, needle)
-    if len(matched) == 1:
-        return matched[0], ""
-    if not matched:
-        return None, "没有找到要改的组件，请说出组件标题。"
-    names = "、".join(str(item.get("name") or item.get("i")) for item in matched)
-    return None, f"匹配到多个组件（{names}），请说出完整标题。"
-
-
-def _chart_type_from_text(text: str) -> str:
-    folded = str(text or "")
-    for label, chart_type in _CHART_ALIASES:
-        if label.lower() in folded.lower():
-            return chart_type
-    return ""
-
-
-def _small_positive_int(value: str) -> int | None:
-    text = str(value or "").strip()
-    if text.isdigit():
-        number = int(text)
-        return number if 1 <= number <= 12 else None
-    digits = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-    if text in digits:
-        return digits[text]
-    if text == "十":
-        return 10
-    if text.startswith("十") and text[1:] in digits:
-        return 10 + digits[text[1:]]
-    return None
-
-
-def _apply_uniform_layout(layout: list[dict], message: str) -> list[dict] | None:
-    from apps.operation_analysis.services.dashboard_widget_draft import pack_widgets
-
-    compact = compact_text(user_utterance(message))
-    per_row_match = re.search(r"(?:每行|一行)(?:放|展示|显示|排|摆)?(?P<count>\d{1,2}|[一二两三四五六七八九十]{1,3})(?:个|列)", compact)
-    width_match = re.search(r"宽(?:度)?(?:改为|改成|为|到)?(\d+)", compact)
-    height_match = re.search(r"高(?:度)?(?:改为|改成|为|到)?(\d+)", compact)
-    single_width = _WIDTH_ONE_RE.search(user_utterance(message))
-    single_height = _HEIGHT_ONE_RE.search(user_utterance(message))
-    if single_width and not re.search(r"布局|每行", single_width.group("src")):
-        width_match = None
-    if single_height and not re.search(r"布局|每行", single_height.group("src")):
-        height_match = None
-    per_row = _small_positive_int(per_row_match.group("count")) if per_row_match else None
-    width = int(width_match.group(1)) if width_match else None
-    height = int(height_match.group(1)) if height_match else None
-    if per_row:
-        width = width or max(1, 12 // max(1, per_row))
-    if not width and height is None:
-        return None
-    if width:
-        per = max(1, 12 // max(1, width))
-        packed = pack_widgets(layout, per_row=per)
-        if height is not None:
-            packed = [{**item, "h": height} for item in packed]
-        return packed
-    return [{**item, "h": height} for item in layout]
-
-
-def revise_dashboard_proposal(proposal: dict | None, message: str) -> dict:  # noqa: C901
-    """在当前画布上改标题、说明、布局、图表类型或删除。认不出目标时返回 reply。"""
-    from apps.operation_analysis.services.dashboard_widget_draft import widget_matches_removal
-
-    if not isinstance(proposal, dict):
-        return {"reply": "还看不到当前画布，不能改组件。"}
-    layout = [dict(item) for item in (proposal.get("layout") or []) if isinstance(item, dict)]
-    utterance = user_utterance(message)
-    reply = ""
-    if _REMOVE_RE.search(utterance):
-        matched = [item for item in layout if widget_matches_removal(item, message)]
-        if not matched:
-            return {"reply": "没有找到要去掉的组件，请说出图上的标题。"}
-        if len(matched) > 1:
-            names = "、".join(str(item.get("name") or item.get("i")) for item in matched)
-            return {"reply": f"匹配到多个组件（{names}），请说出完整标题。"}
-        layout = [item for item in layout if item not in matched]
-    title_match = _TITLE_RE.search(utterance)
-    if title_match:
-        widget, reply = _one_widget(layout, title_match.group("src"))
-        if widget:
-            widget["name"] = _trim_clause(title_match.group("dst"))
-    desc_match = _DESC_RE.search(utterance)
-    if desc_match and not reply:
-        widget, reply = _one_widget(layout, desc_match.group("src"))
-        if widget:
-            widget["description"] = _trim_clause(desc_match.group("dst"))
-    chart_match = _CHART_RE.search(utterance)
-    if chart_match and not reply:
-        widget, reply = _one_widget(layout, chart_match.group("src"))
-        chart_type = _chart_type_from_text(chart_match.group("chart"))
-        if widget and chart_type:
-            config = dict(widget.get("valueConfig") or {})
-            config["chartType"] = chart_type
-            widget["valueConfig"] = config
-    for pattern, key in ((_WIDTH_ONE_RE, "w"), (_HEIGHT_ONE_RE, "h")):
-        found = pattern.search(utterance)
-        if not found or reply or re.search(r"布局|每行", found.group("src")):
-            continue
-        widget, reply = _one_widget(layout, found.group("src"))
-        if widget:
-            widget[key] = int(found.group("size"))
-    uniform = None if reply else _apply_uniform_layout(layout, message)
-    if uniform is not None:
-        layout = uniform
-    move_match = _MOVE_RE.search(utterance)
-    if move_match and not reply:
-        widget, reply = _one_widget(layout, move_match.group("src"))
-        if widget:
-            place = move_match.group("place")
-            bottom = max((int(item.get("y") or 0) + int(item.get("h") or 3) for item in layout), default=0)
-            if place in {"下面", "底部"}:
-                widget["y"] = bottom
-                widget["x"] = 0
-            elif place == "上面":
-                widget["y"] = 0
-            elif place == "左边":
-                widget["x"] = 0
-            elif place == "右边":
-                widget["x"] = max(0, 12 - int(widget.get("w") or 4))
-    side_match = _SIDE_RE.search(utterance)
-    if side_match and not reply:
-        left, left_reply = _one_widget(layout, side_match.group("a"))
-        right, right_reply = _one_widget(layout, side_match.group("b"))
-        reply = left_reply or right_reply
-        if left and right:
-            right["x"] = int(left.get("x") or 0) + int(left.get("w") or 4)
-            right["y"] = left.get("y") or 0
-    swap_match = _SWAP_RE.search(utterance)
-    if swap_match and not reply:
-        first, first_reply = _one_widget(layout, swap_match.group("a"))
-        second, second_reply = _one_widget(layout, swap_match.group("b"))
-        reply = first_reply or second_reply
-        if first and second:
-            for key in ("x", "y", "w", "h"):
-                first[key], second[key] = second.get(key), first.get(key)
-    if reply:
-        return {"reply": reply}
-    if layout == [dict(item) for item in (proposal.get("layout") or []) if isinstance(item, dict)] and not _REMOVE_RE.search(utterance):
-        if _REVISE_RE.search(utterance):
-            return {"reply": "没有识别出要改的标题、布局或图表，请说得更具体一些。"}
-    return {
-        "schemaVersion": proposal.get("schemaVersion") or SCHEMA_VERSION,
-        "layout": layout,
-        "filters": proposal.get("filters") or [],
-    }

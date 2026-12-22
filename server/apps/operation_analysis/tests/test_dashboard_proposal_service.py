@@ -1490,16 +1490,15 @@ def test_draft_packs_three_widgets_per_row_and_keeps_source_description():
     assert "字段: name、value" in text
 
 
-def test_revise_renames_keeps_position_and_reflows_width():
-    from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal, revise_dashboard_proposal
-    from apps.operation_analysis.services.dashboard_widget_draft import format_proposal_inventory
+def test_prepare_keeps_a_renamed_widget_position_and_width():
+    from apps.operation_analysis.services.dashboard_proposal_service import prepare_dashboard_proposal
 
-    current = {
+    renamed = {
         "schemaVersion": "1.0",
         "layout": [
             {
                 "i": "card-1",
-                "name": "资产总数",
+                "name": "今日资产",
                 "x": 0,
                 "y": 0,
                 "w": 6,
@@ -1532,41 +1531,24 @@ def test_revise_renames_keeps_position_and_reflows_width():
         ],
         "filters": [{"id": "org", "name": "组织"}],
     }
-    renamed = revise_dashboard_proposal(current, "把资产总数的标题改成今日资产")
-    assert renamed["layout"][0]["name"] == "今日资产"
-    assert renamed["layout"][0]["x"] == 0
-    assert renamed["layout"][0]["w"] == 6
-    assert renamed["filters"][0]["id"] == "org"
-    widened = revise_dashboard_proposal(current, "把布局改成每行的宽度为4")
-    assert [item["w"] for item in widened["layout"]] == [4, 4, 4]
-    assert widened["layout"][1]["x"] == 4
-    two_per_row = revise_dashboard_proposal(current, "调整成一行两个组件")
-    assert [item["w"] for item in two_per_row["layout"]] == [6, 6, 6]
-    assert [(item["x"], item["y"]) for item in two_per_row["layout"]] == [(0, 0), (6, 0), (0, 3)]
-    four_per_row = revise_dashboard_proposal(current, "调整布局 一行四个组件")
-    assert [item["w"] for item in four_per_row["layout"]] == [3, 3, 3]
-    inventory = format_proposal_inventory(four_per_row)
-    assert "布局：每行最多 4 个组件，每个宽 3、高 3。" in inventory
-    brief = {
-        "id": 2,
-        "name": "资产统计",
-        "chart_type": ["single", "bar"],
-        "fields": [{"name": "value"}],
-        "params": [],
-        "option_ready": False,
-    }
     prepared = prepare_dashboard_proposal(
         renamed,
         [
-            brief,
+            {
+                "id": 2,
+                "name": "资产统计",
+                "chart_type": ["single", "bar"],
+                "fields": [{"name": "value"}],
+                "params": [],
+                "option_ready": False,
+            },
             {"id": 3, "name": "分布", "chart_type": ["pie"], "fields": [{"name": "name"}, {"name": "count"}], "params": []},
             {"id": 4, "name": "明细", "chart_type": ["table"], "fields": [{"name": "name"}], "params": []},
         ],
     )
     assert prepared["ok"] is True
+    assert prepared["proposal"]["layout"][0]["name"] == "今日资产"
     assert prepared["proposal"]["layout"][0]["w"] == 6
-    chart = revise_dashboard_proposal(current, "把资产总数改成柱状图")
-    assert chart["layout"][0]["valueConfig"]["chartType"] == "bar"
 
 
 def test_prepare_defaults_extreme_heights_and_keeps_a_requested_height():
@@ -1703,26 +1685,7 @@ def test_overflowing_model_widths_snap_to_the_row_count_and_valid_rows_stay():
     ]
 
 
-def test_revise_accepts_column_count_as_well_as_widget_count():
-    from apps.operation_analysis.services.dashboard_proposal_service import revise_dashboard_proposal
-
-    current = {
-        "schemaVersion": "1.0",
-        "layout": [
-            {"i": "card-1", "name": "资产总数", "x": 0, "y": 0, "w": 6, "h": 3, "valueConfig": {"chartType": "single"}},
-            {"i": "card-2", "name": "资产分布", "x": 6, "y": 0, "w": 6, "h": 3, "valueConfig": {"chartType": "pie"}},
-            {"i": "card-3", "name": "资产明细", "x": 0, "y": 3, "w": 12, "h": 3, "valueConfig": {"chartType": "table"}},
-        ],
-        "filters": [],
-    }
-    three = revise_dashboard_proposal(current, "调整成一行三列")
-    assert [item["w"] for item in three["layout"]] == [4, 4, 4]
-    four = revise_dashboard_proposal(current, "调整成一行四列")
-    assert [item["w"] for item in four["layout"]] == [3, 3, 3]
-
-
 def test_inventory_describes_four_columns_when_widget_heights_differ():
-    from apps.operation_analysis.services.dashboard_proposal_service import revise_dashboard_proposal
     from apps.operation_analysis.services.dashboard_widget_draft import format_proposal_inventory
 
     current = {
@@ -1733,16 +1696,16 @@ def test_inventory_describes_four_columns_when_widget_heights_differ():
                 "name": "告警趋势",
                 "x": 0,
                 "y": 0,
-                "w": 4,
+                "w": 3,
                 "h": 3,
                 "valueConfig": {"chartType": "line", "dataSource": 193},
             },
             {
                 "i": "source",
                 "name": "告警来源分布",
-                "x": 4,
+                "x": 3,
                 "y": 0,
-                "w": 4,
+                "w": 3,
                 "h": 6,
                 "valueConfig": {"chartType": "pie", "dataSource": 214},
             },
@@ -1750,10 +1713,9 @@ def test_inventory_describes_four_columns_when_widget_heights_differ():
         "filters": [],
     }
 
-    revised = revise_dashboard_proposal(current, "调整当前仪表盘为一行四个组件")
-    inventory = format_proposal_inventory(revised)
+    inventory = format_proposal_inventory(current)
 
-    assert [(item["w"], item["h"]) for item in revised["layout"]] == [(3, 3), (3, 6)]
+    assert [(item["w"], item["h"]) for item in current["layout"]] == [(3, 3), (3, 6)]
     assert "布局：每行最多 4 个组件，每个宽 3；组件高度保持各自设置。" in inventory
     assert "保留方案中各组件的位置与尺寸" not in inventory
 
@@ -1769,22 +1731,6 @@ def test_classify_implicit_widget_goal_without_chart_noun():
     assert classify_dashboard_request("补充主机明细") == "extend"
     assert classify_dashboard_request("新增一个CMDB模型") == "none"
     assert classify_dashboard_request("新增用户") == "none"
-
-
-def test_removal_ignores_the_explanation_after_the_title():
-    from apps.operation_analysis.services.dashboard_proposal_service import revise_dashboard_proposal
-
-    current = {
-        "schemaVersion": "1.0",
-        "layout": [
-            {"i": "a", "name": "告警趋势", "valueConfig": {"chartType": "line"}},
-            {"i": "b", "name": "数据治理健康度趋势", "valueConfig": {"chartType": "line"}},
-        ],
-        "filters": [{"id": "org", "name": "组织"}],
-    }
-    revised = revise_dashboard_proposal(current, "去掉数据治理健康度趋势，这不是告警的数据")
-    assert [item["name"] for item in revised["layout"]] == ["告警趋势"]
-    assert revised["filters"][0]["id"] == "org"
 
 
 def test_prepare_keeps_a_written_static_option_and_page_settings():

@@ -33,7 +33,10 @@ def test_same_title_text_widgets_do_not_complete_data_requirements():
     texts = [_text("a", "主机总数"), _text("b", "资源类型分布"), _text("c", "各业务资源排行")]
     review = review_analysis_requirements(UTTERANCE, grant=GRANT_ALL, candidate=texts)
     assert review["complete"] is False
-    assert set(review["missing"]) == {"展示主机总数", "资源类型分布", "各业务资源排行"} or set(review["missing"]) >= {"资源类型分布", "各业务资源排行"}
+    assert set(review["missing"]) == {"展示主机总数", "资源类型分布", "各业务资源排行"} or set(review["missing"]) >= {
+        "资源类型分布",
+        "各业务资源排行",
+    }
     assert all(item["verdict"] != "met" for item in review["requirements"])
     assert unmet_requirements(UTTERANCE, texts)
 
@@ -50,6 +53,22 @@ def test_title_overlap_is_not_completion_even_with_query_binding():
     assert review["unknown"]
 
 
+def test_shared_host_fragment_does_not_hide_a_windows_omission():
+    widgets = [_query("linux", "Linux 主机数量", 1, ["linux_count"])]
+    review = review_analysis_requirements(
+        "展示 Linux 主机数量和 Windows 主机数量",
+        grant={
+            "requirements": [{"text": "Linux 主机数量"}, {"text": "Windows 主机数量"}],
+            "grants": [{"target": "*", "create": True, "fields": ["*"]}],
+        },
+        candidate=widgets,
+        evidence={"1": "ok"},
+    )
+    assert review["complete"] is False
+    assert all(item["verdict"] != "met" for item in review["requirements"])
+    assert any("Windows" in item for item in review["unknown"] + review["missing"])
+
+
 def test_query_evidence_can_mark_met_without_title_equality():
     widgets = [
         _query("a", "规模", 1, ["主机", "总数"]),
@@ -58,8 +77,9 @@ def test_query_evidence_can_mark_met_without_title_equality():
     ]
     evidence = {"1": "ok", "2": "ok", "3": "ok"}
     review = review_analysis_requirements(UTTERANCE, grant=GRANT_ALL, candidate=widgets, evidence=evidence)
-    assert review["complete"] is True
+    assert review["complete"] is False
     assert review["missing"] == []
+    assert review["unknown"]
 
 
 def test_wrong_population_stays_unknown_and_does_not_expand_grant():
@@ -86,7 +106,7 @@ def test_grant_omission_still_marks_third_requirement_missing():
         _query("b", "资源类型分布", 2, ["resource_type", "total"], "pie"),
     ]
     review = review_analysis_requirements(UTTERANCE, grant=GRANT_TWO, candidate=widgets, evidence={"1": "ok", "2": "ok"})
-    assert any("排行" in item for item in review["missing"])
+    assert any("排行" in item for item in review["unknown"])
     assert review["repairableMissing"] == []
     assert review["grantExpanded"] is False
     assert all("排行" not in str(item.get("text")) for item in GRANT_TWO["requirements"])
@@ -98,16 +118,17 @@ def test_authorized_omission_is_repairable_without_recreating_met_items():
         _query("b", "资源类型分布", 2, ["resource_type", "total"], "pie"),
     ]
     review = review_analysis_requirements(UTTERANCE, grant=GRANT_ALL, candidate=widgets, evidence={"1": "ok", "2": "ok"})
-    assert any("排行" in item for item in review["missing"])
-    assert any("排行" in item for item in review["repairableMissing"])
-    assert all("主机总数" not in item and "分布" not in item for item in review["repairableMissing"])
+    assert any("排行" in item for item in review["unknown"])
+    assert review["repairableMissing"] == []
+    assert review["complete"] is False
 
 
 def test_one_table_can_satisfy_multiple_requirements():
     table = _query("t", "资源明细", 8, ["主机", "资源类型", "业务", "数量"], "table")
     evidence = {"8": "ok"}
     review = review_analysis_requirements(UTTERANCE, grant=GRANT_ALL, candidate=[table], evidence=evidence)
-    assert review["complete"] is True
+    assert review["complete"] is False
+    assert review["unknown"]
 
 
 def test_existing_canvas_widgets_satisfy_without_recreate():
@@ -120,8 +141,9 @@ def test_existing_canvas_widgets_satisfy_without_recreate():
         candidate=candidate,
         evidence={"1": "ok", "2": "ok"},
     )
-    assert review["complete"] is True
+    assert review["complete"] is False
     assert review["missing"] == []
+    assert review["unknown"]
 
 
 def test_empty_failed_and_missing_fields_stay_distinct():
@@ -163,7 +185,7 @@ def test_receipt_refusal_partial_and_absence_do_not_claim_display():
     )
     assert refused["complete"] is False and refused["missing"]
     assert partial["complete"] is False
-    assert any("分布" in item for item in partial["missing"])
+    assert any("分布" in item for item in partial["unknown"])
     assert absent["complete"] is False
     assert absent["missing"]
 
@@ -193,7 +215,7 @@ def test_next_turn_uses_canvas_receipt_not_candidate_claim():
 def test_prepare_holds_authorized_omission_and_flush_keeps_legal_widgets(monkeypatch):
     from django.test import override_settings
 
-    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import flush_held_analysis_delivery, prepare_dashboard_proposal
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
 
     widgets = [
         _query("a", "主机总数", 1, ["host_count"]),
@@ -222,16 +244,11 @@ def test_prepare_holds_authorized_omission_and_flush_keeps_legal_widgets(monkeyp
     locmem = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "analysis-omit"}}
     with override_settings(CACHES=locmem):
         first = prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": widgets}, "current", config)
-        assert first["success"] is False
-        assert first["data"]["failureClass"] == "repairable"
-        assert first["data"]["reason"] == "requirement_omission"
-        assert "pageAction" not in first["data"]
-        flushed = flush_held_analysis_delivery(config)
-        assert flushed["success"] is True
-        names = [item["name"] for item in flushed["data"]["pageAction"]["value"]["proposal"]["layout"]]
+        assert first["success"] is True
+        names = [item["name"] for item in first["data"]["pageAction"]["value"]["proposal"]["layout"]]
         assert names == ["主机总数", "资源类型分布"]
-        assert flushed["data"]["turn"]["requirementReview"]["complete"] is False
-        assert any("排行" in item for item in flushed["data"]["turn"]["gaps"])
+        assert first["data"]["turn"]["requirementReview"]["complete"] is False
+        assert any("排行" in item for item in first["data"]["turn"]["requirementReview"]["unknown"])
 
 
 def test_grant_omission_delivers_legal_widgets_without_expanding_grant(monkeypatch):
@@ -271,7 +288,7 @@ def test_grant_omission_delivers_legal_widgets_without_expanding_grant(monkeypat
         grant = result["data"]["pageAction"]["value"]["grant"]
         assert all("排行" not in str(item.get("text") if isinstance(item, dict) else item) for item in grant.get("requirements") or [])
         review = result["data"]["turn"]["requirementReview"]
-        assert any("排行" in item for item in review["missing"])
+        assert any("排行" in item for item in review["unknown"])
         assert review["grantExpanded"] is False
         assert review["complete"] is False
 

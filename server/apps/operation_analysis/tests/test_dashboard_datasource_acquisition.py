@@ -1005,6 +1005,36 @@ def test_cancel_or_save_failure_does_not_bind_the_widget(actor):
     assert replay["action"] != "saved"
     assert DataSourceAPIModel.objects.count() == 0
 
+
+@pytest.mark.django_db
+def test_cancelling_a_canvas_datasource_task_clears_the_origin_goal(actor):
+    intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
+    staged = _resolve(
+        actor,
+        "给当前仪表盘新建数据源并做成图表",
+        intent,
+        canvas_id="7",
+        surface="dashboard",
+        task_seq=3,
+    )
+    assert staged["goal"]
+    assert staged["canvasId"] == "7"
+    assert staged["taskSeq"] == 3
+    cancelled = _resolve(
+        actor,
+        "取消",
+        intent,
+        staged["ledger"],
+        canvas_id="7",
+        surface="dashboard",
+        task_seq=3,
+    )
+    assert cancelled["action"] == "cancelled"
+    assert cancelled["goal"] == ""
+    assert cancelled["surface"] == ""
+    assert cancelled["canvasId"] == ""
+    assert cancelled["taskSeq"] is None
+
     actor.is_superuser = False
     actor.permission = {}
     denied_stage = _resolve(actor, "再新建一次数据源", intent)

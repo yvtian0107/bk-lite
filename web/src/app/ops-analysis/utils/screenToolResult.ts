@@ -26,6 +26,7 @@ export interface ScreenApplyAction {
   skips?: ProposalSkip[];
   taskSeq?: number;
   proposalId?: string;
+  requestTurn?: number;
   baseRevision?: number;
   sessionEpoch?: string;
   grant?: CanvasWriteGrant;
@@ -84,6 +85,7 @@ export const readScreenApplyAction = (content: string): ScreenApplyAction | null
     ...(skips?.length ? { skips } : {}),
     ...(typeof value.taskSeq === 'number' ? { taskSeq: value.taskSeq } : {}),
     ...(typeof value.proposalId === 'string' ? { proposalId: value.proposalId } : {}),
+    ...(typeof value.requestTurn === 'number' ? { requestTurn: value.requestTurn } : {}),
     ...(typeof value.baseRevision === 'number' ? { baseRevision: value.baseRevision } : {}),
     ...(typeof value.sessionEpoch === 'string' ? { sessionEpoch: value.sessionEpoch } : {}),
     ...(readCanvasWriteGrant(value.grant) ? { grant: readCanvasWriteGrant(value.grant)! } : {}),

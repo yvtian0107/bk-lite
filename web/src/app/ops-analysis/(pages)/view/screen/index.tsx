@@ -28,8 +28,8 @@ import { diffScreenWrite } from "@/app/ops-analysis/utils/screenWriteDiff";
 import { SCREEN_APPLY_TOOL, readScreenApplyAction } from "@/app/ops-analysis/utils/screenToolResult";
 import { proposalSkipMessageParts } from "@/app/ops-analysis/utils/proposalSkipNotice";
 import { createCanvasWrites, presentAnalysisTurn } from "@/app/ops-analysis/utils/analysisTurnNotice";
-import { createCanvasIdentity, currentAnalysisTurn } from "@/app/ops-analysis/utils/analysisWriteIdentity";
-import { diffCanvasWrite } from "@/app/ops-analysis/utils/canvasWriteDiff";
+import { createCanvasIdentity } from "@/app/ops-analysis/utils/analysisWriteIdentity";
+import { changedAppliedIds, diffCanvasWrite } from "@/app/ops-analysis/utils/canvasWriteDiff";
 import { restoreCanvasByGrant } from "@/app/ops-analysis/utils/canvasWriteGrant";
 import { useScreenApi } from "@/app/ops-analysis/api/screen";
 import { readPlaybackInitialDetail, usePlaybackInitialDetail } from "@/app/ops-analysis/context/playbackInitialDetail";
@@ -1210,10 +1210,9 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         if (text) message.warning(text);
       });
       if (!action) return;
-      const startedTurn = currentAnalysisTurn();
       const identity = canvasIdentityRef.current.readIdentity(action as unknown as Record<string, unknown>);
       const write = canvasWrites.begin(current.screenId, presentation.proposalId);
-      if (!presentation.write || loading || !canvasIdentityRef.current.accept(identity, startedTurn)) {
+      if (!presentation.write || loading || !canvasIdentityRef.current.accept(identity)) {
         write.finish("refused");
         return;
       }
@@ -1252,6 +1251,10 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         beforeFilterValues: current.filterValues,
         afterFilterValues: accepted.changed ? (accepted.filterValues ?? current.filterValues) : current.filterValues,
         proposal: action.proposal,
+        beforeViewport: (current.editMode ? current.draftViewSets : current.viewSets).viewport,
+        afterViewport: accepted.changed ? accepted.session.document.viewSets.viewport : (current.editMode ? current.draftViewSets : current.viewSets).viewport,
+        beforeDecorations: (current.editMode ? current.draftViewSets : current.viewSets).decorations,
+        afterDecorations: accepted.changed ? accepted.session.document.viewSets.decorations : (current.editMode ? current.draftViewSets : current.viewSets).decorations,
       });
       if (!action.grant) {
         write.finish("refused");
@@ -1323,9 +1326,7 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
       write.finish(
         skips.length || corrections.length ? "partial" : "applied",
         corrections,
-        (accepted.session.document.viewSets?.items || [])
-          .filter((item) => item && item.id)
-          .map((item) => ({ submittedId: String(item.id), appliedId: String(item.id) })),
+        changedAppliedIds(beforeItems, grantedItems),
       );
       if (skips.length) message.warning(t("dashboard.aiTurnPartial"));
       else message.success(t("opsAnalysis.screen.aiApplySuccess"));
@@ -1353,6 +1354,7 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         lastWrite: canvasWrites.read(selectedScreen.data_id),
         canvasRevision: canvasIdentity.snapshot().canvasRevision,
         sessionEpoch: canvasIdentity.snapshot().sessionEpoch,
+        requestTurn: canvasIdentity.snapshot().requestTurn,
         name: selectedScreen.name,
         mode,
         viewSets: activeViewSets,

@@ -24,6 +24,7 @@ _PROPERTY_REMOVE_RE = re.compile(r"(?:去掉|删除|删掉|移除|去除).{0,16}
 _CLAUSE_SPLIT_RE = re.compile(r"[，,；;。\n]")
 _JSON_RE = re.compile(r"\{.*\}", re.S)
 _VALUE_FIELD_HINTS = frozenset({"h", "w", "x", "y", "name", "title", "limit", "model", "color"})
+_LAYOUT_VALUE_FIELDS = frozenset({"h", "w", "x", "y", "name", "title", "color", "chartType", "dataSource"})
 
 
 def field_classes(surface: str) -> dict[str, frozenset[str]]:
@@ -32,10 +33,6 @@ def field_classes(surface: str) -> dict[str, frozenset[str]]:
 
 def binding_fields(surface: str) -> frozenset[str]:
     return field_classes(surface)["binding"]
-
-
-def _refused(field: str, reason: str = "write_scope") -> dict:
-    return {"ok": False, "reason": reason, "pending": [{"fields": [field]}]}
 
 
 def _ident(item: dict) -> str:
@@ -165,6 +162,7 @@ def normalize_grant(raw: Any) -> dict | None:
             }
         )
     exclude = [item.strip() for item in raw.get("exclude") or [] if isinstance(item, str) and item.strip()]
+    keep = [item.strip() for item in raw.get("keep") or [] if isinstance(item, str) and item.strip()]
     values = _normalize_values(raw.get("values") if isinstance(raw.get("values"), dict) else {})
     requirements = []
     for item in raw.get("requirements") or []:
@@ -172,9 +170,9 @@ def normalize_grant(raw: Any) -> dict | None:
             requirements.append({"id": str(item.get("id") or f"r{len(requirements) + 1}"), "text": str(item["text"]).strip()})
         elif isinstance(item, str) and item.strip():
             requirements.append({"id": f"r{len(requirements) + 1}", "text": item.strip()})
-    if not grants and not exclude and not requirements:
+    if not grants and not exclude and not keep and not requirements:
         return None
-    return {"grants": grants, "exclude": exclude, "values": values, "requirements": requirements}
+    return {"grants": grants, "exclude": exclude, "keep": keep, "values": values, "requirements": requirements}
 
 
 def _normalize_values(raw: dict) -> dict:
@@ -219,14 +217,24 @@ def _grant_for(grant: dict, ident: str, canvas: dict | None, surface: str, *, ex
     return {"fields": list(dict.fromkeys(fields)), "create": create, "delete": delete}
 
 
-def _excluded(grant: dict, ident: str, canvas: dict | None, surface: str, utterance: str) -> bool:
-    blocked = set(independent_keep_ids(utterance, canvas, surface))
-    for token in grant.get("exclude") or []:
+def _resolved_ids(tokens, canvas: dict | None, surface: str, ident: str) -> set[str]:
+    found = set()
+    for token in tokens or []:
         resolved = resolve_target(token, canvas, surface) or (token if token == ident else None)
         if resolved:
-            blocked.add(resolved)
+            found.add(resolved)
         elif token == ident:
-            blocked.add(ident)
+            found.add(ident)
+    return found
+
+
+def _excluded(grant: dict, ident: str, canvas: dict | None, surface: str) -> bool:
+    return ident in _resolved_ids(grant.get("exclude") or [], canvas, surface, ident)
+
+
+def _kept(grant: dict, ident: str, canvas: dict | None, surface: str, utterance: str) -> bool:
+    blocked = set(independent_keep_ids(utterance, canvas, surface))
+    blocked.update(_resolved_ids(grant.get("keep") or [], canvas, surface, ident))
     return ident in blocked
 
 
@@ -252,19 +260,40 @@ def _allowed_param_names(entry: dict | None, values: dict) -> set[str] | None:
         for field in entry["fields"]:
             if field.startswith("dataSourceParams.") and field != "dataSourceParams":
                 names.add(field.split(".", 1)[1])
-    layout_fields = {"h", "w", "x", "y", "name", "title", "color"}
-    for key, value in values.items():
+    for key in values:
         if key.startswith("dataSourceParams."):
             names.add(key.split(".", 1)[1])
-        elif key not in layout_fields and not (isinstance(value, dict) and "compare" in value and key in layout_fields):
-            if key not in layout_fields:
-                names.add(key)
-    return names or None
+        elif key not in _LAYOUT_VALUE_FIELDS:
+            names.add(key)
+    if names:
+        return names
+    if entry and ("*" in entry["fields"] or "dataSourceParams" in entry["fields"]):
+        return None
+    return None
 
 
-def _merge_params(submitted, stored, entry: dict | None, values: dict) -> list:
+def _source_id(config: dict | None, stored: dict | None = None):
+    if isinstance(config, dict) and config.get("dataSource") not in (None, ""):
+        return config.get("dataSource")
+    if isinstance(stored, dict):
+        nested = stored.get("valueConfig") if isinstance(stored.get("valueConfig"), dict) else {}
+        value = nested.get("dataSource", stored.get("dataSource"))
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _merge_params(submitted, stored, entry: dict | None, values: dict, *, source_changed: bool = False) -> list:
+    incoming = [dict(item) for item in submitted or [] if isinstance(item, dict)]
+    if source_changed:
+        kept = []
+        for item in incoming:
+            name = _param_name(item)
+            if not name:
+                continue
+            kept.append(item)
+        return kept
     baseline = [dict(item) for item in stored or [] if isinstance(item, dict)]
-    incoming = [item for item in submitted or [] if isinstance(item, dict)]
     allowed = _allowed_param_names(entry, values)
     by_name = {_param_name(item): dict(item) for item in baseline if _param_name(item)}
     order = [_param_name(item) for item in baseline if _param_name(item)]
@@ -298,13 +327,26 @@ def _current_value(stored: dict, field: str):
     return stored.get(field)
 
 
+def _as_number(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return float(value) if "." in value else int(value)
+        except ValueError:
+            return None
+    return None
+
+
 def _value_ok(expected, before, after) -> bool:
     if isinstance(expected, dict) and expected.get("compare") in {"gt", "lt"}:
-        if not isinstance(before, (int, float)) or isinstance(before, bool):
+        left = _as_number(before)
+        right = _as_number(after)
+        if left is None or right is None:
             return False
-        if not isinstance(after, (int, float)) or isinstance(after, bool):
-            return False
-        return after > before if expected["compare"] == "gt" else after < before
+        return right > left if expected["compare"] == "gt" else right < left
     return after == expected
 
 
@@ -320,21 +362,38 @@ def _item_values(grant: dict, ident: str) -> dict:
 def _strip_config(config: dict, stored: dict, entry: dict | None, values: dict, surface: str) -> dict:
     kept = {}
     stored_config = stored.get("valueConfig") if isinstance(stored.get("valueConfig"), dict) else {}
+    stored_source = _source_id(stored_config, stored)
+    incoming_source = _source_id(config, None)
+    source_changed = incoming_source is not None and stored_source is not None and incoming_source != stored_source
+    source_allowed = _allows(entry, "dataSource") or _allows(entry, "valueConfig.dataSource")
     for key, value in config.items():
         field = key
         before = stored_config.get(key, stored.get(key))
         if before == value:
             kept[key] = value
             continue
-        if not _allows(entry, field) and not _allows(entry, f"valueConfig.{field}"):
+        if key != "dataSourceParams" and not _allows(entry, field) and not _allows(entry, f"valueConfig.{field}"):
             continue
         if key == "dataSourceParams":
-            kept[key] = _merge_params(value, stored_config.get("dataSourceParams") or stored.get("dataSourceParams"), entry, values)
+            if source_changed and source_allowed:
+                kept[key] = _merge_params(value, [], entry, values, source_changed=True)
+                continue
+            if not _allows(entry, field) and not _allows(entry, f"valueConfig.{field}"):
+                continue
+            kept[key] = _merge_params(
+                value,
+                stored_config.get("dataSourceParams") or stored.get("dataSourceParams"),
+                entry,
+                values,
+            )
             continue
         expected = values.get(field, values.get(f"valueConfig.{field}"))
         if expected is not None and not _value_ok(expected, before, value):
             continue
         kept[key] = value
+    if source_changed and source_allowed:
+        incoming_params = config.get("dataSourceParams") if "dataSourceParams" in config else []
+        kept["dataSourceParams"] = _merge_params(incoming_params, [], entry, values, source_changed=True)
     return kept
 
 
@@ -342,7 +401,12 @@ def _grant_removed_item(item, ident, grant, canvas, surface, utterance, next_ite
     target = ident or resolve_target(_name(item), canvas, surface)
     entry = _grant_for(grant, target or "", canvas, surface, existing=True) if target else None
     blocked = (
-        not target or _excluded(grant, target, canvas, surface, utterance) or property_only_removal(utterance) or not entry or not entry["delete"]
+        not target
+        or _excluded(grant, target, canvas, surface)
+        or _kept(grant, target, canvas, surface, utterance)
+        or property_only_removal(utterance)
+        or not entry
+        or not entry["delete"]
     )
     if blocked:
         stripped.append({"i": target or ident, "field": "removed"})
@@ -406,7 +470,13 @@ def _grant_groups(groups_in, grant, canvas, surface, utterance, stripped) -> lis
         ident = _ident(item)
         if item.get("removed") is True:
             entry = _grant_for(grant, ident, canvas, surface, existing=True)
-            if not ident or _excluded(grant, ident, canvas, surface, utterance) or not entry or not entry["delete"]:
+            if (
+                not ident
+                or _excluded(grant, ident, canvas, surface)
+                or _kept(grant, ident, canvas, surface, utterance)
+                or not entry
+                or not entry["delete"]
+            ):
                 stripped.append({"i": ident, "field": "removed"})
                 continue
         groups.append(item)
@@ -434,8 +504,8 @@ def apply_write_grant(
     canvas: dict | None,
     utterance: str,
 ) -> dict:
-    """按授权剔除未授权变化。合法展示修改保留，排除对象和明确保留对象不改。"""
-    grant = normalize_grant(grant) or {"grants": [], "exclude": [], "values": {}, "requirements": []}
+    """按授权剔除未授权变化。exclude 禁止改属性，keep 只禁止删除。"""
+    grant = normalize_grant(grant) or {"grants": [], "exclude": [], "keep": [], "values": {}, "requirements": []}
     key = "items" if surface == "screen" else "layout"
     stored_items = {_ident(item): item for item in canvas_objects(canvas, surface)}
     next_items = []
@@ -453,7 +523,7 @@ def apply_write_grant(
         if current is None:
             _grant_created_item(item, ident, grant, canvas, surface, next_items, stripped)
             continue
-        if _excluded(grant, ident, canvas, surface, utterance):
+        if _excluded(grant, ident, canvas, surface):
             stripped.append({"i": ident, "field": "exclude"})
             continue
         written = _grant_existing_item(item, ident, current, grant, canvas, surface, stripped)
@@ -482,13 +552,14 @@ def bind_grant_targets(grant: dict, canvas: dict | None, surface: str, utterance
             target = resolve_target(target, canvas, surface) or target
         bound.append({**item, "target": target})
     exclude = [resolve_target(token, canvas, surface) or token for token in grant.get("exclude") or []]
+    keep = [resolve_target(token, canvas, surface) or token for token in grant.get("keep") or []]
     for ident in independent_keep_ids(utterance, canvas, surface):
-        if ident not in exclude:
-            exclude.append(ident)
+        if ident not in keep:
+            keep.append(ident)
     values = {}
     for key, value in (grant.get("values") or {}).items():
         values[resolve_target(str(key), canvas, surface) or key] = value
-    return {**grant, "grants": bound, "exclude": exclude, "values": values}
+    return {**grant, "grants": bound, "exclude": exclude, "keep": keep, "values": values}
 
 
 def grant_has_writes(proposal: dict, surface: str) -> bool:
@@ -497,7 +568,9 @@ def grant_has_writes(proposal: dict, surface: str) -> bool:
         return True
     if surface != "screen" and any(isinstance(item, dict) for item in proposal.get("groups") or []):
         return True
-    return any(field in proposal for field in ("filters", "filterValues", "refreshInterval", "viewport", "decorations"))
+    return any(
+        field in proposal for field in ("filters", "filterValues", "refreshInterval", "otherConfig", "viewport", "decorations", "name", "description")
+    )
 
 
 def canvas_brief(canvas: dict | None, surface: str) -> list[dict]:
@@ -514,10 +587,10 @@ def grant_prompt(utterance: str, canvas: dict | None, surface: str, pending: lis
     classes = field_classes(surface)
     return (
         "根据用户原话和当前画布对象，给出本轮允许的操作授权。不要假设即将提交的方案，也不要读取方案。\n"
-        "只输出 JSON，字段为 grants、exclude、values、requirements。\n"
+        "只输出 JSON，字段为 grants、exclude、keep、values、requirements。\n"
         'grants 每项含 target（组件编号）、fields（允许改的字段，全部可写时用 ["*"]）、'
         "新建时 create 为 true，删除时 delete 为 true。\n"
-        'exclude 是不能改动的对象编号。values 按对象编号书写，例如 {"cpu": {"h": 20}} 或 {"cpu": {"h": {"compare": "gt"}}}。\n'
+        'exclude 是不能改任何属性的对象编号。keep 是不能删除但仍可改已授权属性的对象编号。values 按对象编号书写，例如 {"cpu": {"h": 20}} 或 {"cpu": {"h": {"compare": "gt"}}}。\n'
         "requirements 列出用户要完成的业务需求。\n"
         "用户没指定图表或布局时，开放搭建或整理可以授权相应展示字段，不要因为没说字段名就收成空授权。\n"
         "绑定类字段只有用户要求改数据、筛选或口径时才授权。\n"
