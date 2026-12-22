@@ -175,6 +175,13 @@ def test_illegal_envelope_is_rejected_before_business_logic():
     assert screen["reason"] == "schema"
     assert "children" in screen["fields"] or "type" in screen["fields"]
     assert validate_proposal_envelope({"schemaVersion": "1.0", "layout": [{"i": "a", "h": 4}]}, "dashboard") is None
+    assert (
+        validate_proposal_envelope(
+            {"schemaVersion": "1.0", "layout": [{"i": "a", "h": 4}], "taskSeq": 1, "proposalId": "p", "baseRevision": 0, "sessionEpoch": "e1"},
+            "dashboard",
+        )
+        is None
+    )
 
 
 def test_identity_delta_passes_and_locked_dashboard_does_not():
@@ -253,6 +260,12 @@ def test_turn_cache_failure_keeps_the_call_and_omits_the_error_text(monkeypatch,
             raise RuntimeError(secret)
 
         def set(self, key, value, timeout=None):
+            raise RuntimeError(secret)
+
+        def add(self, key, value, timeout=None):
+            raise RuntimeError(secret)
+
+        def delete(self, key):
             raise RuntimeError(secret)
 
     monkeypatch.setattr("django.core.cache.cache", BrokenCache())

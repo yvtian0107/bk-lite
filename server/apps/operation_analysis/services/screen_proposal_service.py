@@ -123,6 +123,14 @@ def screen_canvas_from_page_context(page_context) -> dict | None:
         if compact_item:
             items.append(compact_item)
     canvas = {"screenId": screen_id, "mode": mode, "items": items}
+    identity_source = compact if isinstance(compact, dict) and str(compact.get("screenId")) == str(screen_id) else source
+    if isinstance(identity_source, dict):
+        revision = identity_source.get("canvasRevision")
+        if isinstance(revision, int) and not isinstance(revision, bool):
+            canvas["canvasRevision"] = revision
+        epoch = identity_source.get("sessionEpoch")
+        if isinstance(epoch, str) and epoch:
+            canvas["sessionEpoch"] = epoch
     if isinstance(compact, dict) and str(compact.get("screenId")) == str(screen_id) and isinstance(compact.get("lastWrite"), dict):
         canvas["lastWrite"] = compact["lastWrite"]
     selected = compact.get("selectedItemId") if isinstance(compact, dict) else None
@@ -285,6 +293,10 @@ def _dashboard_widget(stored: dict | None, ident: str) -> dict | None:
     params = stored.get("params")
     if isinstance(params, list) and params:
         widget["params"] = params
+    for key in ("dimensionField", "valueField", "selectedFields"):
+        value = stored.get(key) if stored.get(key) not in (None, "", []) else config.get(key)
+        if value not in (None, "", []):
+            widget[key] = value
     if config:
         widget["valueConfig"] = config
     return widget

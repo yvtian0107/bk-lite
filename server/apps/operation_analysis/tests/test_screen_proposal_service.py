@@ -540,7 +540,7 @@ def test_bare_frame_survives_preparation_when_data_is_unchanged():
 
 
 def test_new_title_frame_is_not_a_decoration_title_or_a_phrase_grant():
-    from apps.operation_analysis.services.analysis_write_scope import validate_analysis_write_scope
+    from apps.operation_analysis.services.analysis_write_grant import apply_write_grant
 
     utterance = "修改一下这个大屏，增加一个大标题，然后把这些组件都改成无边框，用标题来展示它们的名称"
     canvas = {"screenId": 46, "mode": "edit", "items": [{"id": "host", "name": "主机总数", "kind": "widget", "chartType": "single"}]}
@@ -551,7 +551,14 @@ def test_new_title_frame_is_not_a_decoration_title_or_a_phrase_grant():
             {"id": "host", "valueConfig": {"appearance": {"frame": "bare"}}},
         ],
     }
-    assert validate_analysis_write_scope(proposal, surface="screen", canvas=canvas, utterance=utterance) is None
+    granted = apply_write_grant(
+        proposal,
+        {"grants": [{"target": "*", "fields": ["*"], "create": True}], "exclude": [], "values": {}, "requirements": []},
+        surface="screen",
+        canvas=canvas,
+        utterance=utterance,
+    )
+    assert any(item.get("kind") == "titleFrame" for item in granted["items"])
     prepared = prepare_screen_proposal(proposal, [], canvas=canvas, utterance=utterance)
     assert prepared["ok"] is True
     title = next(item for item in prepared["proposal"]["items"] if item["kind"] == "titleFrame")

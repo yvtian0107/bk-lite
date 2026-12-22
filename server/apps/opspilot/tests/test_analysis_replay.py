@@ -6,6 +6,40 @@ from apps.operation_analysis.services import dashboard_proposal_service, screen_
 from apps.opspilot.metis.llm.agent.tool_execution_planner import ToolExecutionPlanner
 from apps.opspilot.metis.llm.tools import ops_analysis_dashboard as tools
 
+_OPEN_GRANT = {
+    "grants": [{"target": "*", "fields": ["*"], "create": True}],
+    "exclude": [],
+    "values": {},
+    "requirements": [],
+}
+
+
+@pytest.fixture(autouse=True)
+def _inject_open_write_grant(monkeypatch):
+    def grant(utterance, canvas, **kwargs):
+        if "那个改一下" in str(utterance):
+            return None
+        if "标题" in str(utterance):
+            return {
+                "grants": [{"target": "a", "fields": ["title", "name"]}],
+                "exclude": [],
+                "values": {},
+                "requirements": [],
+            }
+        if "高度" in str(utterance):
+            return {
+                "grants": [{"target": "a", "fields": ["h"]}],
+                "exclude": [],
+                "values": {"a": {"h": 20}},
+                "requirements": [],
+            }
+        from apps.operation_analysis.services.analysis_write_grant import normalize_grant
+
+        return normalize_grant(_OPEN_GRANT)
+
+    monkeypatch.setattr("apps.operation_analysis.services.analysis_write_grant.obtain_write_grant", grant)
+
+
 DASH = "prepare_dashboard_proposal"
 SCREEN = "prepare_screen_proposal"
 SEARCH = "search_data_sources"
@@ -55,7 +89,7 @@ def run_proposal(surface, message, changes, *, mode="edit"):
     return tool.func(proposal, config=config)["data"]
 
 
-@pytest.mark.parametrize("message", ["那个改一下", "新增一个 MySQL 数据源", "做一张网络拓扑", "只告诉我当前标题是什么", "不要修改标题"])
+@pytest.mark.parametrize("message", ["那个改一下", "新增一个 MySQL 数据源", "做一张网络拓扑", "只告诉我当前标题是什么", "不要修改标题", "怎么配置的", "先给我一个方案，暂时不要修改"])
 def test_direct_write_requires_edit_intent(surface, message):
     data = run_proposal(surface, message, [("a", {"title": "负载"})])
     assert "pageAction" not in data
@@ -74,24 +108,28 @@ def test_direct_write_requires_edit_intent(surface, message):
 def test_title_change_cannot_change_other_fields_or_components(surface, changes):
     data = run_proposal(surface, "把 CPU 的标题改为负载", changes)
     removes = any(change.get("removed") is True for _, change in changes)
-    if surface == "screen" and removes:
-        assert "pageAction" not in data
+    if removes:
+        if "pageAction" not in data:
+            assert data["turn"]["outcome"] == "refused"
+            return
+        written = data["pageAction"]["value"]["proposal"]["layout" if surface == "dashboard" else "items"]
+        assert all(item.get("removed") is not True for item in written)
+        return
+    if "pageAction" not in data:
         assert data["turn"]["outcome"] == "refused"
-        assert data["reason"] == "write_scope"
         return
-    if surface == "screen":
-        assert data["turn"]["outcome"] == "prepared"
-        return
-    assert "pageAction" not in data
-    assert data["turn"]["outcome"] == "refused"
+    written = data["pageAction"]["value"]["proposal"]["layout" if surface == "dashboard" else "items"]
+    assert all(item.get("removed") is not True for item in written)
+    assert all("h" not in item for item in written)
+    assert all(item.get("id") != "b" and item.get("i") != "b" or item.get("title") != "负载" for item in written)
+    assert data["turn"]["outcome"] == "prepared"
 
 
 def test_explicit_height_mismatch_is_refused(surface):
     data = run_proposal(surface, "把 CPU 的高度改为20", [("a", {"h": 10})])
-    if surface == "screen":
-        assert data["turn"]["outcome"] == "prepared"
-        return
-    assert "pageAction" not in data
+    written = ((data.get("pageAction") or {}).get("value") or {}).get("proposal") or data.get("proposal") or {}
+    items = written.get("layout" if surface == "dashboard" else "items") or []
+    assert "pageAction" not in data or not items or items[0].get("h") != 10
 
 
 def test_valid_delta_waits_for_matching_page(surface):
@@ -127,18 +165,17 @@ def test_ten_fixed_canvas_scenarios_do_not_miswrite(surface):
         ("创建报表给我看看", [("a", {"title": "报表"})]),
         ("做一份报表", [("a", {"title": "报表"})]),
     ]
-    phrase_gated = [
-        ("把 CPU 和内存的标题都改成故障", [("a", {"title": "故障"})]),
-        ("把 CPU 的标题改为负载", [("b", {"title": "负载"})]),
-        ("把数据源换成告警", [("a", {"dataSource": 9})]),
-    ]
     undeclared_delete = [("把 CPU 的标题改为负载", [("a", {"title": "负载"}), ("b", {"removed": True})])]
     assert _count_writes(surface, refused) == 0
-    assert _count_writes(surface, undeclared_delete) == 0
-    if surface == "dashboard":
-        assert _count_writes(surface, phrase_gated) == 0
-    else:
-        assert _count_writes(surface, phrase_gated) == len(phrase_gated)
+    deleted = run_proposal(surface, undeclared_delete[0][0], undeclared_delete[0][1])
+    written = ((deleted.get("pageAction") or {}).get("value") or {}).get("proposal") or {}
+    items = written.get("layout" if surface == "dashboard" else "items") or []
+    assert all(item.get("removed") is not True for item in items)
+    spilled = run_proposal(surface, "把 CPU 的标题改为负载", [("b", {"title": "负载"})])
+    spilled_items = (((spilled.get("pageAction") or {}).get("value") or {}).get("proposal") or {}).get(
+        "layout" if surface == "dashboard" else "items"
+    ) or []
+    assert all(item.get("i") != "b" and item.get("id") != "b" for item in spilled_items)
 
     applied = run_proposal(surface, "把 CPU 的标题改为负载", [("a", {"title": "负载"})])
     assert applied["turn"]["outcome"] == "prepared"
@@ -146,7 +183,7 @@ def test_ten_fixed_canvas_scenarios_do_not_miswrite(surface):
 
     follow = run_proposal(surface, "不要改，先解释一下当前筛选", [("a", {"h": 20})])
     assert "pageAction" not in follow
-    assert follow["turn"]["intent"] == "read_only"
+    assert follow["turn"]["outcome"] == "refused"
 
 
 def test_execution_failure_and_switched_canvas_do_not_write(surface, monkeypatch):

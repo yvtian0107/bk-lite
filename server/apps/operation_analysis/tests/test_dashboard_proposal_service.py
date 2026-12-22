@@ -3269,7 +3269,7 @@ def test_optional_static_param_stays_empty_when_the_utterance_does_not_name_it()
 
     blank = prepare_dashboard_proposal(_status_card([{"name": "status", "value": ""}]), [brief], utterance="搭一张数量卡")
     assert blank["ok"] is True
-    assert "value" not in _param_by_name(blank, "status")
+    assert _param_by_name(blank, "status").get("value") in (None, "")
     assert "filledParams" not in blank
 
     written = prepare_dashboard_proposal(_status_card([{"name": "status", "value": "inactive"}]), [brief], utterance="搭一张数量卡")

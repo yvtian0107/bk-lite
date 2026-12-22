@@ -84,9 +84,10 @@ test('a refused schema does not toast and an advisory write still proceeds', () 
 test('only the latest write can finish, and only the original canvas reports its result', () => {
   const writes = createCanvasWrites();
   const earlier = writes.begin('a', 'req1');
+  earlier.finish('applied');
   const latest = writes.begin('a', 'req2');
   assert.equal(earlier.isCurrent(), false);
-  assert.equal(writes.read('a'), undefined);
+  assert.deepEqual(writes.read('a'), { proposalId: 'req1', outcome: 'applied' });
   latest.finish('partial');
   earlier.finish('applied');
   assert.deepEqual(writes.read('a'), { proposalId: 'req2', outcome: 'partial' });
@@ -101,7 +102,7 @@ test('only the latest write can finish, and only the original canvas reports its
   writes.begin('b', 'req5').finish('refused');
   assert.deepEqual(writes.read('b'), { proposalId: 'req5', outcome: 'refused' });
   writes.begin('b', undefined).finish('applied');
-  assert.equal(writes.read('b'), undefined);
+  assert.deepEqual(writes.read('b'), { proposalId: 'req5', outcome: 'refused' });
 });
 
 test('screen and dashboard pages do not toast a refused or locked write', () => {

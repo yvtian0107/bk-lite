@@ -241,6 +241,49 @@ def _detail_body(category: str) -> dict:
     return builder() if builder else {}
 
 
+def field_classes() -> dict[str, frozenset[str]]:
+    """展示类和绑定类字段。授权核对和能力查阅读同一份分类。"""
+    return {
+        "presentation": frozenset(
+            {
+                "title",
+                "name",
+                "x",
+                "y",
+                "w",
+                "h",
+                "zIndex",
+                "chartType",
+                "appearance",
+                "viewport",
+                "decorations",
+                "showLegend",
+                "autoScroll",
+                "scrollSeconds",
+            }
+        ),
+        "binding": frozenset(
+            {
+                "dataSource",
+                "dataSourceParams",
+                "filterBindings",
+                "filters",
+                "filterValues",
+                "selectedFields",
+                "dimensionField",
+                "valueField",
+                "valueFields",
+                "seriesField",
+                "sources",
+                "scalarCalc",
+                "tableConfig",
+                "topNLabelField",
+                "topNValueField",
+            }
+        ),
+    }
+
+
 def capability_detail(category: str) -> dict:
     """按调用方给出的类别返回字段和合法值。不读取用户原话。"""
     name = category.strip() if isinstance(category, str) else ""

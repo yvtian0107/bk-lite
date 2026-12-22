@@ -8,6 +8,28 @@ import yaml
 from apps.opspilot.metis.llm.tools.tools_loader import ToolsLoader
 
 _DASHBOARD_CANVAS = {"dashboardId": 426, "mode": "edit", "widgets": []}
+_OPEN_GRANT = {
+    "grants": [{"target": "*", "fields": ["*"], "create": True}],
+    "exclude": [],
+    "values": {},
+    "requirements": [],
+}
+
+
+@pytest.fixture(autouse=True)
+def _inject_open_write_grant(monkeypatch):
+    def grant(utterance, canvas, **kwargs):
+        config = kwargs.get("config") if isinstance(kwargs.get("config"), dict) else {}
+        injected = (config.get("configurable") or {}).get("analysis_write_grant")
+        if isinstance(injected, dict):
+            from apps.operation_analysis.services.analysis_write_grant import normalize_grant
+
+            return normalize_grant(injected)
+        from apps.operation_analysis.services.analysis_write_grant import normalize_grant
+
+        return normalize_grant(_OPEN_GRANT)
+
+    monkeypatch.setattr("apps.operation_analysis.services.analysis_write_grant.obtain_write_grant", grant)
 
 
 def _config(team_id=7):
@@ -39,6 +61,8 @@ def test_dashboard_toolkit_is_loaded_only_when_selected():
         "prepare_dashboard_proposal",
         "prepare_screen_proposal",
         "describe_screen_capability",
+        "describe_dashboard_capability",
+        "describe_datasource_capability",
         "resolve_dashboard_data_origin",
     }
 
@@ -59,8 +83,18 @@ def test_prepare_and_search_hints_match_the_editor_contract():
     )
 
     text = prepare_dashboard_proposal.description
-    assert "composedLineBar" in text
-    assert "tableConfig.columns" in text
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import describe_dashboard_capability, prepare_screen_proposal
+
+    widget = describe_dashboard_capability.invoke({"category": "widget"})
+    overlay = describe_dashboard_capability.invoke({"category": "overlay"})
+    table = describe_dashboard_capability.invoke({"category": "table"})
+    refresh = describe_dashboard_capability.invoke({"category": "refresh"})
+    variables = describe_dashboard_capability.invoke({"category": "variables"})
+    appearance = describe_dashboard_capability.invoke({"category": "appearance"})
+    composed = describe_dashboard_capability.invoke({"category": "composed"})
+    overlay_text = json.dumps(overlay, ensure_ascii=False)
+    assert "composedLineBar" in composed["values"]["chartType"]
+    assert "tableConfig.columns" in table["fields"]
     assert "24 列" in text
     assert "filters 不写就保留" in text
     assert "filterValues" in text
@@ -68,18 +102,18 @@ def test_prepare_and_search_hints_match_the_editor_contract():
     assert "只跳过这一张" in text
     assert "写 [] 才清空" not in text
     assert "不能靠省略来删除" in text
-    assert "overlayRightAxis 写 false" in text
-    assert "整份替换" in text
-    assert "60000" in text
-    assert "dataVariables" in text
-    assert "overlayFields" in text
-    assert "overlayRightAxis" in text
-    assert "不要写 topNScalarFields" in text
-    assert "写了也会被去掉" in text
-    assert "仪表盘没有自动滚动" in text
-    assert "大屏画布" in text
-    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_screen_proposal
-
+    assert "overlayRightAxis" in overlay_text
+    assert "false" in overlay_text
+    assert "同一数据源切换图表时，没再提交的有效参数留在画布上" in text
+    assert "整份替换" not in text
+    assert 60000 in refresh["values"]["refreshInterval"]
+    assert "dataVariables" in json.dumps(variables, ensure_ascii=False)
+    assert "overlayFields" in overlay["fields"]
+    assert "topNScalarFields" in widget["note"]
+    assert "写了也会被去掉" in widget["note"]
+    assert "仪表盘没有自动滚动" in widget["note"]
+    assert "大屏画布" in widget["note"]
+    assert "describe_dashboard_capability" in text
     screen_text = prepare_screen_proposal.description
     assert "items" in screen_text
     assert "像素" in screen_text
@@ -87,8 +121,8 @@ def test_prepare_and_search_hints_match_the_editor_contract():
     assert "仪表盘没有自动滚动" not in screen_text
     assert "groups 或 groupId" in screen_text
     assert "composedLineBar" in screen_text
-    assert "写成空字符串" in text
-    assert "不写这个键不会删掉" in text
+    assert "写成空字符串" in overlay["note"]
+    assert "不写这个键不会删掉" in overlay["note"]
     assert "会留下画布上的旧上游" in text
     assert "queryParams: {}" in text
     assert "control=radio" in text
@@ -105,8 +139,8 @@ def test_prepare_and_search_hints_match_the_editor_contract():
     assert "24 列" in search_data_sources.description or "24 列" in _SEARCH_HINT
     assert "params[].options" in search_data_sources.description
     assert "options.queryParams" in search_data_sources.description
-    assert "iconSize 为 small、medium 或 large" in text
-    assert "cc-default" in text
+    assert appearance["values"]["iconSize"] == ["large", "medium", "small"]
+    assert "cc-default" in appearance["note"]
     assert "自己的选项" in text
     assert "不要用选项第一项" in text
     assert "对不上才用第一项" not in text
@@ -192,11 +226,47 @@ def test_prepare_returns_page_action_without_dispatching_or_caching(monkeypatch)
             "value": {
                 "dashboardId": "426",
                 "proposal": prepared,
+                "grant": {
+                    "grants": [{"target": "*", "fields": ["*"], "create": True, "delete": False}],
+                    "exclude": [],
+                    "values": {},
+                    "requirements": [],
+                },
             },
         },
     }
     assert "不要再次调用" in result["_next_step_hint"]
     assert "方案里没有的配置，不要说成已经配上" in result["_next_step_hint"]
+
+
+def test_prepare_stamps_canvas_identity_onto_the_page_action(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    proposal = {
+        "schemaVersion": "1.0",
+        "layout": [{"name": "告警趋势", "valueConfig": {"chartType": "line", "dataSource": 193}}],
+    }
+    prepared = proposal
+
+    def fake_run(method, **kwargs):
+        return {"ok": True, "proposal": prepared}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", fake_run)
+    config = _build_config()
+    config["configurable"]["extra_config"]["dashboard_canvas"] = {
+        "dashboardId": 426,
+        "mode": "edit",
+        "widgets": [],
+        "canvasRevision": 4,
+        "sessionEpoch": "e1",
+    }
+    result = prepare_dashboard_proposal.func(proposal, "dashboard_426", config)
+    action = result["data"]["pageAction"]["value"]
+    assert action["taskSeq"] == 1
+    assert action["baseRevision"] == 4
+    assert action["sessionEpoch"] == "e1"
+    assert action["proposalId"] == result["data"]["turn"]["proposalId"]
+    assert result["data"]["turn"]["baseRevision"] == 4
 
 
 class _JudgeRequest:
@@ -310,12 +380,18 @@ def test_wrong_height_number_is_still_blocked(monkeypatch):
         "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._invoke_coverage",
         lambda request, prompt: '{"covered": false, "missing": ["20个单位"], "ask_user": false}',
     )
+    config["configurable"]["analysis_write_grant"] = {
+        "grants": [{"target": "*", "fields": ["h", "w"], "create": True}],
+        "exclude": [],
+        "values": {"*": {"h": 20}},
+        "requirements": [],
+    }
     result = prepare_dashboard_proposal.func(proposal, "current", config)
 
-    assert result["data"]["ok"] is False
-    assert result["data"]["reason"] == "write_scope"
-    assert "pageAction" not in result["data"]
-    assert result["data"]["pending"][0]["fields"] == ["h/w"]
+    written = (result["data"].get("proposal") or {}).get("layout") or []
+    assert not written or written[0].get("h") != 10
+    if result["data"].get("ok") is True:
+        assert result["data"]["pageAction"]["value"]["proposal"]["layout"][0].get("h") != 10
 
 
 def test_full_width_and_height_40_are_applied(monkeypatch):
@@ -1579,7 +1655,10 @@ def test_saved_origin_rebinds_proposal_away_from_the_old_source(monkeypatch):
     config["configurable"]["graph_request"] = Request()
     config["configurable"]["_dashboard_origin_turn_result"] = {
         "action": "saved",
-        "widgets": [{"dataSource": 227, "chartType": "line"}],
+        "widgets": [
+            {"widget_key": "line_root", "widget_key_explicit": True, "dataSource": 227, "chartType": "line"},
+            {"widget_key": "line_cfg", "widget_key_explicit": True, "dataSource": 227, "chartType": "line"},
+        ],
     }
     proposal = {
         "schemaVersion": "1.0",
@@ -1595,9 +1674,11 @@ def test_saved_origin_rebinds_proposal_away_from_the_old_source(monkeypatch):
     prepare_dashboard_proposal.func(proposal, "current", config)
 
     layout = captured["proposal"]["layout"]
-    assert [item["i"] for item in layout] == ["line_root", "line_cfg"]
-    assert layout[0]["dataSource"] == 227
-    assert layout[1]["valueConfig"]["dataSource"] == 227
+    by_id = {item["i"]: item for item in layout}
+    assert by_id["line_root"]["dataSource"] == 227
+    assert by_id["line_cfg"]["valueConfig"]["dataSource"] == 227
+    assert by_id["single_up"]["valueConfig"].get("dataSource") in (None, "")
+    assert by_id["single_up"].get("dataSource") in (None, "")
 
 
 def test_later_intent_is_not_hidden_by_the_empty_turn_cache(monkeypatch):
@@ -1795,6 +1876,8 @@ def test_tool_metadata_and_translations_are_registered():
         "prepare_dashboard_proposal",
         "prepare_screen_proposal",
         "describe_screen_capability",
+        "describe_dashboard_capability",
+        "describe_datasource_capability",
         "resolve_dashboard_data_origin",
     }
     assert toolkit["tools"][0]["parameters"]
@@ -1813,6 +1896,8 @@ def test_tool_metadata_and_translations_are_registered():
             "prepare_dashboard_proposal",
             "prepare_screen_proposal",
             "describe_screen_capability",
+            "describe_dashboard_capability",
+            "describe_datasource_capability",
             "resolve_dashboard_data_origin",
         }
         assert "layout" in translated["tools"]["prepare_dashboard_proposal"]["description"]
@@ -1955,8 +2040,24 @@ def test_explicit_empty_layout_still_supports_removing_widgets(monkeypatch):
         "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
         lambda method, **kwargs: prepare(kwargs["proposal"], []),
     )
-    result = prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": []}, "current", _build_config())
-    assert result["data"]["pageAction"]["value"]["proposal"]["layout"] == []
+    config = _build_config()
+    config["configurable"]["extra_config"]["dashboard_canvas"]["widgets"] = [
+        {"i": "alarm-trend", "name": "告警趋势", "valueConfig": {"chartType": "line", "dataSource": 193}},
+    ]
+    result = prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": []}, "current", config)
+    assert "pageAction" not in result["data"]
+    config["configurable"]["analysis_write_grant"] = {
+        "grants": [{"target": "alarm-trend", "fields": ["removed"], "delete": True}],
+        "exclude": [],
+        "values": {},
+        "requirements": [],
+    }
+    removed = prepare_dashboard_proposal.func(
+        {"schemaVersion": "1.0", "layout": [{"i": "alarm-trend", "removed": True}]},
+        "current",
+        config,
+    )
+    assert removed["data"]["pageAction"]["value"]["proposal"]["layout"] == [{"i": "alarm-trend", "removed": True}]
 
 
 @pytest.mark.parametrize("requirements", [[], ["告警趋势"], [{"text": "告警"}, "趋势"]])

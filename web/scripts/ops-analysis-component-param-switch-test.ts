@@ -51,7 +51,7 @@ assert.equal(validateComponentParamSwitch([switchParam, { ...switchParam, name: 
 assert.equal(reconcileComponentParamValue('1', options), '1');
 assert.equal(reconcileComponentParamValue(1, options), 1);
 assert.equal(reconcileComponentParamValue('missing', options), null);
-assert.equal(reconcileComponentParamValue('saved', []), null);
+assert.equal(reconcileComponentParamValue('saved', []), 'saved');
 assert.deepEqual(reconcileComponentSwitchResult(null, options), { value: null, changed: false });
 assert.deepEqual(reconcileComponentSwitchResult(undefined, options), { value: null, changed: true });
 assert.deepEqual(reconcileComponentSwitchResult(true, []), { value: null, changed: true });
@@ -246,7 +246,7 @@ const emptyLoader = createParamInputOptionsLoader({
   getDataSourceList: async () => [],
   getSourceDataByApiId: async () => asSourceData({ items: [] }),
 });
-assert.deepEqual(await emptyLoader.load(dynamicConfig).promise, { status: 'error', options: [] });
+assert.deepEqual(await emptyLoader.load(dynamicConfig).promise, { status: 'success', options: [] });
 const failingLoader = createParamInputOptionsLoader({
   getDataSourceList: async () => [],
   getSourceDataByApiId: async () => { throw new Error('load failed'); },

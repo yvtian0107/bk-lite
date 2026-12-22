@@ -85,7 +85,14 @@ async def test_screen_write_steps_include_the_capability_tool():
     redesigned = await _replay("重新设计这张大屏", [SEARCH], extra=canvas, names=names)
     assert capability in redesigned[-1] and SCREEN in redesigned[-1]
     dashboard = {"dashboard_canvas": {"dashboardId": 7}}
-    assert await _replay("把 CPU 标题改成故障", [SEARCH, ASK], extra=dashboard, names=names) == [[DASHBOARD]]
+    dashboard_capability = "describe_dashboard_capability"
+    dashboard_names = (*ANALYSIS, capability, dashboard_capability, "describe_datasource_capability")
+    dashboard_steps = await _replay("把 CPU 标题改成故障", [SEARCH, ASK], extra=dashboard, names=dashboard_names)
+    assert dashboard_capability in dashboard_steps[-1] and DASHBOARD in dashboard_steps[-1]
+    assert capability not in dashboard_steps[-1]
+    screen_steps = await _replay("把 CPU 标题改成故障", [SEARCH, ASK], [SCREEN], extra=canvas, names=dashboard_names)
+    assert capability in screen_steps[-1] and SCREEN in screen_steps[-1]
+    assert dashboard_capability not in screen_steps[-1]
 
 
 async def test_settled_revise_collapses_to_the_current_canvas_tool():
@@ -114,6 +121,14 @@ async def test_unrelated_tool_plan_is_not_forced_to_ask_or_use_analysis():
     for names in (("search_logs", ASK), (*ANALYSIS, "search_logs")):
         assert await _replay("改一下", ["search_logs"], names=names) == [["search_logs"]]
         assert await _replay("把日志标题改成故障", ["search_logs"], names=names) == [["search_logs"]]
+
+
+async def test_unlisted_chart_wording_keeps_the_planned_screen_prepare_tool():
+    canvas = {"screen_canvas": {"screenId": 7, "selectedId": "pie"}}
+    steps = await _replay("把这个图换一种更适合展示占比的形式", [SCREEN], extra=canvas)
+    assert any(SCREEN in step for step in steps)
+    blocked = await _replay("先别改", [SCREEN], extra=canvas)
+    assert all(SCREEN not in step for step in blocked)
 
 
 async def test_gateway_fallback_is_reused_during_real_planner_retry():

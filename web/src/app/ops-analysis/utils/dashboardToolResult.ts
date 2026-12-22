@@ -1,4 +1,5 @@
 import type { DashboardProposal } from '@/app/ops-analysis/utils/applyDashboardProposal';
+import { readCanvasWriteGrant, type CanvasWriteGrant } from '@/app/ops-analysis/utils/canvasWriteGrant';
 import type { ProposalSkip } from '@/app/ops-analysis/utils/proposalSkipNotice';
 
 export const DASHBOARD_APPLY_TOOL = 'prepare_dashboard_proposal';
@@ -8,6 +9,11 @@ export interface DashboardApplyAction {
   dashboardId: unknown;
   proposal: DashboardProposal;
   skips?: ProposalSkip[];
+  taskSeq?: number;
+  proposalId?: string;
+  baseRevision?: number;
+  sessionEpoch?: string;
+  grant?: CanvasWriteGrant;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -47,6 +53,11 @@ export const readDashboardApplyAction = (content: string): DashboardApplyAction 
     dashboardId: value.dashboardId,
     proposal,
     ...(skips?.length ? { skips } : {}),
+    ...(typeof value.taskSeq === 'number' ? { taskSeq: value.taskSeq } : {}),
+    ...(typeof value.proposalId === 'string' ? { proposalId: value.proposalId } : {}),
+    ...(typeof value.baseRevision === 'number' ? { baseRevision: value.baseRevision } : {}),
+    ...(typeof value.sessionEpoch === 'string' ? { sessionEpoch: value.sessionEpoch } : {}),
+    ...(readCanvasWriteGrant(value.grant) ? { grant: readCanvasWriteGrant(value.grant)! } : {}),
   };
 };
 

@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import type { DashboardWidgetLayoutItem } from '@/app/ops-analysis/types/dashBoard';
+import { applyDashboardProposal } from '../applyDashboardProposal';
+import { diffCanvasWrite } from '../canvasWriteDiff';
+import { restoreCanvasByGrant } from '../canvasWriteGrant';
+import { buildWidgetRequestParams } from '../widgetDataTransform';
+
+const allocateId = (preferred: string | undefined, used: Set<string>) => (
+  preferred && !used.has(preferred) ? preferred : 'allocated-1'
+);
+
+const widget: DashboardWidgetLayoutItem = {
+  i: 'host',
+  x: 0,
+  y: 0,
+  w: 8,
+  h: 10,
+  name: '主机总数',
+  valueConfig: {
+    chartType: 'single',
+    dataSource: 9,
+    dataSourceParams: [{ name: 'limit', alias_name: '返回条数', value: 10 }],
+  },
+};
+
+test('title-only grant restores an unauthorized height change after merge', () => {
+  const applied = applyDashboardProposal({
+    layout: [widget],
+    filters: [],
+    filterValues: {},
+    proposal: { schemaVersion: '1.0', layout: [{ i: 'host', name: '服务器总数', h: 14 }] },
+    allocateId,
+  });
+  assert.equal(applied.ok, true);
+  if (!applied.ok) return;
+  const diffs = diffCanvasWrite({
+    beforeNodes: [widget],
+    afterNodes: applied.layout,
+    proposal: { layout: [{ i: 'host', name: '服务器总数' }] },
+  });
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [widget],
+    afterNodes: applied.layout,
+    diffs,
+    grant: { grants: [{ target: 'host', fields: ['name'] }], exclude: [], values: {} },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  const after = restored.nodes.find((item) => (item as { i?: string }).i === 'host') as typeof widget;
+  assert.equal(after.name, '服务器总数');
+  assert.equal(after.h, 10);
+  assert.deepEqual(buildWidgetRequestParams({ config: after.valueConfig }), { limit: 10 });
+});
+
+test('legal display change stays when the same proposal also changes a binding', () => {
+  const applied = applyDashboardProposal({
+    layout: [widget],
+    filters: [],
+    filterValues: {},
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{ i: 'host', name: '服务器总数', valueConfig: { dataSource: 3 } }],
+    },
+    allocateId,
+  });
+  assert.equal(applied.ok, true);
+  if (!applied.ok) return;
+  const diffs = diffCanvasWrite({
+    beforeNodes: [widget],
+    afterNodes: applied.layout,
+    proposal: { layout: [{ i: 'host', name: '服务器总数' }] },
+  });
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [widget],
+    afterNodes: applied.layout,
+    diffs,
+    grant: { grants: [{ target: 'host', fields: ['name'] }], exclude: [], values: {} },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  const after = restored.nodes.find((item) => (item as { i?: string }).i === 'host') as typeof widget;
+  assert.equal(after.name, '服务器总数');
+  assert.equal(after.valueConfig.dataSource, 9);
+});
+
+test('explicit keep restores a deleted widget even when the grant also allows delete', () => {
+  const cpu = { ...widget, i: 'cpu', name: 'CPU' };
+  const mem = { ...widget, i: 'mem', name: '内存' };
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [cpu, mem],
+    afterNodes: [mem],
+    diffs: [{ i: 'cpu', field: 'removed', kind: 'submitted', before: cpu, after: undefined }],
+    grant: {
+      grants: [{ target: 'cpu', fields: ['removed'], delete: true }, { target: 'mem', fields: ['name'] }],
+      exclude: ['CPU'],
+      values: {},
+    },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  assert.equal(restored.nodes.some((item) => (item as { i?: string }).i === 'cpu'), true);
+});
+
+test('named grant target still restores an unauthorized height change', () => {
+  const applied = applyDashboardProposal({
+    layout: [widget],
+    filters: [],
+    filterValues: {},
+    proposal: { schemaVersion: '1.0', layout: [{ i: 'host', name: '服务器总数', h: 14 }] },
+    allocateId,
+  });
+  assert.equal(applied.ok, true);
+  if (!applied.ok) return;
+  const diffs = diffCanvasWrite({
+    beforeNodes: [widget],
+    afterNodes: applied.layout,
+    proposal: { layout: [{ i: 'host', name: '服务器总数' }] },
+  });
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [widget],
+    afterNodes: applied.layout,
+    diffs,
+    grant: { grants: [{ target: '主机总数', fields: ['name'] }], exclude: [], values: {} },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  const after = restored.nodes.find((item) => (item as { i?: string }).i === 'host') as typeof widget;
+  assert.equal(after.name, '服务器总数');
+  assert.equal(after.h, 10);
+});
+
+test('title-only grant removes an unauthorized new widget after merge', () => {
+  const extra = { ...widget, i: 'extra', name: '额外组件' };
+  const diffs = diffCanvasWrite({
+    beforeNodes: [widget],
+    afterNodes: [widget, extra],
+    proposal: { layout: [{ i: 'host', name: '服务器总数' }, { i: 'extra', name: '额外组件' }] },
+  });
+  assert.equal(diffs.some((item) => item.i === 'extra' && item.field === 'created' && item.kind === 'submitted'), true);
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [widget],
+    afterNodes: [{ ...widget, name: '服务器总数' }, extra],
+    diffs,
+    grant: { grants: [{ target: 'host', fields: ['name'] }], exclude: [], values: {} },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  assert.equal(restored.nodes.some((item) => (item as { i?: string }).i === 'extra'), false);
+});
+
+test('limit grant restores an unauthorized model param in the query body', () => {
+  const before = {
+    ...widget,
+    i: 'rank',
+    valueConfig: {
+      chartType: 'topN',
+      dataSource: 9,
+      dataSourceParams: [{ name: 'limit', alias_name: '返回条数', value: 10 }, { name: 'model', alias_name: '模型', value: 'host' }],
+    },
+  };
+  const after = {
+    ...before,
+    valueConfig: {
+      ...before.valueConfig,
+      dataSourceParams: [{ name: 'limit', alias_name: '返回条数', value: 20 }, { name: 'model', alias_name: '模型', value: 'mysql' }],
+    },
+  };
+  const diffs = diffCanvasWrite({
+    beforeNodes: [before],
+    afterNodes: [after],
+    proposal: { layout: [{ i: 'rank', valueConfig: after.valueConfig }] },
+  });
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [before],
+    afterNodes: [after],
+    diffs,
+    grant: { grants: [{ target: 'rank', fields: ['dataSourceParams'] }], exclude: [], values: { rank: { limit: 20 } } },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  const node = restored.nodes[0] as typeof before;
+  assert.deepEqual(buildWidgetRequestParams({ config: node.valueConfig }), { limit: 20, model: 'host' });
+});
+
+test('create grant does not keep an edit of an existing widget', () => {
+  const after = { ...widget, valueConfig: { ...widget.valueConfig, dataSource: 3 } };
+  const diffs = diffCanvasWrite({
+    beforeNodes: [widget],
+    afterNodes: [after],
+    proposal: { layout: [{ i: 'host', valueConfig: { dataSource: 3 } }] },
+  });
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [widget],
+    afterNodes: [after],
+    diffs,
+    grant: { grants: [{ target: '*', fields: ['*'], create: true }], exclude: [], values: {} },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  const node = restored.nodes[0] as typeof widget;
+  assert.equal(node.valueConfig.dataSource, 9);
+});

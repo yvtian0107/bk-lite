@@ -12,20 +12,16 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from apps.core.logger import operation_analysis_logger as logger
+from apps.operation_analysis.services.dashboard_editor_catalog import ICON_SIZES as _ICON_SIZES
+from apps.operation_analysis.services.dashboard_editor_catalog import REFRESH_MS as _REFRESH_MS
+from apps.operation_analysis.services.dashboard_editor_catalog import SCALAR_METHODS as _SCALAR_METHODS
+from apps.operation_analysis.services.dashboard_editor_catalog import SCENE_CHART_TYPES, grid_columns, load_widget_capabilities, widget_chart_types
+from apps.operation_analysis.services.dashboard_editor_catalog import widget_specs as catalog_widget_specs
 
-_CAPABILITY_PATH = Path(__file__).with_name("dashboard_widget_capabilities.json")
+# 测试和大屏工具从本模块导入该函数，这里显式保留这个再导出。
+load_widget_capabilities = load_widget_capabilities
 
-
-def load_widget_capabilities() -> dict:
-    with _CAPABILITY_PATH.open(encoding="utf-8") as handle:
-        payload = json.load(handle)
-    if not isinstance(payload, dict):
-        raise ValueError("dashboard widget capabilities must be an object")
-    return payload
-
-
-AI_CHART_TYPES = frozenset(item["type"] for item in load_widget_capabilities().get("widgets") or [] if isinstance(item, dict) and item.get("type"))
-SCENE_CHART_TYPES = frozenset({"networkStatusTopology", "relatedTopology", "applicationTopology", "application3D", "room3D"})
+AI_CHART_TYPES = widget_chart_types()
 
 SCHEMA_VERSION = "1.0"
 
@@ -744,13 +740,8 @@ def _widget_fields(config: dict) -> set[str]:
 
 
 def _proposal_grid_columns() -> int:
-    raw = load_widget_capabilities().get("gridColumns")
-    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
-        return raw
-    return 24
+    return grid_columns()
 
-
-_SCALAR_METHODS = frozenset({"count", "avg", "max", "min", "sum", "latest"})
 
 _OVERLAY_KEYS = (
     "overlayFields",
@@ -805,7 +796,6 @@ _VALUE_CONFIG_KEYS = (
     "autoScroll",
     "scrollSeconds",
 )
-_ICON_SIZES = frozenset({"small", "medium", "large"})
 _SINGLE_STYLE_FIELDS = ("showIcon", "iconSource", "iconKey", "iconImage", "iconPosition", "iconSize", "align")
 _DEFAULT_ICON_KEY = "cc-default"
 _ICON_CATALOG: list[dict] | None = None
@@ -1522,7 +1512,6 @@ def _label_widget(item: dict, config: dict, source: dict) -> dict:
     return labeled
 
 
-_REFRESH_MS = {0: 0, 60: 60_000, 300: 300_000, 600: 600_000, 60_000: 60_000, 300_000: 300_000, 600_000: 600_000}
 _PERCENT_TERMS = ("占比", "%", "percent", "pct")
 _COUNT_TERMS = ("数量", "实例", "count")
 
@@ -2352,7 +2341,7 @@ def _saved_value_map(entry) -> dict:
     if not isinstance(entry, dict):
         return values
     for item in entry.get("params") or []:
-        if isinstance(item, dict) and isinstance(item.get("name"), str) and not _empty_param_value(item.get("value")):
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and "value" in item and item.get("value") not in (None,):
             values[item["name"]] = item.get("value")
     return values
 
@@ -2412,8 +2401,10 @@ def _complete_declared_params(
         if not isinstance(declared, dict) or not declared.get("name"):
             continue
         declared_by_name[declared["name"]] = declared
-        current = dict(provided.get(declared["name"]) or {})
+        submitted_item = provided.get(declared["name"])
+        current = dict(submitted_item or {})
         current["name"] = declared["name"]
+        cleared = isinstance(submitted_item, dict) and submitted_item.get("value") == ""
         current.setdefault("alias_name", declared.get("alias_name"))
         current.setdefault("type", declared.get("type"))
         current.setdefault("filterType", declared.get("filterType"))
@@ -2431,20 +2422,30 @@ def _complete_declared_params(
                 failure = _apply_user_decision(current, declared, choices, utterance, fills, widget_id, index)
                 if failure:
                     return params, pending, failure
-                if _empty_param_value(current.get("value")) and not _apply_saved_value(current, saved_values):
+                if cleared:
+                    current["value"] = submitted_item.get("value")
+                elif _empty_param_value(current.get("value")) and not _apply_saved_value(current, saved_values):
                     _fill_from_choices_or_default(current, declared, choices, utterance, fills, widget_id)
+            elif cleared:
+                current["value"] = submitted_item.get("value")
             elif _empty_param_value(current.get("value")):
                 _apply_saved_value(current, saved_values)
         elif declared.get("required") and declared.get("filterType") == "filter":
-            if _empty_param_value(current.get("value")) and declared.get("default") not in (None, ""):
-                current["value"] = declared.get("default")
-            if _empty_param_value(current.get("value")):
-                choices = static_param_choices(declared)
-                if choices:
-                    multiple = _param_multiple(declared)
-                    current["value"] = [choices[0]["value"]] if multiple else choices[0]["value"]
+            if cleared:
+                current["value"] = submitted_item.get("value")
+            else:
+                if _empty_param_value(current.get("value")) and declared.get("default") not in (None, ""):
+                    current["value"] = declared.get("default")
+                if _empty_param_value(current.get("value")):
+                    choices = static_param_choices(declared)
+                    if choices:
+                        multiple = _param_multiple(declared)
+                        current["value"] = [choices[0]["value"]] if multiple else choices[0]["value"]
+        elif cleared:
+            current["value"] = submitted_item.get("value")
         elif _empty_param_value(current.get("value")):
-            current.pop("value", None)
+            if not _apply_saved_value(current, saved_values):
+                current.pop("value", None)
         params.append(current)
     failure = _align_option_values(params, declared_by_name, index, option_rows, utterance, fills, widget_id)
     if failure:
@@ -3007,16 +3008,19 @@ def _submitted_config(config: dict) -> dict:
 
 def _inherit_omitted_source(config: dict, item: dict, stored_widgets) -> bool:
     """只在对上当前组件、且提案没写数据源时，用这张卡原来的数据源做校验。显式提交的值不回退。"""
-    if "dataSource" in config and config.get("dataSource") is not None:
-        return False
     stored = _stored_widget(stored_widgets, item)
-    if stored is None:
-        return False
-    source = stored.get("dataSource")
-    if source in (None, ""):
-        return False
-    config["dataSource"] = source
-    return True
+    inherited = False
+    if "dataSource" not in config or config.get("dataSource") is None:
+        source = stored.get("dataSource") if isinstance(stored, dict) else None
+        if source not in (None, ""):
+            config["dataSource"] = source
+            inherited = True
+    if isinstance(stored, dict) and _same_saved_source(stored.get("dataSource"), config.get("dataSource")):
+        stored_config = stored.get("valueConfig") if isinstance(stored.get("valueConfig"), dict) else stored
+        for key in ("dimensionField", "valueField", "selectedFields"):
+            if config.get(key) in (None, "", []) and stored_config.get(key) not in (None, "", []):
+                config[key] = stored_config.get(key)
+    return inherited
 
 
 def _partial_same_binding(stored, source_id, chart_type) -> bool:
@@ -3398,14 +3402,18 @@ def _build_prepared_proposal(
     for failed, item in deferred:
         pending = failed.get("pending") or [{}]
         detail = pending[0] if isinstance(pending[0], dict) else {}
-        state["skipped"].append(
-            {
-                "i": item.get("i") or item.get("id"),
-                "name": item.get("name"),
-                "reason": failed.get("reason") or "rejected",
-                "missing": detail.get("missing") or detail.get("fields"),
-            }
-        )
+        skip = {
+            "i": item.get("i") or item.get("id"),
+            "name": item.get("name"),
+            "reason": failed.get("reason") or "rejected",
+            "missing": detail.get("missing") or detail.get("fields"),
+        }
+        field = detail.get("field") or ((detail.get("fields") or [None])[0] if isinstance(detail.get("fields"), list) else None)
+        if field:
+            skip["field"] = field
+        if detail.get("allowedFields"):
+            skip["allowedFields"] = detail.get("allowedFields")
+        state["skipped"].append(skip)
     return _pack_prepared_proposal(proposal, briefs, by_id, state)
 
 
@@ -3504,6 +3512,10 @@ def _canvas_widget_entry(item: dict) -> dict:
     sources = _saved_source_entries(raw_sources)
     if sources:
         entry["sources"] = sources
+    for key in ("dimensionField", "valueField"):
+        value = item.get(key) if item.get(key) not in (None, "") else config.get(key)
+        if isinstance(value, str) and value:
+            entry[key] = value
     return entry
 
 
@@ -3575,6 +3587,15 @@ def _with_locked_mode(targets: dict, page_context) -> dict:
     return {**targets, "mode": mode}
 
 
+def _copy_canvas_identity(targets: dict, source: dict) -> None:
+    revision = source.get("canvasRevision")
+    if isinstance(revision, int) and not isinstance(revision, bool):
+        targets["canvasRevision"] = revision
+    epoch = source.get("sessionEpoch")
+    if isinstance(epoch, str) and epoch:
+        targets["sessionEpoch"] = epoch
+
+
 def dashboard_canvas_targets(page_context) -> dict | None:
     """从本轮页面状态抽出组件编号、名称、数据源和已存参数。
 
@@ -3588,11 +3609,17 @@ def dashboard_canvas_targets(page_context) -> dict | None:
             targets["dashboardId"] = compact["dashboardId"]
             if isinstance(compact.get("lastWrite"), dict):
                 targets["lastWrite"] = compact["lastWrite"]
+        _copy_canvas_identity(targets, compact)
         return _with_locked_mode(targets, page_context)
     snapshot = _canvas_from_section(page_context, "dashboard-edit-state")
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("layout"), list):
         return None
-    return _with_locked_mode(_targets_from_layout(snapshot.get("layout")), page_context)
+    targets = _targets_from_layout(snapshot.get("layout"))
+    _copy_canvas_identity(targets, snapshot)
+    compact = _canvas_from_section(page_context, "dashboard-canvas-targets")
+    if isinstance(compact, dict):
+        _copy_canvas_identity(targets, compact)
+    return _with_locked_mode(targets, page_context)
 
 
 def _canvas_entries(raw) -> list[dict]:
@@ -3883,17 +3910,25 @@ def _retarget_canvas_proposal(proposal: dict, canvas: dict, utterance: str) -> d
         if isinstance(item, dict) and item.get("removed") is not True and _entry_id(item) not in widget_ids and _entry_id(item) not in group_ids
     ]
     if unknown_widget_edits:
-        allow_utterance = _ADD_WIDGET_RE.search(user_utterance(utterance)) is None
-        assigned = _assign_ids(
-            unknown_widget_edits,
-            widgets,
-            utterance if allow_utterance else "",
-            taken_widgets,
-            pair_unnamed=False,
-            allow_new=True,
-        )
-        if _write_assigned_ids(unknown_widget_edits, assigned, require=_has_chart_type) == "miss":
-            return _canvas_miss(widgets, groups)
+        canvas_names = {_compact_name(item.get("name")) for item in widgets if _compact_name(item.get("name"))}
+        pending = []
+        for item in unknown_widget_edits:
+            name = _compact_name(item.get("name"))
+            if name and name not in canvas_names and _has_chart_type(item):
+                continue
+            pending.append(item)
+        if pending:
+            allow_utterance = _ADD_WIDGET_RE.search(user_utterance(utterance)) is None
+            assigned = _assign_ids(
+                pending,
+                widgets,
+                utterance if allow_utterance else "",
+                taken_widgets,
+                pair_unnamed=False,
+                allow_new=True,
+            )
+            if _write_assigned_ids(pending, assigned, require=_has_chart_type) == "miss":
+                return _canvas_miss(widgets, groups)
 
     moved = _moved_group_ids(proposal.get("groups"), next_groups)
     for item in layout:
@@ -4678,11 +4713,7 @@ _ROLE_KEYS = {
 
 
 def widget_specs() -> dict[str, dict]:
-    specs = {}
-    for item in load_widget_capabilities().get("widgets") or []:
-        if isinstance(item, dict) and item.get("type"):
-            specs[str(item["type"])] = item
-    return specs
+    return catalog_widget_specs()
 
 
 def compact_text(text: str) -> str:

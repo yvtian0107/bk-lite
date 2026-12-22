@@ -10,9 +10,9 @@ from apps.operation_analysis.services.analysis_ai_harness import (
     classify_analysis_turn,
     gate_analysis_tool_plan,
     resolve_analysis_turn,
-    unmet_requirements,
+    review_analysis_requirements,
 )
-from apps.operation_analysis.services.analysis_write_scope import validate_analysis_write_scope
+from apps.operation_analysis.services.analysis_write_grant import apply_write_grant
 from apps.operation_analysis.services.dashboard_proposal_service import brief_from_source, prepare_dashboard_proposal, search_briefs
 from apps.operation_analysis.services.screen_proposal_service import prepare_screen_proposal
 from apps.opspilot.metis.llm.agent.tool_execution_planner import ToolExecutionPlan, ToolExecutionStep
@@ -85,71 +85,76 @@ def test_choice_continuation_keeps_the_original_task_and_a_correction_wins():
 
 def test_position_growth_background_and_explicit_coordinates():
     screen = {"screenId": "s1", "items": [{"id": "pie", "name": "资源类型分布", "chartType": "pie", "h": 200, "w": 300}]}
-    both = {"id": "pie", "chartType": "bar", "x": 1400}
-    assert (
-        validate_analysis_write_scope({"schemaVersion": "1.0", "items": [both]}, surface="screen", canvas=screen, utterance="把资源类型分布改成柱状图，再把它放到右边")
-        is None
-    )
-    chart_only = validate_analysis_write_scope(
-        {"schemaVersion": "1.0", "items": [{"id": "pie", "chartType": "bar"}]},
+    grant = {"grants": [{"target": "pie", "fields": ["chartType", "x", "h"]}], "exclude": [], "values": {}, "requirements": []}
+    both = apply_write_grant(
+        {"schemaVersion": "1.0", "items": [{"id": "pie", "chartType": "bar", "x": 1400}]},
+        grant,
         surface="screen",
         canvas=screen,
         utterance="把资源类型分布改成柱状图，再把它放到右边",
     )
-    assert chart_only is None
-    grown = validate_analysis_write_scope(
+    assert both["items"] == [{"id": "pie", "chartType": "bar", "x": 1400}]
+    grown = apply_write_grant(
         {"schemaVersion": "1.0", "items": [{"id": "pie", "h": 280}]},
+        {"grants": [{"target": "pie", "fields": ["h"]}], "exclude": [], "values": {"pie": {"h": {"compare": "gt"}}}, "requirements": []},
         surface="screen",
         canvas={**screen, "selectedId": "pie"},
         utterance="再大一点",
     )
-    assert grown is None
-    same_size = validate_analysis_write_scope(
+    assert grown["items"] == [{"id": "pie", "h": 280}]
+    same_size = apply_write_grant(
         {"schemaVersion": "1.0", "items": [{"id": "pie", "h": 200}]},
+        {"grants": [{"target": "pie", "fields": ["h"]}], "exclude": [], "values": {"pie": {"h": {"compare": "gt"}}}, "requirements": []},
         surface="screen",
         canvas={**screen, "selectedId": "pie"},
         utterance="再大一点",
     )
-    assert same_size is None
-    background = validate_analysis_write_scope(
+    assert same_size["items"] == []
+    background = apply_write_grant(
         {"schemaVersion": "1.0", "items": [{"id": "new", "chartType": "line"}], "viewport": {"background": {"type": "preset"}}},
+        {"grants": [{"target": "*", "fields": ["viewport"]}], "exclude": [], "values": {}, "requirements": []},
         surface="screen",
         canvas={"screenId": "s1", "items": []},
         utterance="只改背景",
     )
-    assert background is None
-    pinned = validate_analysis_write_scope(
+    assert background.get("viewport") == {"background": {"type": "preset"}}
+    assert background["items"] == []
+    pinned = apply_write_grant(
         {"schemaVersion": "1.0", "items": [{"id": "pie", "x": 1200}]},
+        {"grants": [{"target": "pie", "fields": ["x"]}], "exclude": [], "values": {"pie": {"x": 1200}}, "requirements": []},
         surface="screen",
         canvas=screen,
         utterance="横坐标为 1200",
     )
-    assert pinned is None
-    replaced = validate_analysis_write_scope(
+    assert pinned["items"] == [{"id": "pie", "x": 1200}]
+    replaced = apply_write_grant(
         {"schemaVersion": "1.0", "items": [{"id": "pie", "x": 48}]},
+        {"grants": [{"target": "pie", "fields": ["x"]}], "exclude": [], "values": {"pie": {"x": 1200}}, "requirements": []},
         surface="screen",
         canvas=screen,
         utterance="横坐标为 1200",
     )
-    assert replaced is None
+    assert replaced["items"] == []
 
 
 def test_two_same_names_ask_only_for_the_target():
     canvas = {"widgets": [{"i": "a", "name": "CPU"}, {"i": "b", "name": "CPU"}]}
-    missed = validate_analysis_write_scope(
+    missed = apply_write_grant(
         {"schemaVersion": "1.0", "layout": [{"i": "a", "valueConfig": {"chartType": "bar"}}]},
+        {"grants": [{"target": "CPU", "fields": ["chartType"]}], "exclude": [], "values": {}, "requirements": []},
         surface="dashboard",
         canvas=canvas,
         utterance="改成柱状图",
     )
-    assert missed["reason"] == "instruction_unclear"
-    selected = validate_analysis_write_scope(
+    assert missed["layout"] == []
+    selected = apply_write_grant(
         {"schemaVersion": "1.0", "layout": [{"i": "b", "valueConfig": {"chartType": "bar"}}]},
+        {"grants": [{"target": "b", "fields": ["chartType"]}], "exclude": [], "values": {}, "requirements": []},
         surface="dashboard",
         canvas={**canvas, "selectedId": "b"},
         utterance="改成柱状图",
     )
-    assert selected is None
+    assert selected["layout"][0]["valueConfig"]["chartType"] == "bar"
 
 
 def _status_brief(*, default="active"):
@@ -522,9 +527,11 @@ def test_partial_success_keeps_the_valid_widgets_and_names_the_gap():
     skipped = prepared["skipped"]
     assert skipped[0]["reason"] == "param-required"
     assert "status" in skipped[0]["missing"]
-    gaps = unmet_requirements("展示主机总数、资源类型分布、各业务资源数量和近一个月资源增长趋势", prepared["proposal"]["layout"])
+    review = review_analysis_requirements("展示主机总数、资源类型分布、各业务资源数量和近一个月资源增长趋势", candidate=prepared["proposal"]["layout"])
+    gaps = review["missing"]
     assert any("分布" in item or "数量" in item or "趋势" in item for item in gaps)
-    assert all("总数" not in item for item in gaps)
+    assert all(item["verdict"] != "met" for item in review["requirements"])
+    assert review["complete"] is False
 
 
 def _brief(source_id, name, desc, charts, tags):
@@ -601,20 +608,23 @@ def test_redesign_keeps_bindings_and_allows_presentation():
             }
         ],
     }
-    moved = validate_analysis_write_scope(
+    grant = {"grants": [{"target": "*", "fields": ["chartType", "x", "y", "viewport"]}], "exclude": [], "values": {}, "requirements": []}
+    moved = apply_write_grant(
         {"schemaVersion": "1.0", "items": [{"id": "a", "chartType": "gauge", "x": 80, "y": 80}], "viewport": {"background": {"type": "preset"}}},
+        grant,
         surface="screen",
         canvas=canvas,
         utterance="帮我重新设计一下这个大屏，让它更适合领导汇报",
     )
-    assert moved is None
-    rebound = validate_analysis_write_scope(
+    assert moved["items"][0]["chartType"] == "gauge"
+    rebound = apply_write_grant(
         {"schemaVersion": "1.0", "items": [{"id": "a", "valueConfig": {"dataSource": 9}}]},
+        grant,
         surface="screen",
         canvas=canvas,
         utterance="帮我重新设计一下这个大屏，让它更适合领导汇报",
     )
-    assert rebound is None
+    assert rebound["items"] == []
 
 
 ORIGINAL = "帮我配置一张告警大屏，展示最新告警列表"
@@ -768,6 +778,12 @@ def test_search_and_proposal_keep_one_resolution(monkeypatch):
                 "user_message": message,
                 "extra_config": extra,
                 "graph_request": Request(message, extra, history),
+                "analysis_write_grant": {
+                    "grants": [{"target": "*", "fields": ["*"], "create": True}],
+                    "exclude": [],
+                    "values": {},
+                    "requirements": [],
+                },
             }
         }
 
@@ -836,7 +852,7 @@ def test_search_and_proposal_keep_one_resolution(monkeypatch):
 def test_closed_tasks_are_not_revived_by_history_or_a_foreign_card(monkeypatch):
     from django.test import override_settings
 
-    from apps.operation_analysis.services.analysis_ai_harness import recall_analysis_turn, remember_analysis_turn
+    from apps.operation_analysis.services.analysis_ai_harness import begin_analysis_request, recall_analysis_turn, remember_analysis_turn
     from apps.opspilot.metis.llm.agent.tool_execution_planner import ensure_dashboard_prepare_follows_search
     from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal, prepare_screen_proposal
 
@@ -864,6 +880,12 @@ def test_closed_tasks_are_not_revived_by_history_or_a_foreign_card(monkeypatch):
                 "user_message": message,
                 "extra_config": merged,
                 "graph_request": Request(message, merged, history),
+                "analysis_write_grant": {
+                    "grants": [{"target": "*", "fields": ["*"], "create": True}],
+                    "exclude": [],
+                    "values": {},
+                    "requirements": [],
+                },
             }
         }
 
@@ -900,6 +922,7 @@ def test_closed_tasks_are_not_revived_by_history_or_a_foreign_card(monkeypatch):
             assert tool not in tools_of("返回条数设置为 10", surface, "7", history=history)
             assert tool not in tools_of("是", surface, "7", extra={"pending_question": PENDING}, history=history)
 
+            begin_analysis_request(key, actor, token=f"{surface}-after-cancel", continued=False)
             remember_analysis_turn(key, actor, _open_task(surface))
             assert tool not in tools_of("1", surface, "8", history=history)
             closed = recall_analysis_turn(key, actor)
@@ -907,6 +930,7 @@ def test_closed_tasks_are_not_revived_by_history_or_a_foreign_card(monkeypatch):
             assert ORIGINAL in closed["instruction"]
             assert tool not in tools_of("是", surface, "7", extra={"pending_question": PENDING}, history=history)
 
+            begin_analysis_request(key, actor, token=f"{surface}-after-switch", continued=False)
             remember_analysis_turn(key, actor, _open_task(surface))
             tools_of("帮我新建一个饼图", surface, "7")
             replaced = recall_analysis_turn(key, actor)
@@ -986,6 +1010,12 @@ def test_foreign_card_replies_do_not_continue_and_numeric_parameters_stay(monkey
                 "user_message": message,
                 "extra_config": merged,
                 "graph_request": Request(message, merged),
+                "analysis_write_grant": {
+                    "grants": [{"target": "*", "fields": ["*"], "create": True}],
+                    "exclude": [],
+                    "values": {},
+                    "requirements": [],
+                },
             }
         }
 

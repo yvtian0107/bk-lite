@@ -27,6 +27,30 @@ _ORIGIN_STATE_TTL = _LEDGER_MAX_AGE
 _CONNECTION_TYPES = {"mysql", "postgresql", "rest_api", "elasticsearch"}
 _SOURCE_TYPES = _CONNECTION_TYPES | {"prometheus", "nats", "excel"}
 _WIDGET_QUERY_TYPES = {"prometheus"}
+
+
+def origin_source_types() -> tuple[str, ...]:
+    return tuple(sorted(_SOURCE_TYPES))
+
+
+def origin_identity_fields(source_type: str) -> list[str]:
+    if source_type not in _SOURCE_TYPES or source_type == "excel":
+        return ["file"] if source_type == "excel" else []
+    return _identity_missing({"source_type": source_type}, [])
+
+
+def origin_create_fields(source_type: str) -> list[str]:
+    if source_type in {"mysql", "postgresql"}:
+        return ["database", "username", "password"]
+    return []
+
+
+def origin_optional_auth_fields(source_type: str) -> list[str]:
+    if source_type in {"prometheus", "rest_api", "elasticsearch"}:
+        return ["username", "password"]
+    return []
+
+
 _MISSING_LABELS = {
     "source_type": "数据源类型",
     "file": "Excel 文件",
@@ -149,6 +173,9 @@ def resolve_dashboard_data_origin(
     conversation_key: str = "",
     editing_dashboard_id=None,
     edit_state_too_long: bool = False,
+    canvas_id=None,
+    surface: str = "",
+    task_seq=None,
 ) -> dict:
     text = user_utterance(utterance or "").strip()
     body = intent if isinstance(intent, dict) else {}
@@ -160,6 +187,7 @@ def resolve_dashboard_data_origin(
     else:
         token = str(ledger or "")
     state = _load_ledger(token, actor, team_id)
+    _remember_origin_goal(state, text, canvas_id=canvas_id, surface=surface, task_seq=task_seq)
     if _is_cancel(text):
         state["staged"] = None
         state["staged_utterance"] = ""
@@ -250,13 +278,9 @@ def saved_canvas_uses_datasource(source_id: int, *, exclude_dashboard_id=None) -
 
 _FORK_MESSAGE = "这条数据源不能原地修改。确认后在同一连接上另建一条，只配到这次的组件。"
 _UNKNOWN_CURRENT_FORK_MESSAGE = "无法确认是不是只有当前这张盘在用这条数据源。这次不会修改原来的数据源，确认后会在同一连接上另建一条，配到这次的组件。"
-_TOO_LONG_FORK_MESSAGE = (
-    "当前仪表盘的编辑状态过长，无法确认是不是只有当前这张盘在用这条数据源。这次不会修改原来的数据源，确认后会在同一连接上另建一条，配到这次的组件。"
-)
+_TOO_LONG_FORK_MESSAGE = "当前仪表盘的编辑状态过长，无法确认是不是只有当前这张盘在用这条数据源。这次不会修改原来的数据源，确认后会在同一连接上另建一条，配到这次的组件。"
 _SAVED_MESSAGE = "已保存。页面取消只恢复画布，不会撤销这些数据源。"
-_UNKNOWN_CURRENT_SAVED_MESSAGE = (
-    "新数据源已保存，原来的数据源没有修改。无法确认是不是只有当前这张盘在用原来的数据源。页面取消只恢复画布，不会撤销这条新数据源。"
-)
+_UNKNOWN_CURRENT_SAVED_MESSAGE = "新数据源已保存，原来的数据源没有修改。无法确认是不是只有当前这张盘在用原来的数据源。页面取消只恢复画布，不会撤销这条新数据源。"
 _TOO_LONG_SAVED_MESSAGE = "新数据源已保存，原来的数据源没有修改。当前仪表盘的编辑状态过长，无法确认是不是只有当前这张盘在用原来的数据源。页面取消只恢复画布，不会撤销这条新数据源。"
 
 
@@ -274,6 +298,8 @@ def _saved_message(plan) -> str:
         return _TOO_LONG_SAVED_MESSAGE
     if reason == "unknown_current_dashboard":
         return _UNKNOWN_CURRENT_SAVED_MESSAGE
+    if isinstance(plan, dict) and plan.get("goal") == "create_then_canvas":
+        return "已保存。画布草稿尚未保存。页面取消只恢复画布，不会撤销这些数据源。"
     return _SAVED_MESSAGE
 
 
@@ -570,11 +596,7 @@ def _plan(text, intent, state, actor, team_id, group_ids, editing_dashboard_id=N
         state["staged"] = None
         state["phase"] = "disclosed"
         state["disclosed_ids"] = reusable_ids
-        message = (
-            "这些数据源可以复用。仍要单独新建，请再说明一次。没有保存。"
-            if source_type in _WIDGET_QUERY_TYPES
-            else "已经有完全相同的数据源。可以用已有的，或再说明一次新建。没有保存。"
-        )
+        message = "这些数据源可以复用。仍要单独新建，请再说明一次。没有保存。" if source_type in _WIDGET_QUERY_TYPES else "已经有完全相同的数据源。可以用已有的，或再说明一次新建。没有保存。"
         return _emit(
             state,
             actor,
@@ -711,8 +733,25 @@ def _plan_revision(
     )
 
 
+def _remember_origin_goal(state, text, canvas_id=None, surface="", task_seq=None):
+    from apps.operation_analysis.services.analysis_ai_harness import datasource_task_goal
+
+    if not state.get("goal"):
+        goal = datasource_task_goal(text, on_canvas=bool(canvas_id))
+        if goal:
+            state["goal"] = goal
+    if canvas_id not in (None, "") and not state.get("canvasId"):
+        state["canvasId"] = str(canvas_id)
+    if surface and not state.get("surface"):
+        state["surface"] = str(surface)
+    if isinstance(task_seq, int) and state.get("taskSeq") is None:
+        state["taskSeq"] = task_seq
+
+
 def _commit(state, actor, team_id, editing_dashboard_id=None) -> dict:
     plan = state.get("staged") or {}
+    if isinstance(plan, dict) and state.get("goal"):
+        plan = {**plan, "goal": state.get("goal")}
     requested = _positive_id(editing_dashboard_id)
     if requested is not None and isinstance(plan, dict) and plan.get("mode") == "update":
         plan["exclude_dashboard_id"] = requested
@@ -776,6 +815,7 @@ def _write(plan, actor, team_id) -> dict:
             widgets.append(
                 {
                     "widget_key": widget["widget_key"],
+                    "widget_key_explicit": widget.get("widget_key_explicit") is True,
                     "dataSource": row.id,
                     "chartType": widget["chart_type"],
                     "dataSourceParams": widget.get("params") or [],
@@ -874,6 +914,7 @@ def _write_update(plan, actor, team_id) -> dict:
         widgets.append(
             {
                 "widget_key": widget["widget_key"],
+                "widget_key_explicit": widget.get("widget_key_explicit") is True,
                 "dataSource": row.id,
                 "chartType": widget["chart_type"],
                 "dataSourceParams": widget.get("params") or [],
@@ -1039,6 +1080,7 @@ def _stage_source(source_type, intent, query, connection, namespace, reserved_na
     charts = _charts(source_type, query, fields)
     widget = {
         "widget_key": query["widget_key"],
+        "widget_key_explicit": query.get("widget_key_explicit") is True,
         "chart_type": str(query.get("chart_type") or ("line" if source_type == "prometheus" else "single")),
         "params": _prometheus_widget_params(query) if source_type == "prometheus" else [],
         "fields": fields,
@@ -1093,6 +1135,7 @@ def _stage_update(source, query) -> dict:
         "widgets": [
             {
                 "widget_key": query["widget_key"],
+                "widget_key_explicit": query.get("widget_key_explicit") is True,
                 "chart_type": str(query.get("chart_type") or "single"),
                 "params": [],
                 "fields": fields,
@@ -1270,6 +1313,7 @@ def _reuse_widget(query, source) -> dict:
         fields = fields or [name for name, _type, _title in _PROMETHEUS_FIELDS]
     return {
         "widget_key": query["widget_key"],
+        "widget_key_explicit": query.get("widget_key_explicit") is True,
         "dataSource": source.id,
         "chartType": str(query.get("chart_type") or ("line" if source.source_type == "prometheus" else "single")),
         "dataSourceParams": _prometheus_widget_params(query) if source.source_type == "prometheus" else [],
@@ -1303,6 +1347,10 @@ def _emit(
         "widgets": list(widgets or []),
         "connections": list(connections or []),
         "sources": list(sources or []),
+        "goal": str(state.get("goal") or ""),
+        "surface": str(state.get("surface") or ""),
+        "canvasId": str(state.get("canvasId") or ""),
+        "taskSeq": state.get("taskSeq"),
     }
     public = _scrub_value(public, secrets)
     token = _dump_ledger(actor, team_id, state)
@@ -1373,7 +1421,7 @@ def _copy_queries(raw) -> list[dict]:
 
 
 def _apply_named_chart(queries, chart: str) -> list[dict]:
-    items = _copy_queries(queries) or [{"widget_key": "widget-1"}]
+    items = _copy_queries(queries) or [{"widget_key": "widget-1", "widget_key_explicit": False}]
     kept = []
     seen = []
     for item in items:
@@ -1454,7 +1502,18 @@ def _prepare_turn(text: str, intent: dict, state: dict) -> dict:
 
 
 def _empty_state():
-    return {"staged": None, "staged_utterance": "", "phase": "", "disclosed_ids": [], "created_source_ids": [], "collected": {}}
+    return {
+        "staged": None,
+        "staged_utterance": "",
+        "phase": "",
+        "disclosed_ids": [],
+        "created_source_ids": [],
+        "collected": {},
+        "goal": "",
+        "surface": "",
+        "canvasId": "",
+        "taskSeq": None,
+    }
 
 
 def _load_ledger(token, actor, team_id) -> dict:
@@ -1481,6 +1540,10 @@ def _load_ledger(token, actor, team_id) -> dict:
     state["created_source_ids"] = [int(item) for item in body.get("created_source_ids") or [] if isinstance(item, int) or str(item).isdigit()]
     collected = body.get("collected")
     state["collected"] = collected if isinstance(collected, dict) else {}
+    state["goal"] = str(body.get("goal") or "")
+    state["surface"] = str(body.get("surface") or "")
+    state["canvasId"] = str(body.get("canvasId") or "")
+    state["taskSeq"] = body.get("taskSeq") if isinstance(body.get("taskSeq"), int) else None
     return state
 
 
@@ -1886,7 +1949,9 @@ def _queries(intent) -> list[dict]:
         if not isinstance(item, dict):
             continue
         copied = dict(item)
-        copied["widget_key"] = str(copied.get("widget_key") or f"widget-{index + 1}")
+        raw_key = str(copied.get("widget_key") or "").strip()
+        copied["widget_key_explicit"] = bool(raw_key)
+        copied["widget_key"] = raw_key or f"widget-{index + 1}"
         items.append(copied)
     return items
 

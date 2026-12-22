@@ -33,12 +33,16 @@ from apps.operation_analysis.services.analysis_ai_harness import (
     is_affirmation,
     merge_analysis_notice,
     notice_for,
+    public_analysis_value,
     resolve_analysis_turn,
+    review_analysis_requirements,
     scope_utterance,
-    unmet_requirements,
     validate_proposal_envelope,
 )
-from apps.operation_analysis.services.analysis_write_scope import validate_analysis_write_scope
+from apps.operation_analysis.services.dashboard_editor_catalog import capability_detail as dashboard_capability_detail
+from apps.operation_analysis.services.dashboard_editor_catalog import capability_index as dashboard_capability_index
+from apps.operation_analysis.services.datasource_origin_catalog import capability_detail as datasource_capability_detail
+from apps.operation_analysis.services.datasource_origin_catalog import capability_index as datasource_capability_index
 from apps.operation_analysis.services.screen_editor_catalog import capability_detail, capability_index
 from apps.opspilot.metis.llm.tools.rpc_identity import resolve_rpc_user_info
 from apps.opspilot.services.skill_channel_tool_organization import OrganizationChoiceRequired
@@ -470,12 +474,12 @@ def _model_failure(result: dict) -> dict:
 def _coverage_view(proposal: dict) -> dict:
     """对照只用配置键。组件说明会抄数据源描述，不能当成已经配上的系列。"""
     layout = []
-    for item in proposal.get("layout") or []:
+    for item in list(proposal.get("layout") or []) + list(proposal.get("items") or []):
         if not isinstance(item, dict):
             continue
         config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
         entry = {"valueConfig": {key: value for key, value in config.items() if key != "description"}}
-        for key in ("name", "w", "h", "x", "y", "removed", "groupId"):
+        for key in ("name", "title", "w", "h", "x", "y", "removed", "groupId", "chartType", "dataSource", "fields"):
             if item.get(key) not in (None, ""):
                 entry[key] = item.get(key)
         layout.append(entry)
@@ -1145,7 +1149,7 @@ def _drop_satisfied_quotes(parsed: dict, proposal: dict, origins=None) -> dict:
     return {**parsed, "missing": missing}
 
 
-def _instruction_coverage(message: str, proposal: dict, config: RunnableConfig | None, origins=None) -> dict | None:
+def _instruction_coverage(message: str, proposal: dict, config: RunnableConfig | None, origins=None, grant=None, before=None) -> dict | None:
     """原话里的要求有没有写进方案。没有模型时无法对照，返回 None，调用方沿用合法性结果。"""
     text = str(message or "").strip()
     configurable = config.get("configurable") if isinstance(config, dict) else {}
@@ -1155,6 +1159,9 @@ def _instruction_coverage(message: str, proposal: dict, config: RunnableConfig |
     view = json.dumps(_coverage_view(proposal), ensure_ascii=False, default=str)
     prompt = (
         "判断用户原话里点名的配置是否都已经写进方案。不要限定配置项种类，原话没提到的不要另加要求。\n"
+        "同时阅读授权需求列表。原话里有、列表里没有的需求仍要核对，不能因为列表漏了就当成已经完成。\n"
+        "修改前画布上已经满足的需求不要当成缺失。一张表或一个组件可以满足多项。文本、时钟和装饰不能满足数据需求。\n"
+        "标题相同不等于已经满足。没有查询证据时不要宣布业务完成。\n"
         "认字段和值的含义，不要要求用户原话原样出现在 JSON 里。\n"
         "h、w、x、y 的数字就是高度、宽度和位置，单位是网格。h 为 20 就满足「20个单位」或「高度 20」。\n"
         "removed 为 true 是删除，groupId 为空是移出分组，overlayFields 是叠加的另一组字段，overlayRightAxis 为 true 是右轴。\n"
@@ -1166,8 +1173,11 @@ def _instruction_coverage(message: str, proposal: dict, config: RunnableConfig |
         "这些和来源对得上时不要放进 missing。对不上仍要放进 missing。"
         "图表类型、字段、尺寸，以及 Prometheus 写在组件参数上的查询、时间范围、步长，仍按方案核对。"
         "同一句里还有组件配置时，不要因为来源对得上就当成整句已经满足。\n"
+        "复核不能授予新的写入，也不能否决已经合法的配置。\n"
         '只输出 JSON：{"covered": true} 或 {"covered": false, "missing": [{"quote": "原话片段", "expected": 40}], "ask_user": false}\n\n'
-        f"来源：\n{json.dumps(origins or [], ensure_ascii=False, default=str)}\n\n"
+        f"来源：\n{json.dumps(public_analysis_value(origins or []), ensure_ascii=False, default=str)}\n\n"
+        f"授权需求：\n{json.dumps((grant or {}).get('requirements') or [], ensure_ascii=False, default=str)}\n\n"
+        f"修改前画布：\n{json.dumps(before or [], ensure_ascii=False, default=str)}\n\n"
         f"用户原话：\n{text}\n\n方案：\n{view}"
     )
     try:
@@ -1445,7 +1455,6 @@ def _finish_analysis_payload(payload: dict, record: dict, caller, config) -> dic
     if not isinstance(data, dict):
         data = {}
         payload["data"] = data
-    data["turn"] = record
     notice = str(record.get("notice") or "")
     hint = merge_analysis_notice(str(payload.get("_next_step_hint") or payload.get("error") or ""), notice)
     if hint:
@@ -1457,88 +1466,53 @@ def _finish_analysis_payload(payload: dict, record: dict, caller, config) -> dic
     if target is not None:
         record["targetId"] = str(target)
     remember_analysis_turn(_conversation_key(config), _analysis_actor(caller), record)
+    data["turn"] = public_analysis_value(record)
+    if "origins" in data:
+        data.pop("origins", None)
     return payload
 
 
-@tool(
-    description=(
-        "校验运营分析仪表盘方案。通过后由页面尝试应用到编辑态，不要再次调用。"
-        'proposal.schemaVersion 固定为 "1.0"。layout 是扁平组件数组，禁止 row、children。'
-        "dataSource 只能填 search_data_sources 返回的数字 id，或 resolve_dashboard_data_origin 在用户确认并保存后返回的数字 id。字段只能填该数据源 fields 里的 name。"
-        "dataSourceParams 的值必须来自该参数自己的选项。静态用选项里的 value，动态用选项源 labelField 对上的 valueField。"
-        "选项依赖上游时，先把被引用的参数写成它自己的选项值。对不上就按返回的 choices 重写，不要用其它接口的 id，也不要让用户去下拉框里选。"
-        "chartType 必须属于该数据源的 chart_type。composedLineBar 例外：它不要求数据源声明这个类型，sources 恰好两路，每路只能是 line 或 bar，并带上该路 dataSource 和完整字段映射，不能嵌套合成图。"
-        "方案没写到的已有组件都留下，包括普通数据卡和合成图。拆开合成图时用原组件 i 写成一张折线或柱状，再写另一张。删除任何组件都写 removed:true，不能靠省略来删除。"
-        "删改已有组件或分组时，i 必须是当前画布上的编号。名称能对上时会改到那个编号。组件或分组的 i 对不上则方案不写入，用返回的 widgets、groups 重写，不要新编编号。"
-        "放入已有分组时，groupId 用该分组的编号。groupId 对不上分组编号，也不是这次新建分组的唯一名称时，只去掉这项，其余配置仍写入，组件没有进组。"
-        "合成图任一路查询失败或两类目没有交集时，只跳过这一张并提示，其余照常写入。部分重叠和单位不同直接写入，不弹确认。"
-        "single、gauge 没有 scalarCalc 时 selectedFields 必须有一个字段。scalarCalc.method 可以是 count、avg、max、min、sum、latest，latest 还要 timeField。"
-        "除了 count，scalarCalc.field 用 selectedFields 里的数值字段。必填参数不要写空数组。"
-        "没写值的必填参数，用用户原话对这个参数自己的选项名称或值。唯一对上一个就用那个；多选把对上的那些都用上。这两种 fromUtterance 为 true。"
-        "单选对上多个，或一个都对不上时，有数据源声明的默认值就用声明默认，fromUtterance 为 false。回复要说明这是声明默认，不是用户指定。静态选项的第一项不是声明默认。"
-        "没有声明默认就不要写入，向用户询问该参数，不要用选项第一项。"
-        "只询问 pending 里仍缺的必填参数。该条有 choices 时，把其中的 label 和 value 列给用户选。"
-        "不要问用户数据源支持哪些选项，不要编造选项名。时间范围和日期范围用 pending.choices 里的固定预设，不要编 7d、168h。"
-        "自定义只说明需要起止时间。不要把 0 列成可写入的值。"
-        "同一轮里用户前后指定了不同的值时，用较晚的那句。用户指定的合法值优先于方案里已经写下的值。"
-        "询问时间范围或日期范围时，可以把「自定义」和预设一起告诉用户。自定义必须给出起止时间。"
-        '时间范围写成长度为 2 的毫秒时间戳数组。日期范围写成 {rangeType:"custom", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。不要把 0 写成参数值。'
-        "不要把 filledParams 里已经补上的参数再问一遍。不要说用户选择了原话里没有的时间范围。"
-        "非必填没写值时不要填，省略 value，画布上的原值才会留下。有上游就先确定上游。"
-        "candidates[].desc 和 params[].desc 里写明的规则必须遵守。例如「必须同时填写时间字段和时间范围，时间都空表示不按时间过滤」。"
-        "single 可写 descriptionField 和 valueConfig.singleStyle。showIcon 为 true 才显示图标，iconPosition 为 left 或 right，iconSize 为 small、medium 或 large。"
-        "iconKey 必须是图标库 id，例如 cc-host。用户没点名具体图标就写 cc-default。不能编一个库里没有的名字。"
-        "showIcon、iconKey、iconPosition、iconSize 写在组件根上也会收进 valueConfig.singleStyle。"
-        "interaction 用 kind（title 或 data）、url、openMode（sameTab 或 newTab）。新标签打开写 openMode 为 newTab。"
-        "singleStyle、interaction、scalarCalc、filterBindings 以及其它图表配置写在 valueConfig 里。写在组件根上也会收进 valueConfig。"
-        "gauge 可写 gaugeMin、gaugeMax、gaugeShape（semicircle 或 circle）。同时写了最小和最大时，最大必须大于最小。"
-        "line、bar 写 dimensionField，数值用 valueField 或 valueFields。seriesField 不能和两个及以上 valueFields 同时写。"
-        "柱状，以及写了 overlayFields 的折线，可写 displayLimit、sortByValue、stackBars。折线和柱状都可写 referenceLines。"
-        "line 或 bar 可在同一次查询叠加另一种形状，这不是新的 chartType，数据源也不必声明叠加类型。"
-        "overlayFields 是叠加数值，可与主数值重复，不能是类目列。只有一列时才能写 overlaySeriesField，多列再写系列会冲突。"
-        "没有主类目和主数值时不能只写叠加。overlayRightAxis 为 true 才写 overlayUnit、overlayUnitId、overlayConversionFactor、overlayDecimalPlaces。"
-        "这 7 个键不写就保留，写了就覆盖。overlayRightAxis 写 false 会关掉已有右轴并去掉右轴单位。清空只写 overlayFields:[]。"
-        "改成两列及以上叠加时，必须同时把 overlaySeriesField 写成空字符串来清掉系列。"
-        "不写这个键不会删掉画布上的旧系列，合并会被拦住，叠加不会更新。"
-        "已叠加的图不要改成 composedLineBar，sources 里不要写 overlay 键。"
-        "pie 的 dimensionField 与 valueField 成对，或 pieScalarFields 至少两项。可写 displayLimit、sortByValue，以及 unit、decimalPlaces、conversionFactor。"
-        "table、eventTable 用 tableConfig.columns，字段是 key、title、visible、order、width。"
-        "table 还可写 cellType、valueMappings、cellThresholdColors。eventTable 不要写单元格样式。"
-        "列按 key 更新，没写到的原列保留。新 key 是新增列。删除列写 removed:true。可写 tableConfig.filterFields。不要把 table 的列写成 selectedFields。"
-        "topN 写 topNLabelField、topNValueField，可写 displayLimit。不要写 topNScalarFields、barMode、barMax。"
-        "这三项写了也会被去掉，不会因此失败，也不单独警告。"
-        "仪表盘没有自动滚动，不要写 autoScroll 或 scrollSeconds。"
-        "用户点名要自动滚动时，告诉他要到大屏画布里使用。写了会被去掉，其余配置仍写入。"
-        "multiValue 写 multiValueLabelField、multiValueValueField。"
-        "eventTimeline 的 timeField 和 titleField 必填，description、category、status、link 可选，sortOrder 为 asc 或 desc，缺省 desc。"
-        "radar 写 indicators，或同时写 arrayNameField 与 arrayValueField，可写 min、max。"
-        "新建雷达必须带上指标或成对的数组字段。缺了就不写入这张，其余照常写入。改已有雷达时省略这些键表示保留。"
-        "显式写成空指标则这张保持原样并提示。不要因为一张缺项让整份方案失败。"
-        "cardList 的 titleField 必填，可写 leading、descriptionField、badgeField、trailingPrimaryField、trailingSecondaryField、layout。"
-        "新建卡片必须写 titleField。前导 type 为 field 时 field 也不能空。缺了就不写入这张。"
-        "改已有卡片时省略 titleField 表示保留。显式写成空标题或空前导字段则保持原样并提示。"
-        "nodeGraph 的 identityMode 为 ip 或 service。source、target、value 必填，service 还要 targetPort。"
-        "topologyMap 只写数据源、查询参数、filterBindings 和标题链接，没有字段角色。"
-        "interaction、singleStyle、scalarCalc、filterBindings 写了就覆盖，不写就保留。名称和说明可写，标题可以插入筛选变量。"
-        "图表类型和数据源都不变时，没写的键留在画布上，即使改了字段角色或 descriptionField。换图表类型或换数据源才整份替换。" + DASHBOARD_GRID_CONTRACT + "已有坐标能放进 24 列就原样保留。"
-        "只写用户这句话点名的配置。没点名的图表字段、位置和宽高都不要写，省略的键留在画布上。"
-        "点名的宽度写 w，高度写 h。新组件没写坐标时不要填 0 或 8，页面会排到空位。"
-        "用户没提分组时，不要改已有组件原来属于哪一组。"
-        "如果方案里新建了分组，属于这些组的新组件必须写 groupId，值用这个分组的编号。"
-        "filters 不写就保留定义，写 [] 也不清空。可改已有项的 enabled、name、defaultValue、order、inputConfig，没写到的定义留下。"
-        "removed 不能删除筛选定义。新增定义的 key 必须是画布组件数据源上真实存在的参数，不能自造对不上的筛选项。"
-        "filterValues 是当前选中的值，不写就保留。某条 id 写 null、空字符串或空数组才清空该条当前值，不要靠改 defaultValue 假装清空。"
-        "filterBindings 写了就覆盖，不写就保留。组件是否跟随某条全局筛选看 filterBindings。"
-        "groups 不写就保留分组和入组关系。新建或改名只写 groups 的 i 和 name，不要写 x、y、w、h。"
-        "页面会按标题高度把新分组依次接在现有内容下面。不要把多个新分组都写成同一个 y，尤其不要都写 0。"
-        "解散一组写 removed:true。组件 groupId 写了才入组，null 才移出。已有组件不写 groupId 则留在原来的组里。"
-        "refreshInterval 只能是 0、60000、300000、600000，不写则保持原值。"
-        "otherConfig.dataVariables 可写数据变量，字段是 id、name、dataSourceId、valueField、params、filterBindings、paramInputs。"
-        "写了会替换整份变量列表。不写 otherConfig 则保留已有变量。不要写 timeSelector。"
-        "dashboard_id 用 current。用户要求搭建时必须调用本工具，不能只输出文字方案。"
-    )
-    + _INPUT_CONTROL_HINT
+_DASHBOARD_PROPOSAL_HINT = (
+    "校验运营分析仪表盘方案。通过后由页面尝试应用到编辑态，不要再次调用。"
+    'proposal.schemaVersion 固定为 "1.0"。layout 是扁平组件数组，禁止 row、children。'
+    "dataSource 只能填 search_data_sources 返回的数字 id，或 resolve_dashboard_data_origin 在用户确认并保存后返回的数字 id。字段只能填该数据源 fields 里的 name。"
+    "dataSourceParams 的值必须来自该参数自己的选项。静态用选项里的 value，动态用选项源 labelField 对上的 valueField。"
+    "选项依赖上游时，先把被引用的参数写成它自己的选项值。对不上就按返回的 choices 重写，不要用其它接口的 id，也不要让用户去下拉框里选。"
+    "chartType 必须属于该数据源的 chart_type。方案没写到的已有组件都留下。删除任何组件都写 removed:true，不能靠省略来删除。"
+    "删改已有组件或分组时，i 必须是当前画布上的编号。名称能对上时会改到那个编号。组件或分组的 i 对不上则方案不写入，用返回的 widgets、groups 重写，不要新编编号。"
+    "放入已有分组时，groupId 用该分组的编号。groupId 对不上分组编号，也不是这次新建分组的唯一名称时，只去掉这项，其余配置仍写入，组件没有进组。"
+    "合成图任一路查询失败或两类目没有交集时，只跳过这一张并提示，其余照常写入。"
+    "没写值的必填参数，用用户原话对这个参数自己的选项名称或值。唯一对上一个就用那个；多选把对上的那些都用上。这两种 fromUtterance 为 true。"
+    "单选对上多个，或一个都对不上时，有数据源声明的默认值就用声明默认，fromUtterance 为 false。回复要说明这是声明默认，不是用户指定。静态选项的第一项不是声明默认。"
+    "没有声明默认就不要写入，向用户询问该参数，不要用选项第一项。"
+    "只询问 pending 里仍缺的必填参数。该条有 choices 时，把其中的 label 和 value 列给用户选。"
+    "不要问用户数据源支持哪些选项，不要编造选项名。时间范围和日期范围用 pending.choices 里的固定预设，不要编 7d、168h。"
+    "自定义只说明需要起止时间。不要把 0 列成可写入的值。"
+    "同一轮里用户前后指定了不同的值时，用较晚的那句。用户指定的合法值优先于方案里已经写下的值。"
+    "询问时间范围或日期范围时，可以把「自定义」和预设一起告诉用户。自定义必须给出起止时间。"
+    '时间范围写成长度为 2 的毫秒时间戳数组。日期范围写成 {rangeType:"custom", startDate, endDate}，日期是 YYYY-MM-DD，开始不得晚于结束。不要把 0 写成参数值。'
+    "不要把 filledParams 里已经补上的参数再问一遍。不要说用户选择了原话里没有的时间范围。"
+    "非必填没写值时不要填，省略 value，画布上的原值才会留下。有上游就先确定上游。"
+    "candidates[].desc 和 params[].desc 里写明的规则必须遵守。例如「必须同时填写时间字段和时间范围，时间都空表示不按时间过滤」。"
+    "同一数据源切换图表时，没再提交的有效参数留在画布上。换数据源不继承旧参数。" + DASHBOARD_GRID_CONTRACT + dashboard_capability_index() + "只写用户这句话点名的配置。没点名的图表字段、位置和宽高都不要写，省略的键留在画布上。"
+    "点名的宽度写 w，高度写 h。新组件没写坐标时不要填 0 或 8，页面会排到空位。"
+    "用户没提分组时，不要改已有组件原来属于哪一组。"
+    "如果方案里新建了分组，属于这些组的新组件必须写 groupId，值用这个分组的编号。"
+    "filters 不写就保留定义，写 [] 也不清空。filterValues 不写就保留。写 [] 也不清空筛选定义。"
+    "groups 不写就保留分组和入组关系。已有组件不写 groupId 则留在原来的组里。"
+    "dashboard_id 用 current。用户要求搭建时必须调用本工具，不能只输出文字方案。不要声称已经保存。"
+) + _INPUT_CONTROL_HINT
+_DASHBOARD_CAPABILITY_HINT = (
+    "读取仪表盘编辑器某一类配置的字段和合法值。category 由你根据要改的内容选择，例如 widget、layout、filters、groups、params、appearance、composed、overlay、refresh、variables、table。"
+    "不要根据用户原话里的词来决定类别。"
 )
+_DATASOURCE_CAPABILITY_HINT = (
+    "读取新增数据源某一类必填项、类型和确认规则。category 由你根据要补的内容选择，例如 types、mysql、postgresql、rest_api、elasticsearch、prometheus、nats、excel、confirm。"
+    "不要根据用户原话里的词来决定类别。结果不含凭据。"
+)
+
+
+@tool(description=_DASHBOARD_PROPOSAL_HINT)
 def prepare_dashboard_proposal(
     proposal: dict,
     dashboard_id: str = "current",
@@ -1577,6 +1551,16 @@ def prepare_screen_proposal(
 @tool(description=_SCREEN_CAPABILITY_HINT)
 def describe_screen_capability(category: str) -> dict:
     return capability_detail(category)
+
+
+@tool(description=_DASHBOARD_CAPABILITY_HINT)
+def describe_dashboard_capability(category: str) -> dict:
+    return dashboard_capability_detail(category)
+
+
+@tool(description=_DATASOURCE_CAPABILITY_HINT)
+def describe_datasource_capability(category: str) -> dict:
+    return datasource_capability_detail(category)
 
 
 def _analysis_turn_intent(config, screen: bool, utterance: str, canvas, caller):
@@ -1619,8 +1603,13 @@ def _analysis_rpc(method: str, kwargs: dict):
     return result if isinstance(result, dict) else None
 
 
-def _follow_up_gaps(instruction, written, skips, hint):
-    gaps = unmet_requirements(instruction, written or [])
+def _follow_up_gaps(instruction, written, skips, hint, grant=None, before=None, origins=None, review=None):
+    review = (
+        review
+        if isinstance(review, dict)
+        else review_analysis_requirements(instruction, grant=grant, before=before or [], candidate=written or [], origins=origins or [])
+    )
+    gaps = list(review["missing"])
     for skip in skips:
         if isinstance(skip, dict) and skip.get("reason") in {"param-required", "screen-widget-rejected"}:
             label = str(skip.get("name") or skip.get("detail") or skip.get("reason"))
@@ -1637,6 +1626,369 @@ def _follow_up_gaps(instruction, written, skips, hint):
     return gaps, focus_ids, hint
 
 
+def _canvas_write_identity(canvas, prior):
+    if not isinstance(canvas, dict):
+        return None
+    revision = canvas.get("canvasRevision")
+    epoch = canvas.get("sessionEpoch")
+    if not isinstance(revision, int) or isinstance(revision, bool) or not isinstance(epoch, str) or not epoch:
+        return None
+    task_seq = prior.get("taskSeq") if isinstance(prior, dict) else None
+    if not isinstance(task_seq, int) or isinstance(task_seq, bool) or task_seq < 1:
+        task_seq = 1
+    return {"taskSeq": task_seq, "baseRevision": revision, "sessionEpoch": epoch}
+
+
+def _analysis_request_token(config) -> str:
+    configurable = _configurable(config)
+    token = configurable.get("_analysis_request_token")
+    if isinstance(token, str) and token:
+        return token
+    token = uuid4().hex
+    configurable["_analysis_request_token"] = token
+    return token
+
+
+def _begin_canvas_request(config, caller, resolved, cancelled=False):
+    from apps.operation_analysis.services.analysis_ai_harness import begin_analysis_request
+
+    conversation = _conversation_key(config)
+    if not conversation or isinstance(caller, ValueError):
+        return None
+    return begin_analysis_request(
+        conversation,
+        _analysis_actor(caller),
+        token=_analysis_request_token(config),
+        continued=bool(resolved.get("continued")),
+        cancelled=cancelled or resolved.get("ended") == "cancel",
+    )
+
+
+def _claim_canvas_delivery(conversation, actor, proposal_id) -> bool:
+    from apps.operation_analysis.services.analysis_ai_harness import claim_analysis_delivery
+
+    return claim_analysis_delivery(conversation, actor, proposal_id)
+
+
+def flush_held_analysis_delivery(config) -> dict | None:
+    """规划执行结束时送出仍属于当前请求、且尚未投递的暂存。"""
+    from apps.operation_analysis.services.analysis_ai_harness import claim_analysis_delivery, recall_analysis_turn
+    from apps.opspilot.metis.llm.tools.search_terms import user_message_from_config
+
+    caller = _caller(config)
+    if isinstance(caller, ValueError):
+        return None
+    conversation = _conversation_key(config)
+    actor = _analysis_actor(caller)
+    record = recall_analysis_turn(conversation, actor)
+    if not isinstance(record, dict) or record.get("cancelled") is True or record.get("delivered") is True:
+        return None
+    held = record.get("held")
+    if not isinstance(held, dict) or not isinstance(held.get("proposal"), dict):
+        return None
+    if held.get("proposalId") != record.get("proposalId"):
+        return None
+    token = _configurable(config).get("_analysis_request_token")
+    if token and record.get("requestToken") and token != record.get("requestToken"):
+        return None
+    if not claim_analysis_delivery(conversation, actor, str(record.get("proposalId") or "")):
+        return None
+    surface = held.get("surface") or record.get("surface") or "dashboard"
+    prepared = held["proposal"]
+    grant = held.get("grant") or record.get("grant")
+    skips = [item for item in held.get("skips") or [] if isinstance(item, dict)]
+    value = {f"{surface}Id": str(held.get("target") or record.get("targetId") or ""), "proposal": prepared, "grant": grant}
+    if skips:
+        value["skips"] = skips
+    identity = held.get("identity") if isinstance(held.get("identity"), dict) else None
+    if identity:
+        value.update(identity)
+        value["proposalId"] = record.get("proposalId")
+    result = {"ok": True, "proposal": prepared, "pending": [], "pageAction": {"name": f"{surface}_config_apply", "value": value}}
+    if skips:
+        result["skipped"] = skips
+    hint = "合法组件已在本轮结束时送出。不要再次调用准备工具，也不要说已经修改或已经保存。"
+    written = prepared.get("items") if surface == "screen" else prepared.get("layout")
+    before = []
+    canvas = None
+    extra = _request_extra(config)
+    if isinstance(extra, dict):
+        canvas = extra.get("screen_canvas") if surface == "screen" else extra.get("dashboard_canvas")
+    if isinstance(canvas, dict):
+        before = canvas.get("items") if surface == "screen" else canvas.get("widgets")
+    requirement_review = review_analysis_requirements(
+        held.get("instruction") or user_message_from_config(config),
+        grant=grant,
+        before=before or [],
+        candidate=written or [],
+        origins=held.get("origins") or [],
+    )
+    gaps, focus_ids, hint = _follow_up_gaps(
+        held.get("instruction") or user_message_from_config(config),
+        written or [],
+        skips,
+        hint,
+        grant=grant,
+        before=before or [],
+        origins=held.get("origins") or [],
+        review=requirement_review,
+    )
+    if requirement_review["unknown"] and not requirement_review["complete"]:
+        hint += "需求是否已经满足还不能确认，不要宣布业务完成。"
+    turn = build_turn_record(
+        intent=held.get("intent") or record.get("intent") or "clarify",
+        surface=surface,
+        outcome="prepared",
+        review=held.get("review") or "not_requested",
+        temperature=held.get("temperature"),
+        skips=skips,
+        advisory=held.get("advisory") or [],
+        instruction=held.get("instruction") or "",
+        awaiting=bool(gaps),
+        focus_ids=focus_ids,
+        gaps=gaps,
+    )
+    turn.update(
+        proposalId=record.get("proposalId"),
+        targetId=str(held.get("target") or record.get("targetId") or ""),
+        grant=grant,
+        taskSeq=record.get("taskSeq"),
+        requestSeq=record.get("requestSeq"),
+        requestToken=record.get("requestToken"),
+        delivered=True,
+        held=None,
+        requirementReview=requirement_review,
+    )
+    if identity:
+        turn.update(identity)
+    result["turn"] = turn
+    from apps.operation_analysis.services.analysis_ai_harness import remember_analysis_turn
+
+    remember_analysis_turn(conversation, actor, turn)
+    result["turn"] = public_analysis_value(turn)
+    result.pop("origins", None)
+    return {"success": True, "_next_step_hint": hint, "data": result}
+
+
+def flush_held_analysis_tool_message(config):
+    from langchain_core.messages import ToolMessage
+
+    payload = flush_held_analysis_delivery(config)
+    if not payload:
+        return None
+    surface = ((payload.get("data") or {}).get("turn") or {}).get("surface") or "dashboard"
+    name = "prepare_screen_proposal" if surface == "screen" else "prepare_dashboard_proposal"
+    return ToolMessage(content=json.dumps(payload, ensure_ascii=False), tool_call_id=f"analysis-flush-{uuid4().hex}", name=name)
+
+
+def _analysis_entry_refusal(config, caller, resolved, opened, request_token, intent, instruction, utterance, canvas, saved, saved_source, prior):
+    """入口拦截：返回拒绝原因和提示，没有拦截时返回 None。"""
+    if isinstance(opened, dict) and opened.get("requestToken") and opened.get("requestToken") != request_token:
+        return {"reason": "write_scope", "hint": "这一次请求已经失效。"}
+    if isinstance(opened, dict) and opened.get("cancelled") is True and resolved.get("ended") != "cancel":
+        return {"reason": "intent_blocked", "hint": "这次请求已经取消。"}
+    if intent == "catalog":
+        return {"reason": "intent_blocked", "hint": _CATALOG_HINT}
+    from apps.operation_analysis.services.analysis_ai_harness import datasource_task_goal
+
+    saved_goal = saved.get("goal") if isinstance(saved, dict) else ""
+    if (
+        intent in {"read_only", "unsupported", "add_datasource"}
+        or datasource_task_goal(instruction, on_canvas=bool(canvas)) == "standalone"
+        or saved_goal == "standalone"
+    ):
+        if resolved.get("ended") == "cancel":
+            _begin_canvas_request(config, caller, resolved, cancelled=True)
+        return {"reason": "intent_blocked"}
+    if (is_affirmation(utterance) or _is_bare_choice(utterance)) and not resolved.get("continued") and not saved_source:
+        return {"reason": "instruction_unclear"}
+    extra = _request_extra(config)
+    reply = analysis_reply_state(extra)
+    if reply == "valid" and not _card_matches_open_task(extra.get("pending_question"), prior):
+        reply = "invalid"
+    if reply == "invalid" and not resolved.get("continued") and intent not in WRITE_INTENTS:
+        return {"reason": "instruction_unclear"}
+    if intent not in WRITE_INTENTS and not canvas:
+        return {"reason": "instruction_unclear" if intent in ("clarify", "none") else "intent_blocked"}
+    return None
+
+
+def _deliver_prepared_analysis(
+    *,
+    surface,
+    screen,
+    canvas,
+    instruction,
+    intent,
+    temperature,
+    config,
+    caller,
+    prior,
+    grant,
+    target,
+    result,
+    prepared,
+    stripped,
+    refuse,
+):
+    """授权裁剪之后：合并暂存、处理可修复项、送出页面动作并记录本轮。"""
+    from apps.operation_analysis.services.analysis_write_grant import grant_has_writes
+
+    origins = result.pop("origins", None)
+    before = []
+    if isinstance(canvas, dict):
+        before = canvas.get("items") if screen else canvas.get("widgets")
+    review, advisory = _coverage_review(_instruction_coverage(instruction, prepared, config, origins or [], grant=grant, before=before or []))
+    conversation = _conversation_key(config)
+    actor = _analysis_actor(caller)
+    from apps.operation_analysis.services.analysis_ai_harness import carry_user_param_skips, merge_held_proposal, repairable_skips, user_param_skips
+
+    held_before = prior.get("held") if isinstance(prior, dict) else None
+    if conversation and isinstance(held_before, dict):
+        prepared = merge_held_proposal(held_before, prepared, surface)
+    skips = carry_user_param_skips(held_before if isinstance(held_before, dict) else None, result.get("skipped") or [], prepared, surface)
+    result["proposal"] = prepared
+    if skips:
+        result["skipped"] = skips
+    identity = _canvas_write_identity(canvas, prior)
+    proposal_id = (prior or {}).get("proposalId") if isinstance(prior, dict) else None
+    if not isinstance(proposal_id, str) or not proposal_id:
+        proposal_id = uuid4().hex
+    repairable = repairable_skips(skips)
+    waiting = user_param_skips(skips)
+    value = {f"{surface}Id": str(target), "proposal": prepared, "grant": grant}
+    if stripped:
+        value["stripped"] = stripped
+    if skips:
+        value["skips"] = skips
+    if identity:
+        value.update(identity)
+        value["proposalId"] = proposal_id
+    held = {
+        "proposalId": proposal_id,
+        "taskSeq": (identity or {}).get("taskSeq") or (prior or {}).get("taskSeq") or 1,
+        "surface": surface,
+        "target": str(target),
+        "proposal": prepared,
+        "grant": grant,
+        "skips": skips,
+        "identity": identity,
+        "review": review,
+        "advisory": advisory,
+        "instruction": instruction,
+        "intent": intent,
+        "temperature": temperature,
+        "origins": origins or [],
+    }
+    written_now = prepared.get("items") if screen else prepared.get("layout")
+    requirement_review = review_analysis_requirements(
+        instruction,
+        grant=grant,
+        before=before or [],
+        candidate=written_now or [],
+        origins=origins or [],
+    )
+    if requirement_review["missing"]:
+        advisory = list(advisory) + [item for item in requirement_review["missing"] if item not in advisory]
+        if review == "checked":
+            review = "advisory"
+        held["review"] = review
+        held["advisory"] = advisory
+    if conversation and not repairable and requirement_review["repairableMissing"] and grant_has_writes(prepared, surface):
+        repairable = [
+            {
+                "reason": "requirement_omission",
+                "name": item,
+                "detail": item,
+            }
+            for item in requirement_review["repairableMissing"]
+        ]
+        skips = list(skips) + repairable
+        held["skips"] = skips
+    if conversation and repairable:
+        from apps.operation_analysis.services.analysis_ai_harness import hold_analysis_proposal
+
+        hold_analysis_proposal(conversation, actor, held)
+        pending = []
+        for item in repairable:
+            pending.append(
+                {
+                    "i": item.get("i"),
+                    "field": item.get("field") or ((item.get("missing") or [None])[0] if isinstance(item.get("missing"), list) else None),
+                    "reason": item.get("reason"),
+                    "allowedFields": item.get("allowedFields") or item.get("missing"),
+                }
+            )
+        record = build_turn_record(
+            intent=intent,
+            surface=surface,
+            outcome="noted",
+            review=review,
+            temperature=temperature,
+            skips=skips,
+            instruction=instruction,
+            awaiting=True,
+        )
+        record.update(
+            proposalId=proposal_id,
+            targetId=str(target),
+            grant=grant,
+            held=held,
+            requestToken=(prior or {}).get("requestToken"),
+            requestSeq=(prior or {}).get("requestSeq"),
+            requirementReview=requirement_review,
+        )
+        if identity:
+            record.update(identity)
+        omission = repairable[0].get("reason") == "requirement_omission"
+        payload = {
+            "success": False,
+            "error": "还有已授权需求未落到画布，已暂存合法组件，尚未送页面。" if omission else "组件字段不合法，已暂存其他合法组件，尚未送页面。",
+            "data": {"ok": False, "failureClass": "repairable", "reason": repairable[0].get("reason"), "pending": pending},
+        }
+        return _finish_analysis_payload(payload, record, caller, config)
+    if conversation and not _claim_canvas_delivery(conversation, actor, proposal_id):
+        return refuse("write_scope", hint="这一次请求已经送过页面动作。")
+    result["pageAction"] = {"name": f"{surface}_config_apply", "value": value}
+    hint = "只说明大屏方案中准备应用的内容和跳过的原因。不要再次调用，也不要说已经修改或已经保存。是否改上画布以页面提示为准。" if screen else _proposal_next_hint(result)
+    written = prepared.get("items") if screen else prepared.get("layout")
+    gaps, focus_ids, hint = _follow_up_gaps(
+        instruction, written or [], skips, hint, grant=grant, before=before or [], origins=origins or [], review=requirement_review
+    )
+    if requirement_review["unknown"] and not requirement_review["complete"]:
+        hint += "需求是否已经满足还不能确认，不要宣布业务完成。"
+    if waiting:
+        hint += "这些组件还缺用户参数，先送出已经合法的部分，再只问缺少的参数。"
+    record = build_turn_record(
+        intent=intent,
+        surface=surface,
+        outcome="prepared",
+        review=review,
+        temperature=temperature,
+        skips=skips,
+        advisory=advisory,
+        instruction=instruction,
+        awaiting=bool(gaps or waiting),
+        focus_ids=focus_ids,
+        gaps=gaps,
+    )
+    record.update(
+        proposalId=proposal_id,
+        targetId=str(target),
+        grant=grant,
+        held=None,
+        delivered=True,
+        requirementReview=requirement_review,
+        requestToken=(prior or {}).get("requestToken"),
+        requestSeq=(prior or {}).get("requestSeq"),
+    )
+    if identity:
+        record.update(identity)
+        value["proposalId"] = proposal_id
+        record["proposalId"] = proposal_id
+    return _finish_analysis_payload({"_next_step_hint": hint, **_ok(result)}, record, caller, config)
+
+
 def _prepare_analysis(surface, proposal, requested, config):
     from apps.opspilot.metis.llm.tools.search_terms import user_message_from_config
 
@@ -1649,6 +2001,10 @@ def _prepare_analysis(surface, proposal, requested, config):
     resolved, saved, saved_source, prior = _analysis_turn_intent(config, screen, utterance, canvas, caller)
     intent = resolved["intent"]
     instruction = resolved["instruction"]
+    opened = _begin_canvas_request(config, caller, resolved)
+    request_token = _analysis_request_token(config)
+    if isinstance(opened, dict):
+        prior = opened
     scope_canvas = dict(canvas or {})
     if isinstance(prior, dict) and prior.get("focusIds") and not scope_canvas.get("selectedId") and not scope_canvas.get("selectedItemId"):
         scope_canvas.setdefault("focusIds", prior.get("focusIds"))
@@ -1709,10 +2065,24 @@ def _prepare_analysis(surface, proposal, requested, config):
         notice += "回复只能说明没有写入和原因，不要按这份方案说已经分组、已经提交或已经改好。"
         return _finish_analysis_payload({"success": False, "error": notice, "data": data}, record, caller, config)
 
-    if intent == "catalog":
-        return refuse("intent_blocked", hint=_CATALOG_HINT)
-    if intent not in WRITE_INTENTS:
-        return refuse("instruction_unclear" if intent in ("clarify", "none") else "intent_blocked")
+    blocked = _analysis_entry_refusal(
+        config, caller, resolved, opened, request_token, intent, instruction, utterance, canvas, saved, saved_source, prior
+    )
+    if blocked:
+        return refuse(blocked["reason"], hint=blocked.get("hint", ""))
+    from apps.operation_analysis.services.analysis_write_grant import bind_grant_targets, obtain_write_grant
+
+    grant = obtain_write_grant(
+        scope_text,
+        scope_canvas,
+        surface=surface,
+        config=config,
+        pending=(prior or {}).get("gaps") if isinstance(prior, dict) else None,
+        prior=prior if isinstance(prior, dict) else None,
+    )
+    if grant is None:
+        return refuse("instruction_unclear")
+    grant = bind_grant_targets(grant, scope_canvas, surface, scope_text)
     target, denied = _analysis_target(canvas, config, surface, screen)
     if denied:
         return refuse(denied)
@@ -1723,7 +2093,11 @@ def _prepare_analysis(surface, proposal, requested, config):
     if str(requested or "current") not in accepted or (screen and str(proposal.get("screenId", "current")) not in accepted):
         return refuse(f"{surface}_target")
     if saved_source:
-        proposal = _bind_saved_origin(proposal, saved, "items" if screen else "layout")
+        saved_canvas = str(saved.get("canvasId") or "")
+        if saved_canvas and str(target) != saved_canvas:
+            saved_source = False
+        else:
+            proposal = _bind_saved_origin(proposal, saved, "items" if screen else "layout", canvas=canvas)
     kwargs = {"proposal": proposal, "team_id": caller["team"], "user_info": caller, "utterance": instruction, "canvas": canvas}
     if not screen:
         kwargs.update(current_utterance=utterance, conversation_key=_conversation_key(config))
@@ -1741,37 +2115,32 @@ def _prepare_analysis(surface, proposal, requested, config):
         return refuse("rpc_failed")
     if screen and str(prepared.get("screenId")) != str(target):
         return refuse("screen_target")
-    violation = validate_analysis_write_scope(prepared, surface=surface, canvas=scope_canvas, utterance=scope_text)
-    if violation:
-        return refuse(violation["reason"], violation)
+    from apps.operation_analysis.services.analysis_write_grant import apply_write_grant, grant_has_writes
 
-    origins = result.pop("origins", None)
-    review, advisory = "not_requested", []
-    if not screen:
-        review, advisory = _coverage_review(_instruction_coverage(instruction, prepared, config, origins or []))
-    skips = result.get("skipped") or []
-    value = {f"{surface}Id": str(target), "proposal": prepared}
-    if skips:
-        value["skips"] = skips
-    result["pageAction"] = {"name": f"{surface}_config_apply", "value": value}
-    hint = "只说明大屏方案中准备应用的内容和跳过的原因。不要再次调用，也不要说已经修改或已经保存。是否改上画布以页面提示为准。" if screen else _proposal_next_hint(result)
-    written = prepared.get("items") if screen else prepared.get("layout")
-    gaps, focus_ids, hint = _follow_up_gaps(instruction, written or [], skips, hint)
-    record = build_turn_record(
-        intent=intent,
+    prepared = apply_write_grant(prepared, grant, surface=surface, canvas=scope_canvas, utterance=scope_text)
+    if resolved.get("continued"):
+        prepared = _drop_continued_canvas_creates(prepared, canvas, surface, grant)
+    stripped = prepared.pop("_stripped", [])
+    if not grant_has_writes(prepared, surface):
+        return refuse("write_scope", {"ok": False, "reason": "write_scope", "pending": stripped or [{"fields": ["target"]}]})
+
+    return _deliver_prepared_analysis(
         surface=surface,
-        outcome="prepared",
-        review=review,
-        temperature=temperature,
-        skips=skips,
-        advisory=advisory,
+        screen=screen,
+        canvas=canvas,
         instruction=instruction,
-        awaiting=bool(gaps),
-        focus_ids=focus_ids,
-        gaps=gaps,
+        intent=intent,
+        temperature=temperature,
+        config=config,
+        caller=caller,
+        prior=prior,
+        grant=grant,
+        target=target,
+        result=result,
+        prepared=prepared,
+        stripped=stripped,
+        refuse=refuse,
     )
-    record.update(proposalId=uuid4().hex, targetId=str(target))
-    return _finish_analysis_payload({"_next_step_hint": hint, **_ok(result)}, record, caller, config)
 
 
 _ORIGIN_HINTS = {
@@ -1794,18 +2163,28 @@ _ORIGIN_HINTS = {
 }
 
 
+def _prepare_tool_for_origin(result: dict) -> str:
+    return "prepare_screen_proposal" if result.get("surface") == "screen" else "prepare_dashboard_proposal"
+
+
 def _origin_hint(result: dict) -> str:
     message = str(result.get("message") or "")
     action = str(result.get("action") or "")
+    prepare_tool = _prepare_tool_for_origin(result)
     if action == "confirm" and "不会修改原来的数据源" in message:
         return (
             "把 message 原样告诉用户：这次不会修改原来的数据源，确认后另建一条。"
             "不要说已经改好或将修改原来的数据源。不要把 ledger 读给用户。"
             "可以调用 request_user_choice，question_type 用 confirm。用户没确认不要说已经保存。"
         )
+    if result.get("goal") == "standalone" and action in {"saved", "reuse", "revise_widget", "configure"}:
+        return "数据源任务已经结束。不要调用准备工具，也不要改当前画布。"
     if action == "saved" and "原来的数据源没有修改" in message:
-        return "回复说明新数据源已保存，原来的数据源没有修改。不要说已经改好了原来那条，也不要只说操作成功。" "用返回的 dataSource 调用 prepare_dashboard_proposal。页面取消只恢复画布，不会撤销这条新数据源。"
-    return _ORIGIN_HINTS.get(action) or ""
+        return "回复说明新数据源已保存，原来的数据源没有修改。不要说已经改好了原来那条，也不要只说操作成功。" f"用返回的 dataSource 调用 {prepare_tool}。页面取消只恢复画布，不会撤销这条新数据源。"
+    hint = _ORIGIN_HINTS.get(action) or ""
+    if prepare_tool != "prepare_dashboard_proposal":
+        hint = hint.replace("prepare_dashboard_proposal", prepare_tool)
+    return hint
 
 
 def current_origin_utterance(config: RunnableConfig | None) -> str:
@@ -1863,15 +2242,25 @@ def _with_origin_tool(tools: list[list[str]]) -> list[list[str]]:
     return [["resolve_dashboard_data_origin"], *tools]
 
 
-def origin_turn_plan_tools(step_tools: list[list[str]], action: str, prepare_tool: str | None = "prepare_dashboard_proposal") -> list[list[str]]:
+def origin_turn_plan_tools(
+    step_tools: list[list[str]],
+    action: str,
+    prepare_tool: str | None = "prepare_dashboard_proposal",
+    goal: str | None = None,
+) -> list[list[str]]:
     if action not in {"saved", "confirm", "ask", "disclose", "offer", "choose"}:
         return step_tools
     kept = [[name for name in step if name not in CANVAS_WRITE_TOOLS] for step in step_tools]
     tools = _with_origin_tool([step for step in kept if step])
+    if action == "saved" and goal == "standalone":
+        return tools
     if action == "saved" and prepare_tool in CANVAS_WRITE_TOOLS:
         write = [prepare_tool]
-        if prepare_tool == "prepare_screen_proposal" and any("describe_screen_capability" in step for step in step_tools):
-            write = ["describe_screen_capability", prepare_tool]
+        capability = "describe_screen_capability" if prepare_tool == "prepare_screen_proposal" else "describe_dashboard_capability"
+        if any(capability in step for step in step_tools):
+            write = [capability, prepare_tool]
+        if any("describe_datasource_capability" in step for step in step_tools):
+            write = ["describe_datasource_capability", *write]
         tools.append(write)
     return tools
 
@@ -1913,38 +2302,102 @@ def _layout_source(item: dict):
     return item.get("dataSource")
 
 
-def _bind_saved_origin(proposal: dict, saved: dict, key: str = "layout") -> dict:
+def _explicit_widget_key(item: dict) -> str:
+    if item.get("widget_key_explicit") is False:
+        return ""
+    key = str(item.get("widget_key") or "").strip()
+    if item.get("widget_key_explicit") is True:
+        return key
+    return key
+
+
+def _proposal_widget_key(item: dict) -> str:
+    return str(item.get("widget_key") or item.get("i") or item.get("id") or "").strip()
+
+
+def _bind_saved_origin(proposal: dict, saved: dict, key: str = "layout", canvas: dict | None = None) -> dict:
     widgets = [item for item in saved.get("widgets") or [] if isinstance(item, dict)]
-    ids = [item.get("dataSource") for item in widgets if item.get("dataSource")]
-    charts = {str(item.get("chartType")) for item in widgets if item.get("chartType")}
     layout = proposal.get(key) if isinstance(proposal, dict) else None
-    if not ids or not isinstance(layout, list):
+    if not widgets or not isinstance(layout, list):
         return proposal
+    if isinstance(canvas, dict):
+        existing = canvas.get("items") if key == "items" else canvas.get("widgets")
+    else:
+        existing = None
+    existing_ids = {str(item.get("id") or item.get("i")) for item in existing or [] if isinstance(item, dict) and (item.get("id") or item.get("i"))}
+    by_key: dict[str, list[dict]] = {}
+    for widget in widgets:
+        explicit = _explicit_widget_key(widget)
+        if not explicit:
+            continue
+        by_key.setdefault(explicit, []).append(widget)
     kept = []
     for item in layout:
         if not isinstance(item, dict):
             continue
-        chart = _layout_chart(item)
-        if charts and chart and chart not in charts:
-            continue
         copied = dict(item)
-        if _layout_source(copied) not in ids:
-            config = _layout_config(copied)
+        mapped = _proposal_widget_key(copied)
+        matches = by_key.get(mapped) or []
+        source_ids = {entry.get("dataSource") for entry in matches if entry.get("dataSource") not in (None, "")}
+        config = _layout_config(copied)
+        if len(source_ids) == 1:
+            source_id = next(iter(source_ids))
             if config:
                 config = dict(config)
-                config["dataSource"] = ids[0]
+                config["dataSource"] = source_id
                 copied["valueConfig"] = config
-            if copied.get("dataSource") not in (None, "") or not config:
-                copied["dataSource"] = ids[0]
+            copied["dataSource"] = source_id
+        elif mapped not in existing_ids:
+            if config and "dataSource" in config:
+                config = dict(config)
+                config.pop("dataSource", None)
+                copied["valueConfig"] = config
+            copied.pop("dataSource", None)
         kept.append(copied)
     if not kept:
         return proposal
     return {**proposal, key: kept}
 
 
+def _grant_allows_existing_edit(grant: dict | None, ident: str) -> bool:
+    if not isinstance(grant, dict) or not ident:
+        return False
+    for item in grant.get("grants") or []:
+        if not isinstance(item, dict):
+            continue
+        target = str(item.get("target") or "")
+        if target not in {ident, "*"}:
+            continue
+        fields = item.get("fields") or []
+        if target == "*" and item.get("create") is True:
+            fields = [field for field in fields if field != "*"]
+        if item.get("delete") is True or any(isinstance(field, str) and field for field in fields):
+            return True
+    return False
+
+
+def _drop_continued_canvas_creates(proposal: dict, canvas: dict | None, surface: str, grant: dict | None = None) -> dict:
+    if not isinstance(proposal, dict) or not isinstance(canvas, dict):
+        return proposal
+    key = "items" if surface == "screen" else "layout"
+    existing = canvas.get("items") if surface == "screen" else canvas.get("widgets") or canvas.get("layout")
+    ids = {str(item.get("id") or item.get("i")) for item in existing or [] if isinstance(item, dict) and (item.get("id") or item.get("i"))}
+    if not ids:
+        return proposal
+    kept = []
+    for item in proposal.get(key) or []:
+        if not isinstance(item, dict):
+            continue
+        ident = str(item.get("id") or item.get("i") or "")
+        if ident and ident in ids and item.get("removed") is not True and not _grant_allows_existing_edit(grant, ident):
+            continue
+        kept.append(item)
+    return {**proposal, key: kept}
+
+
 @tool(
     description=(
-        "决定仪表盘组件的数据从哪来。能用已有数据源就复用；查询写在组件参数上时只改组件。"
+        "决定当前画布组件的数据从哪来。能用已有数据源就复用；查询写在组件参数上时只改组件。"
         "连接已有但查询是新的，复用连接并新增数据源。同一地址的 mysql、postgresql、rest_api、elasticsearch 只一条连接。"
         "同一 Prometheus 地址复用已有 Prometheus 数据源，查询、时间范围和步长写在组件参数上。"
         "没有具体来源的模糊搭盘不要调用本工具。若仍被调用且没有定位信息，去检索再配置，不要追问数据源类型。"
@@ -1957,12 +2410,14 @@ def _bind_saved_origin(proposal: dict, saved: dict, key: str = "layout") -> dict
         "用户只说新增但没给数据源信息时，继续问信息，信息齐了才能新增。"
         "缺地址、查询、SQL、接口、文件或凭据时只问缺的内容。Excel 没有文件不要新增。不要新建命名空间，NATS 只能挂已有命名空间。"
         "不要修改内置数据源。地址被该类型现有保存校验拒绝时不要保存。凭据不要回显明文，也不要把 ledger 读给用户。"
-        "intent 带 source_type、address、queries。queries 里写 widget_key 和 sql、body、path、query、time_range、step、rest_api、fields。"
+        + datasource_capability_index()
+        + "intent 带 source_type、address、queries。queries 里写 widget_key 和 sql、body、path、query、time_range、step、rest_api、fields。"
         "用户选定后带 selected_source_id。选定必须来自用户原话里的编号、名称或「第一个」，模型自己填的编号不算选定。"
         "是否新建以用户原话为准，只传 force_new 不会新建。取不到数带 fetch_failed_source_id。"
         "有会话时以服务端保存的本会话状态为准，传入的 ledger 不会覆盖它。没有会话键时 ledger 原样传回。"
         "不要把 ledger 读给用户。"
-        "action 为 saved、reuse、revise_widget 或 configure 后，才用返回的 dataSource 调用 prepare_dashboard_proposal。"
+        "独立新增数据源保存后不要调用准备工具，也不要改当前画布。"
+        "action 为 saved、reuse、revise_widget 或 configure 且任务还要配置画布时，仪表盘调用 prepare_dashboard_proposal，大屏调用 prepare_screen_proposal。"
         "cancelled 或 save_failed 时不要配上依赖这条数据源的组件。"
     )
 )
@@ -1974,6 +2429,14 @@ def resolve_dashboard_data_origin(intent: dict, ledger: str, config: RunnableCon
     cached = _cached_origin_turn(config, utterance)
     if cached is not None and (cached.get("action") == "saved" or not _intent_has_facts(intent)):
         return _origin_tool_payload(cached)
+    screen_canvas = _screen_canvas(config)
+    dashboard_canvas = _dashboard_canvas(config)
+    canvas = screen_canvas or dashboard_canvas or {}
+    surface = "screen" if screen_canvas else ("dashboard" if dashboard_canvas else "")
+    canvas_id = canvas.get("screenId") if screen_canvas else canvas.get("dashboardId")
+    from apps.operation_analysis.services.analysis_ai_harness import recall_analysis_turn
+
+    prior = recall_analysis_turn(_conversation_key(config), _analysis_actor(caller))
     try:
         result = _run_dashboard_rpc(
             "resolve_dashboard_data_origin",
@@ -1985,6 +2448,9 @@ def resolve_dashboard_data_origin(intent: dict, ledger: str, config: RunnableCon
             conversation_key=_conversation_key(config),
             editing_dashboard_id=_editing_dashboard_id(config),
             edit_state_too_long=_edit_state_too_long(config),
+            canvas_id=canvas_id,
+            surface=surface,
+            task_seq=(prior or {}).get("taskSeq") if isinstance(prior, dict) else None,
         )
     except Exception as exc:
         _log_rpc_failure("resolve_dashboard_data_origin", exc)
@@ -2005,5 +2471,7 @@ __all__ = [
     "prepare_dashboard_proposal",
     "prepare_screen_proposal",
     "describe_screen_capability",
+    "describe_dashboard_capability",
+    "describe_datasource_capability",
     "resolve_dashboard_data_origin",
 ]

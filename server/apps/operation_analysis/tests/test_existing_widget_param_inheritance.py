@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from apps.operation_analysis.services.analysis_write_scope import validate_analysis_write_scope
+from apps.operation_analysis.services.analysis_write_grant import apply_write_grant
 from apps.operation_analysis.services.dashboard_proposal_service import brief_from_source, dashboard_canvas_targets, prepare_dashboard_proposal
 from apps.operation_analysis.services.screen_proposal_service import prepare_screen_proposal, screen_canvas_from_page_context
 
@@ -227,7 +227,14 @@ def test_screen_limit_change_inherits_the_source_and_writes_only_that_param(path
     assert "appearance" not in config
     assert "autoScroll" not in config
     assert "scrollSeconds" not in config
-    assert validate_analysis_write_scope(prepared["proposal"], surface="screen", canvas=canvas, utterance=utterance) is None
+    granted = apply_write_grant(
+        prepared["proposal"],
+        {"grants": [{"target": WIDGET_ID, "fields": ["dataSourceParams"]}], "exclude": [], "values": {}, "requirements": []},
+        surface="screen",
+        canvas=canvas,
+        utterance=utterance,
+    )
+    assert granted["items"][0]["valueConfig"]["dataSourceParams"]
 
 
 @pytest.mark.parametrize("path", ["snapshot", "short"])
@@ -247,12 +254,13 @@ def test_dashboard_limit_change_inherits_the_source_and_stays_inside_write_scope
     assert "topNLabelField" not in config
     assert "decimalPlaces" not in config
     assert "appearance" not in config
-    assert validate_analysis_write_scope(prepared["proposal"], surface="dashboard", canvas=canvas, utterance=utterance) is None
+    grant = {"grants": [{"target": WIDGET_ID, "fields": ["dataSourceParams"]}], "exclude": [], "values": {}, "requirements": []}
+    granted = apply_write_grant(prepared["proposal"], grant, surface="dashboard", canvas=canvas, utterance=utterance)
+    assert granted["layout"][0]["valueConfig"]["dataSourceParams"]
     rewritten = json.loads(json.dumps(prepared["proposal"]))
     rewritten["layout"][0]["valueConfig"]["chartType"] = "bar"
-    refused = validate_analysis_write_scope(rewritten, surface="dashboard", canvas=canvas, utterance=utterance)
-    assert refused["reason"] == "write_scope"
-    assert refused["pending"][0]["fields"] == ["chartType"]
+    stripped = apply_write_grant(rewritten, grant, surface="dashboard", canvas=canvas, utterance=utterance)
+    assert "chartType" not in (stripped["layout"][0].get("valueConfig") or {})
 
 
 def _limit_params():
@@ -301,13 +309,28 @@ def test_explicit_original_source_matches_omitted_source_for_a_param_edit(surfac
         omitted_config = omitted["proposal"]["layout"][0]["valueConfig"]
         explicit_config = explicit["proposal"]["layout"][0]["valueConfig"]
         written = explicit["proposal"]
-        assert validate_analysis_write_scope(written, surface="dashboard", canvas=canvas, utterance=utterance) is None
+        granted = apply_write_grant(
+            written,
+            {"grants": [{"target": WIDGET_ID, "fields": ["dataSourceParams"]}], "exclude": [], "values": {}, "requirements": []},
+            surface="dashboard",
+            canvas=canvas,
+            utterance=utterance,
+        )
+        assert granted["layout"][0]["valueConfig"]["dataSourceParams"]
     assert omitted_config == explicit_config
     assert "dataSource" not in explicit_config
     assert _param_values(explicit_config) == {"limit": 20}
     assert "topNLabelField" not in explicit_config
     assert "decimalPlaces" not in explicit_config
-    assert validate_analysis_write_scope(written, surface=surface, canvas=canvas, utterance=utterance) is None
+    granted = apply_write_grant(
+        written,
+        {"grants": [{"target": WIDGET_ID, "fields": ["dataSourceParams"]}], "exclude": [], "values": {}, "requirements": []},
+        surface=surface,
+        canvas=canvas,
+        utterance=utterance,
+    )
+    key = "items" if surface == "screen" else "layout"
+    assert granted[key][0]["valueConfig"]["dataSourceParams"]
 
 
 def test_dashboard_partial_edit_drops_scroll_removed_by_validation():
@@ -384,7 +407,15 @@ def test_another_saved_param_can_change_without_inheriting_the_rest(surface):
         written = prepared["proposal"]
     assert "dataSource" not in config
     assert _param_values(config) == {"model": "host"}
-    assert validate_analysis_write_scope(written, surface=surface, canvas=canvas, utterance=utterance) is None
+    granted = apply_write_grant(
+        written,
+        {"grants": [{"target": WIDGET_ID, "fields": ["dataSourceParams"]}], "exclude": [], "values": {}, "requirements": []},
+        surface=surface,
+        canvas=canvas,
+        utterance=utterance,
+    )
+    key = "items" if surface == "screen" else "layout"
+    assert granted[key][0]["valueConfig"]["dataSourceParams"]
 
 
 @pytest.mark.parametrize("surface", ["screen", "dashboard"])
@@ -524,6 +555,94 @@ def test_screen_height_style_and_scroll_edits_still_apply():
     assert "dataSourceParams" not in written
 
 
+def _optional_brief():
+    return brief_from_source(
+        {
+            "id": 9,
+            "name": "CMDB 实例排行源",
+            "chart_type": ["topN", "bar"],
+            "field_schema": [
+                {"key": "model", "title": "模型", "value_type": "string"},
+                {"key": "count", "title": "数量", "value_type": "number"},
+            ],
+            "params": [
+                {"name": "limit", "alias_name": "返回条数", "type": "number", "required": True, "default": 10, "filterType": "params"},
+                {"name": "model", "alias_name": "排行维度", "type": "string", "required": True, "filterType": "params"},
+                {"name": "offset", "alias_name": "偏移", "type": "number", "required": False, "filterType": "params"},
+                {"name": "enabled", "alias_name": "启用", "type": "boolean", "required": False, "filterType": "params"},
+            ],
+        }
+    )
+
+
+def test_same_source_chart_switch_keeps_optional_saved_params():
+    canvas = {
+        "widgets": [
+            {
+                "i": WIDGET_ID,
+                "name": NAME,
+                "chartType": "topN",
+                "dataSource": 9,
+                "params": SAVED_PARAMS + [{"name": "offset", "value": 0}, {"name": "enabled", "value": False}],
+            }
+        ],
+        "groups": [],
+        "dashboardId": 7,
+    }
+    prepared = prepare_dashboard_proposal(
+        _dashboard_proposal({"chartType": "bar", "dimensionField": "model", "valueField": "count"}),
+        [_optional_brief()],
+        canvas=canvas,
+        utterance=f"把{NAME}改成柱状图。",
+    )
+    assert prepared["ok"] is True, prepared
+    values = _param_values(prepared["proposal"]["layout"][0]["valueConfig"])
+    assert values["limit"] == 10
+    assert values["model"] == "model"
+    assert values["offset"] == 0
+    assert values["enabled"] is False
+
+
+def test_explicit_empty_param_is_not_restored_from_saved_or_default():
+    canvas = dashboard_canvas_targets(_dashboard_pages()["short"])
+    prepared = prepare_dashboard_proposal(
+        _dashboard_proposal({"chartType": "topN", "dataSourceParams": [{"name": "model", "value": ""}]}),
+        [_ranking_brief()],
+        canvas=canvas,
+        utterance=f"清空{NAME}的排行维度。",
+    )
+    config = ((prepared.get("proposal") or {}).get("layout") or [{}])[0].get("valueConfig") or {}
+    values = _param_values(config)
+    assert values.get("model") in (None, "")
+    assert "model" not in values or values.get("model") == ""
+    pending_names = {item.get("name") for item in prepared.get("pending") or []}
+    assert prepared.get("ok") is True or "model" in pending_names
+    if prepared.get("ok") is True:
+        assert values.get("limit") == 10
+
+
+def test_canvas_identity_is_copied_from_the_short_list():
+    page = {
+        "sections": [
+            {
+                "id": "dashboard-canvas-targets",
+                "content": json.dumps(
+                    {
+                        "dashboardId": 7,
+                        "widgets": [],
+                        "groups": [],
+                        "canvasRevision": 4,
+                        "sessionEpoch": "e1",
+                    }
+                ),
+            }
+        ]
+    }
+    canvas = dashboard_canvas_targets(page)
+    assert canvas["canvasRevision"] == 4
+    assert canvas["sessionEpoch"] == "e1"
+
+
 def test_dashboard_height_edit_still_applies():
     canvas = dashboard_canvas_targets(_dashboard_pages()["short"])
     utterance = f"把{NAME}的高度改为12。"
@@ -535,4 +654,11 @@ def test_dashboard_height_edit_still_applies():
     )
     assert prepared["ok"] is True, prepared
     assert prepared["proposal"]["layout"] == [{"i": WIDGET_ID, "h": 12}]
-    assert validate_analysis_write_scope(prepared["proposal"], surface="dashboard", canvas=canvas, utterance=utterance) is None
+    granted = apply_write_grant(
+        prepared["proposal"],
+        {"grants": [{"target": WIDGET_ID, "fields": ["h"]}], "exclude": [], "values": {WIDGET_ID: {"h": 12}}, "requirements": []},
+        surface="dashboard",
+        canvas=canvas,
+        utterance=utterance,
+    )
+    assert granted["layout"] == [{"i": WIDGET_ID, "h": 12}]

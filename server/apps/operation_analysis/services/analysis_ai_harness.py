@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from typing import Any
+from uuid import uuid4
 
 from apps.core.logger import operation_analysis_logger as logger
 
@@ -23,12 +25,15 @@ REVIEW_STATES = ("checked", "unchecked", "advisory", "not_requested")
 DASHBOARD_PREPARE_TOOL = "prepare_dashboard_proposal"
 SCREEN_PREPARE_TOOL = "prepare_screen_proposal"
 SCREEN_CAPABILITY_TOOL = "describe_screen_capability"
+DASHBOARD_CAPABILITY_TOOL = "describe_dashboard_capability"
+DATASOURCE_CAPABILITY_TOOL = "describe_datasource_capability"
 SEARCH_TOOL = "search_data_sources"
 ORIGIN_TOOL = "resolve_dashboard_data_origin"
 CHOICE_TOOL = "request_user_choice"
 CANVAS_WRITE_TOOLS = frozenset({DASHBOARD_PREPARE_TOOL, SCREEN_PREPARE_TOOL})
-ANALYSIS_TOOLS = CANVAS_WRITE_TOOLS | {SEARCH_TOOL, ORIGIN_TOOL}
-_SCREEN_LOOKUP_TOOLS = frozenset({SEARCH_TOOL, ORIGIN_TOOL})
+CAPABILITY_TOOLS = frozenset({SCREEN_CAPABILITY_TOOL, DASHBOARD_CAPABILITY_TOOL, DATASOURCE_CAPABILITY_TOOL})
+ANALYSIS_TOOLS = CANVAS_WRITE_TOOLS | {SEARCH_TOOL, ORIGIN_TOOL} | CAPABILITY_TOOLS
+_LOOKUP_TOOLS = frozenset({SEARCH_TOOL, ORIGIN_TOOL})
 
 DASHBOARD_GRID_CONTRACT = "画布 24 列，同一行宽度之和不得超过 24。"
 SCREEN_GEOMETRY_CONTRACT = "位置和大小是画布像素 x、y、w、h。"
@@ -47,6 +52,10 @@ DASHBOARD_TOP_LEVEL = frozenset(
         "refreshInterval",
         "name",
         "description",
+        "taskSeq",
+        "proposalId",
+        "baseRevision",
+        "sessionEpoch",
     }
 )
 SCREEN_TOP_LEVEL = frozenset(
@@ -59,6 +68,10 @@ SCREEN_TOP_LEVEL = frozenset(
         "filters",
         "filterValues",
         "groups",
+        "taskSeq",
+        "proposalId",
+        "baseRevision",
+        "sessionEpoch",
     }
 )
 FORBIDDEN_TOP_LEVEL = frozenset(
@@ -272,6 +285,8 @@ def _classify_positive(positive: str, utterance: str) -> str:
     if _UNSUPPORTED_ANALYSIS_RE.search(positive):
         return "unsupported"
     if _DATASOURCE_OBJECT_RE.search(positive):
+        if _wants_canvas_delivery(positive):
+            return "build"
         return "add_datasource"
     if _CHART_BUILD_RE.search(positive):
         return "build"
@@ -289,6 +304,27 @@ def _classify_positive(positive: str, utterance: str) -> str:
     if positive != utterance and _NEGATED_RE.search(utterance):
         return "read_only"
     return "none"
+
+
+def _wants_canvas_delivery(positive: str) -> bool:
+    return bool(_CHART_BUILD_RE.search(positive) or _DELIVERABLE_RE.search(positive) or _CANVAS_EDIT_RE.search(positive))
+
+
+def datasource_task_goal(message: str, *, on_canvas: bool = False) -> str:
+    """按要交付的结果区分独立新增、已有数据源配画布、以及先建源再配画布。"""
+    utterance = analysis_instruction(message)
+    positive = _positive_clause(utterance)
+    if not positive:
+        return ""
+    wants_source = bool(_DATASOURCE_OBJECT_RE.search(positive))
+    wants_canvas = _wants_canvas_delivery(positive)
+    if wants_source and wants_canvas:
+        return "create_then_canvas"
+    if wants_source:
+        return "standalone"
+    if wants_canvas or on_canvas and classify_analysis_turn(message, on_canvas=on_canvas) in WRITE_INTENTS:
+        return "existing"
+    return ""
 
 
 def classify_analysis_turn(message: str, *, on_canvas: bool = False) -> str:
@@ -405,10 +441,13 @@ def resolve_analysis_turn(
         remembered = None
     intent = classify_analysis_turn(message, on_canvas=on_canvas)
     affirmation = is_affirmation(utterance)
+    stored = str((remembered or {}).get("instruction") or "")
+    same_opening = bool(utterance and stored and utterance == stored)
     can_continue = (
         _open_write(remembered)
         and reply != "invalid"
         and not _opens_new_task(utterance, intent)
+        and not same_opening
         and len(utterance) <= 48
         and ((not affirmation and intent in {"none", "clarify", "revise"}) or (affirmation and reply == "valid" and intent in {"none", "clarify"}))
     )
@@ -461,35 +500,219 @@ def _content_tokens(text: str) -> set[str]:
     return tokens
 
 
-def unmet_requirements(utterance: str, items: list) -> list[str]:
-    """从原话的各项要求核对结果。一个组件可以覆盖多项，只数图表不算完成。"""
-    clauses = [clause for clause in _specific_requirements(utterance) if _REQUIREMENT_MARK_RE.search(clause)]
-    if not clauses:
+def _widget_body(item: dict) -> dict:
+    config = item.get("valueConfig")
+    return config if isinstance(config, dict) else item
+
+
+def _text_or_decor(item: dict) -> bool:
+    body = _widget_body(item)
+    chart = str(body.get("chartType") or item.get("chartType") or item.get("type") or item.get("kind") or "")
+    return chart in {"text", "title", "clock", "decoration"} or item.get("kind") in {"text", "decoration"}
+
+
+def _query_bound(item: dict) -> bool:
+    body = _widget_body(item)
+    source = body.get("dataSource") if body.get("dataSource") not in (None, "") else item.get("dataSource")
+    fields = body.get("selectedFields") or body.get("fields") or item.get("fields")
+    roles = body.get("dimensionField") or body.get("valueField") or item.get("dimensionField") or item.get("valueField")
+    return source not in (None, "") and bool(fields or roles)
+
+
+def _requirement_texts(utterance: str, grant: dict | None) -> list[str]:
+    texts = []
+    for item in (grant or {}).get("requirements") or []:
+        text = str(item.get("text") if isinstance(item, dict) else item).strip()
+        if text and text not in texts:
+            texts.append(text)
+    for clause in _specific_requirements(utterance):
+        if clause not in texts:
+            texts.append(clause)
+    return texts
+
+
+def _grant_requirement_texts(grant: dict | None) -> set[str]:
+    texts = set()
+    for item in (grant or {}).get("requirements") or []:
+        text = str(item.get("text") if isinstance(item, dict) else item).strip()
+        if text:
+            texts.add(text)
+    return texts
+
+
+def _grant_allows_create(grant: dict | None) -> bool:
+    return any(isinstance(item, dict) and item.get("create") is True for item in (grant or {}).get("grants") or [])
+
+
+def _widget_ident(item: dict) -> str:
+    value = item.get("i") or item.get("id")
+    return value if isinstance(value, str) else ""
+
+
+def _origin_for(item: dict, origins: list | None) -> dict | None:
+    source = _widget_body(item).get("dataSource") or item.get("dataSource")
+    for origin in origins or []:
+        if isinstance(origin, dict) and str(origin.get("id")) == str(source):
+            return origin
+    return None
+
+
+def _widget_blob(item: dict, origins: list | None) -> str:
+    body = _widget_body(item)
+    parts = [item.get("name"), item.get("title"), body.get("chartType"), item.get("chartType"), item.get("kind"), item.get("type")]
+    for key in ("selectedFields", "fields"):
+        value = body.get(key) if body.get(key) not in (None, "") else item.get(key)
+        if isinstance(value, list):
+            parts.extend(str(entry) for entry in value)
+        elif value not in (None, ""):
+            parts.append(str(value))
+    for key in ("dimensionField", "valueField", "groupField"):
+        value = body.get(key) if body.get(key) not in (None, "") else item.get(key)
+        if value not in (None, ""):
+            parts.append(str(value))
+    origin = _origin_for(item, origins)
+    if origin:
+        parts.extend(origin.get(key) for key in ("name", "sql", "path", "index", "query", "desc", "address") if origin.get(key))
+    return re.sub(r"\s+", "", "".join(str(part) for part in parts if part not in (None, "")))
+
+
+def _widget_addresses(text: str, item: dict, origins: list | None) -> bool:
+    tokens = _content_tokens(text)
+    blob = _widget_blob(item, origins)
+    if tokens:
+        return any(token in blob for token in tokens)
+    chart = str(_widget_body(item).get("chartType") or item.get("chartType") or "")
+    if "分布" in text:
+        return chart in {"pie", "bar", "topN"}
+    if re.search(r"趋势|增长", text):
+        return chart in {"line", "bar"}
+    return _query_bound(item)
+
+
+def _confirmed_candidate(candidate: list | None, receipt: dict | None, confirm_page: bool) -> list:
+    items = [item for item in candidate or [] if isinstance(item, dict)]
+    if not confirm_page:
+        return items
+    if not isinstance(receipt, dict):
         return []
-    widgets = [item for item in items or [] if isinstance(item, dict) and item.get("removed") is not True]
-    missing = []
-    for clause in clauses:
-        tokens = _content_tokens(clause)
-        covered = False
+    outcome = receipt.get("outcome")
+    if outcome == "refused":
+        return []
+    if outcome == "partial":
+        applied = set()
+        for item in receipt.get("appliedIds") or []:
+            if isinstance(item, str) and item:
+                applied.add(item)
+            elif isinstance(item, dict):
+                for key in ("submittedId", "appliedId"):
+                    value = item.get(key)
+                    if isinstance(value, str) and value:
+                        applied.add(value)
+        return [item for item in items if _widget_ident(item) in applied]
+    if outcome in {"applied", "noop"}:
+        return items
+    return []
+
+
+def review_analysis_requirements(
+    utterance: str,
+    *,
+    grant: dict | None = None,
+    before: list | None = None,
+    candidate: list | None = None,
+    origins: list | None = None,
+    evidence: dict | None = None,
+    receipt: dict | None = None,
+    confirm_page: bool = False,
+) -> dict:
+    """对照原话、授权需求、修改前画布和候选配置。不授予写入，也不把标题重合当成完成。"""
+    shown = _confirmed_candidate(candidate, receipt, confirm_page)
+    widgets = [item for item in [*(before or []), *shown] if isinstance(item, dict) and item.get("removed") is not True]
+    evidence = evidence if isinstance(evidence, dict) else {}
+    grant_texts = _grant_requirement_texts(grant)
+    rows = []
+    for index, text in enumerate(_requirement_texts(utterance, grant), 1):
+        data_needed = bool(_REQUIREMENT_MARK_RE.search(text) or "展示" in text)
+        capable = []
         for item in widgets:
-            title = str(item.get("name") or item.get("title") or "")
-            if tokens and not any(token in title for token in tokens):
+            if data_needed and (_text_or_decor(item) or not _query_bound(item)):
                 continue
-            if not tokens:
-                chart = str(item.get("chartType") or (item.get("valueConfig") or {}).get("chartType") or "")
-                if "分布" in clause and chart not in {"pie", "bar", "topN"}:
-                    continue
-                if re.search(r"趋势|增长", clause) and chart not in {"line", "bar"}:
-                    continue
-            if "分布" in clause and "费用" in title and "费用" not in clause:
+            if not _widget_addresses(text, item, origins):
                 continue
-            if re.search(r"增长|新增|净增", clause) and "变更" in title and not re.search(r"新增|增长|净增", title):
+            capable.append(item)
+        reason = ""
+        if data_needed and not capable:
+            verdict = "missing"
+            reason = "structure"
+        elif not capable:
+            verdict = "unknown"
+            reason = "evidence"
+        else:
+            statuses = []
+            for item in capable:
+                source = _widget_body(item).get("dataSource") or item.get("dataSource")
+                statuses.append(evidence.get(str(source), evidence.get(source)))
+            if any(status == "mismatch" for status in statuses):
+                verdict = "unknown"
+                reason = "caliber"
+            elif evidence and any(status == "ok" for status in statuses):
+                verdict = "met"
+            elif evidence and any(status == "empty" for status in statuses):
+                verdict = "unknown"
+                reason = "empty"
+            elif evidence and any(status == "failed" for status in statuses):
+                verdict = "unknown"
+                reason = "failed"
+            else:
+                verdict = "unknown"
+                reason = "evidence"
+        rows.append({"id": f"r{index}", "text": text, "verdict": verdict, "reason": reason})
+    missing = [item["text"] for item in rows if item["verdict"] == "missing"]
+    unknown = [item["text"] for item in rows if item["verdict"] == "unknown"]
+    repairable = [text for text in missing if text in grant_texts and _grant_allows_create(grant)]
+    return {
+        "requirements": rows,
+        "missing": missing,
+        "unknown": unknown,
+        "repairableMissing": repairable,
+        "complete": bool(rows) and not missing and not unknown,
+        "grantExpanded": False,
+    }
+
+
+_PUBLIC_DROP_KEYS = frozenset({"held", "origins", "ledger"})
+_PUBLIC_REDACT_KEYS = frozenset(
+    {
+        "password",
+        "passwd",
+        "token",
+        "secret",
+        "api_key",
+        "apiKey",
+        "sql",
+        "address",
+        "dsn",
+    }
+)
+
+
+def public_analysis_value(value):
+    """面向模型和前端的结果去掉内部账本、凭据和来源细节。"""
+    if isinstance(value, dict):
+        public = {}
+        for key, item in value.items():
+            if key in _PUBLIC_DROP_KEYS or key in _PUBLIC_REDACT_KEYS:
                 continue
-            covered = True
-            break
-        if not covered:
-            missing.append(clause)
-    return missing
+            public[key] = public_analysis_value(item)
+        return public
+    if isinstance(value, list):
+        return [public_analysis_value(item) for item in value]
+    return value
+
+
+def unmet_requirements(utterance: str, items: list) -> list[str]:
+    """完成判断不再使用标题重合。这里只返回复核标出的遗漏。"""
+    return review_analysis_requirements(utterance, candidate=items)["missing"]
 
 
 def _settled_revise(instruction: str) -> bool:
@@ -601,19 +824,241 @@ def _turn_cache_key(conversation_key: str, actor: dict | None) -> str:
     return f"operation_analysis:analysis_turn:{hashlib.sha256(material.encode()).hexdigest()}"
 
 
-def remember_analysis_turn(conversation_key: str, actor: dict | None, record: dict) -> None:
-    if not str(conversation_key or "").strip() or not isinstance(record, dict):
-        return
+TURN_LOCK_TTL = 5
+_REPAIRABLE_SKIP_REASONS = frozenset(
+    {
+        "unknown_field",
+        "chart_type_mismatch",
+        "incomplete_widget",
+        "param_value_rejected",
+        "icon_key",
+        "radar-required",
+        "card-title-required",
+        "card-leading-required",
+        "screen-widget-rejected",
+        "requirement_omission",
+    }
+)
+_USER_PARAM_SKIP_REASONS = frozenset({"param-required", "required_param"})
+
+
+def _turn_seq(record: dict | None, field: str) -> int:
+    value = record.get(field) if isinstance(record, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def turn_write_allowed(current: dict | None, incoming: dict) -> bool:
+    if not isinstance(current, dict):
+        return True
+    if _turn_seq(incoming, "taskSeq") < _turn_seq(current, "taskSeq"):
+        return False
+    if current.get("cancelled") is True and incoming.get("cancelled") is not True and _turn_seq(incoming, "taskSeq") == _turn_seq(current, "taskSeq"):
+        return False
+    if _turn_seq(incoming, "taskSeq") == _turn_seq(current, "taskSeq") and _turn_seq(incoming, "requestSeq") < _turn_seq(current, "requestSeq"):
+        return False
+    return True
+
+
+def _with_turn_lock(cache_key: str, writer):
     from django.core.cache import cache
 
+    lock_key = f"{cache_key}:lock"
+    token = uuid4().hex
+    for _ in range(40):
+        if cache.add(lock_key, token, TURN_LOCK_TTL):
+            try:
+                return writer(cache)
+            finally:
+                if cache.get(lock_key) == token:
+                    cache.delete(lock_key)
+        time.sleep(0.01)
+    logger.warning(
+        "event=analysis_turn_lock_failed correlation_id=%s failed_stage=cache error_type=%s",
+        cache_key.rsplit(":", 1)[-1][:16],
+        "LockTimeout",
+    )
+    return None
+
+
+def update_analysis_turn(conversation_key: str, actor: dict | None, mutator) -> dict | None:
+    if not str(conversation_key or "").strip() or not callable(mutator):
+        return None
+    cache_key = _turn_cache_key(conversation_key, actor)
+
+    def writer(cache):
+        current = cache.get(cache_key)
+        current = current if isinstance(current, dict) else None
+        incoming = mutator(current)
+        if not isinstance(incoming, dict):
+            return current
+        if not turn_write_allowed(current, incoming):
+            return current
+        cache.set(cache_key, incoming, TURN_CACHE_TTL)
+        return incoming
+
     try:
-        cache.set(_turn_cache_key(conversation_key, actor), record, TURN_CACHE_TTL)
+        return _with_turn_lock(cache_key, writer)
     except Exception as exc:
         logger.warning(
             "event=analysis_turn_store_failed correlation_id=%s failed_stage=cache error_type=%s",
-            _turn_cache_key(conversation_key, actor).rsplit(":", 1)[-1][:16],
+            cache_key.rsplit(":", 1)[-1][:16],
             type(exc).__name__,
         )
+        return None
+
+
+_TURN_IDENTITY_FIELDS = ("taskSeq", "proposalId", "requestSeq", "requestToken")
+_TURN_STATE_FIELDS = ("held", "delivered", "cancelled", "seenTokens")
+_TERMINAL_OUTCOMES = frozenset({"prepared", "applied", "partial", "noop", "rejected"})
+
+
+def remember_analysis_turn(conversation_key: str, actor: dict | None, record: dict) -> None:
+    if not str(conversation_key or "").strip() or not isinstance(record, dict):
+        return
+
+    def mutate(current):
+        if not isinstance(current, dict) or not current.get("proposalId"):
+            return dict(record)
+        incoming_proposal = record.get("proposalId")
+        incoming_token = record.get("requestToken")
+        if incoming_proposal and incoming_proposal != current.get("proposalId"):
+            return current
+        if incoming_token and current.get("requestToken") and incoming_token != current.get("requestToken"):
+            return current
+        has_identity = any(record.get(field) not in (None, "") for field in _TURN_IDENTITY_FIELDS)
+        if not has_identity and record.get("outcome") in _TERMINAL_OUTCOMES:
+            return current
+        merged = {**current, **record}
+        for field in _TURN_IDENTITY_FIELDS + _TURN_STATE_FIELDS:
+            if field not in record and field in current:
+                merged[field] = current[field]
+        return merged
+
+    update_analysis_turn(conversation_key, actor, mutate)
+
+
+def begin_analysis_request(conversation_key: str, actor: dict | None, *, token: str, continued: bool, cancelled: bool = False) -> dict | None:
+    if not str(conversation_key or "").strip() or not token:
+        return None
+
+    def mutate(current):
+        current = current if isinstance(current, dict) else {}
+        seen = [item for item in (current.get("seenTokens") or []) if isinstance(item, str) and item]
+        if current.get("requestToken") == token and current.get("proposalId"):
+            if cancelled:
+                return {**current, "cancelled": True, "awaiting": False, "held": None}
+            return current
+        if token in seen:
+            return current
+        if current.get("requestToken"):
+            seen.append(str(current["requestToken"]))
+        task_seq = _turn_seq(current, "taskSeq") or 1
+        if current and not continued:
+            task_seq = _turn_seq(current, "taskSeq") + 1
+        elif not current:
+            task_seq = 1
+        request_seq = _turn_seq(current, "requestSeq") + 1
+        record = {
+            **current,
+            "taskSeq": task_seq,
+            "requestSeq": request_seq,
+            "requestToken": token,
+            "proposalId": uuid4().hex,
+            "held": None,
+            "delivered": False,
+            "cancelled": cancelled,
+            "seenTokens": seen[-32:],
+        }
+        record.pop("grant", None)
+        if cancelled:
+            record["awaiting"] = False
+        return record
+
+    return update_analysis_turn(conversation_key, actor, mutate)
+
+
+def hold_analysis_proposal(conversation_key: str, actor: dict | None, held: dict) -> dict | None:
+    def mutate(current):
+        if not isinstance(current, dict) or current.get("cancelled") is True or current.get("delivered") is True:
+            return current
+        if not held.get("proposalId") or held.get("proposalId") != current.get("proposalId"):
+            return current
+        return {**current, "held": held}
+
+    return update_analysis_turn(conversation_key, actor, mutate)
+
+
+def claim_analysis_delivery(conversation_key: str, actor: dict | None, proposal_id: str) -> bool:
+    if not str(conversation_key or "").strip() or not proposal_id:
+        return False
+    from django.core.cache import cache
+
+    delivery_key = f"{_turn_cache_key(conversation_key, actor)}:deliver:{proposal_id}"
+    try:
+        claimed = cache.add(delivery_key, 1, TURN_CACHE_TTL)
+    except Exception as exc:
+        logger.warning(
+            "event=analysis_delivery_claim_failed correlation_id=%s failed_stage=cache error_type=%s",
+            delivery_key.rsplit(":", 1)[-1][:16],
+            type(exc).__name__,
+        )
+        return False
+    if not claimed:
+        return False
+
+    def mutate(current):
+        if not isinstance(current, dict) or current.get("cancelled") is True:
+            return current
+        if current.get("proposalId") and current.get("proposalId") != proposal_id:
+            return current
+        return {**current, "delivered": True, "held": None}
+
+    updated = update_analysis_turn(conversation_key, actor, mutate)
+    return bool(isinstance(updated, dict) and updated.get("delivered") is True and updated.get("proposalId") == proposal_id)
+
+
+def repairable_skips(skips) -> list[dict]:
+    return [item for item in skips or [] if isinstance(item, dict) and item.get("reason") in _REPAIRABLE_SKIP_REASONS]
+
+
+def user_param_skips(skips) -> list[dict]:
+    return [item for item in skips or [] if isinstance(item, dict) and item.get("reason") in _USER_PARAM_SKIP_REASONS]
+
+
+def carry_user_param_skips(held: dict | None, skips, prepared: dict, surface: str) -> list[dict]:
+    key = "items" if surface == "screen" else "layout"
+    present = {
+        str(item.get("id") or item.get("i")) for item in (prepared.get(key) or []) if isinstance(item, dict) and (item.get("id") or item.get("i"))
+    }
+    incoming = [item for item in skips or [] if isinstance(item, dict)]
+    incoming_ids = {str(item.get("i") or item.get("id") or "") for item in incoming}
+    carried = []
+    for item in (held or {}).get("skips") or []:
+        if not isinstance(item, dict) or item.get("reason") not in _USER_PARAM_SKIP_REASONS:
+            continue
+        ident = str(item.get("i") or item.get("id") or "")
+        if ident and ident not in present and ident not in incoming_ids:
+            carried.append(item)
+    return incoming + carried
+
+
+def merge_held_proposal(held: dict | None, prepared: dict, surface: str) -> dict:
+    key = "items" if surface == "screen" else "layout"
+    merged = dict(prepared)
+    previous = []
+    if isinstance(held, dict) and isinstance(held.get("proposal"), dict):
+        previous = [item for item in held["proposal"].get(key) or [] if isinstance(item, dict)]
+    incoming = [item for item in prepared.get(key) or [] if isinstance(item, dict)]
+    by_id = {}
+    order = []
+    for item in previous + incoming:
+        ident = item.get("id") or item.get("i")
+        marker = ident if isinstance(ident, str) and ident else f"anon-{len(order)}"
+        if marker not in by_id:
+            order.append(marker)
+        by_id[marker] = item
+    merged[key] = [by_id[marker] for marker in order]
+    return merged
 
 
 def recall_analysis_turn(conversation_key: str, actor: dict | None) -> dict | None:
@@ -657,7 +1102,21 @@ def prior_turn_text(record: dict | None, *, canvas: dict | None = None, surface:
         else:
             # 没有页面回执时仍是 prepared，不把它当成失败去 retry，也不升级成已写入。
             record = {**record, "pageReceipt": "absent"}
-    return "上一轮结构化结果：\n" + json.dumps(record, ensure_ascii=False)
+        shown = []
+        if isinstance(canvas, dict):
+            shown = canvas.get("items") if record.get("surface") == "screen" else canvas.get("widgets")
+        record = {
+            **record,
+            "requirementReview": review_analysis_requirements(
+                record.get("instruction") or "",
+                grant=record.get("grant") if isinstance(record.get("grant"), dict) else None,
+                before=shown or [],
+                candidate=shown or [],
+                receipt=receipt if matched else None,
+                confirm_page=bool(matched),
+            ),
+        }
+    return "上一轮结构化结果：\n" + json.dumps(public_analysis_value(record), ensure_ascii=False)
 
 
 def validate_proposal_envelope(proposal: Any, surface: str) -> dict | None:
@@ -862,7 +1321,7 @@ def analysis_turn_update(
         )
     ended = resolved.get("ended")
     if ended == "switch" and isinstance(prior, dict):
-        return build_turn_record(
+        record = build_turn_record(
             intent=prior.get("intent") if prior.get("intent") in INTENTS else "clarify",
             surface=prior.get("surface") or surface,
             outcome=outcome,
@@ -872,8 +1331,20 @@ def analysis_turn_update(
             instruction=prior.get("instruction") or "",
             awaiting=False,
         )
+        record["awaiting"] = False
+        return record
     if ended == "cancel":
-        return build_turn_record(intent="read_only", surface=surface, outcome=outcome, temperature=temperature, reasons=reasons, fields=fields)
+        record = build_turn_record(
+            intent="read_only",
+            surface=surface,
+            outcome=outcome,
+            temperature=temperature,
+            reasons=reasons,
+            fields=fields,
+            instruction=(prior.get("instruction") or "") if isinstance(prior, dict) else "",
+        )
+        record.update(cancelled=True, held=None, awaiting=False)
+        return record
     if ended == "replaced" or resolved.get("intent") in _TASK_END_INTENTS:
         intent = resolved.get("intent") or "clarify"
         if intent in WRITE_INTENTS:
@@ -887,7 +1358,7 @@ def analysis_turn_update(
                 instruction=resolved.get("instruction") or "",
                 awaiting=True,
             )
-        return build_turn_record(
+        record = build_turn_record(
             intent=intent if intent in INTENTS else "clarify",
             surface=surface,
             outcome=outcome,
@@ -895,6 +1366,8 @@ def analysis_turn_update(
             reasons=reasons,
             fields=fields,
         )
+        record["awaiting"] = False
+        return record
     if resolved.get("intent") in WRITE_INTENTS:
         return build_turn_record(
             intent=resolved["intent"],
@@ -909,30 +1382,47 @@ def analysis_turn_update(
     if _open_write(prior if isinstance(prior, dict) else None):
         return None
     intent = resolved.get("intent") if resolved.get("intent") in INTENTS else "clarify"
-    return build_turn_record(intent=intent, surface=surface, outcome=outcome, temperature=temperature, reasons=reasons, fields=fields)
+    record = build_turn_record(intent=intent, surface=surface, outcome=outcome, temperature=temperature, reasons=reasons, fields=fields)
+    record["awaiting"] = False
+    return record
 
 
 def _step_tools(steps) -> set[str]:
     return {tool for step in steps for tool in (step.tools or [])}
 
 
-def _screen_write_tools(prepare_tool: str, available_names: set[str], screen_canvas: bool) -> list[str]:
-    if screen_canvas and SCREEN_CAPABILITY_TOOL in available_names:
-        return [SCREEN_CAPABILITY_TOOL, prepare_tool]
-    return [prepare_tool]
+def _capability_tool(screen_canvas: bool) -> str:
+    return SCREEN_CAPABILITY_TOOL if screen_canvas else DASHBOARD_CAPABILITY_TOOL
 
 
-def _keep_screen_capability(steps, available_names: set[str], screen_canvas: bool):
-    """查阅数据源或来源的步骤保留能力清单。settled 只收走方案工具，不收走这份清单。"""
-    if not screen_canvas or SCREEN_CAPABILITY_TOOL not in available_names:
+def _write_tools(prepare_tool: str, available_names: set[str], screen_canvas: bool) -> list[str]:
+    tools = [prepare_tool]
+    capability = _capability_tool(screen_canvas)
+    if capability in available_names:
+        tools = [capability, *tools]
+    if DATASOURCE_CAPABILITY_TOOL in available_names:
+        tools = [DATASOURCE_CAPABILITY_TOOL, *tools]
+    return tools
+
+
+def _keep_capability(steps, available_names: set[str], screen_canvas: bool, canvas: bool = True):
+    """查阅数据源或来源的步骤保留当前表面和数据源的能力清单。settled 只收走方案工具，不收走这份清单。"""
+    extras = []
+    capability = _capability_tool(screen_canvas)
+    if canvas and capability in available_names:
+        extras.append(capability)
+    if DATASOURCE_CAPABILITY_TOOL in available_names:
+        extras.append(DATASOURCE_CAPABILITY_TOOL)
+    if not extras:
         return steps
     kept = []
     for step in steps:
         tools = list(step.tools or [])
-        if SCREEN_CAPABILITY_TOOL in tools or not _SCREEN_LOOKUP_TOOLS.intersection(tools):
+        if not _LOOKUP_TOOLS.intersection(tools):
             kept.append(step)
             continue
-        kept.append(step.model_copy(update={"tools": [SCREEN_CAPABILITY_TOOL, *tools]}))
+        missing = [name for name in extras if name not in tools]
+        kept.append(step.model_copy(update={"tools": [*missing, *tools]}) if missing else step)
     return kept
 
 
@@ -982,6 +1472,10 @@ def gate_analysis_tool_plan(
         )
     intent = resolved["intent"]
     instruction = resolved["instruction"]
+    goal = datasource_task_goal(instruction, on_canvas=on_canvas or screen_canvas)
+    if goal == "create_then_canvas" and intent not in WRITE_INTENTS and intent not in {"read_only", "unsupported", "catalog"}:
+        intent = "build"
+        resolved = {**resolved, "intent": "build"}
     if not planned & ANALYSIS_TOOLS and not resolved["continued"]:
         mixed = available_names - ANALYSIS_TOOLS - {CHOICE_TOOL}
         if intent == "none" or (mixed and not (on_canvas or screen_canvas or _CANVAS_RE.search(instruction))):
@@ -991,35 +1485,52 @@ def gate_analysis_tool_plan(
         return plan.model_copy(update={"steps": steps[:max_steps]})
 
     if intent not in WRITE_INTENTS:
-        blocked = set(CANVAS_WRITE_TOOLS)
+        canvas_open = on_canvas or screen_canvas
+        planned_write = bool(planned & CANVAS_WRITE_TOOLS)
+        keep_planned_write = canvas_open and planned_write and intent in {"none", "clarify"} and not is_affirmation(instruction)
+        blocked = set() if keep_planned_write else set(CANVAS_WRITE_TOOLS)
         if intent != "add_datasource":
             blocked.add(ORIGIN_TOOL)
         if intent == "unsupported":
             blocked.add(SEARCH_TOOL)
         kept = _without_tools(plan, blocked)
-        if intent == "none" and not _DELIVERABLE_RE.search(instruction) and not _CANVAS_RE.search(instruction):
+        if intent == "none" and not _DELIVERABLE_RE.search(instruction) and not _CANVAS_RE.search(instruction) and not keep_planned_write:
             return finish(kept)
         if intent == "catalog" and SEARCH_TOOL in available_names and SEARCH_TOOL not in planned:
             kept.insert(0, ToolExecutionStep(objective="检索当前组织可见的数据源目录", tools=[SEARCH_TOOL]))
-        if intent in {"clarify", "none"} and CHOICE_TOOL in available_names and CHOICE_TOOL not in {tool for step in kept for tool in step.tools}:
+        if intent == "add_datasource" and DATASOURCE_CAPABILITY_TOOL in available_names:
+            kept = _keep_capability(kept, available_names, screen_canvas, canvas=False)
+            if DATASOURCE_CAPABILITY_TOOL not in {tool for step in kept for tool in step.tools}:
+                kept.insert(0, ToolExecutionStep(objective="查阅数据源某一类必填项和确认规则", tools=[DATASOURCE_CAPABILITY_TOOL]))
+        if (
+            not keep_planned_write
+            and intent in {"clarify", "none"}
+            and CHOICE_TOOL in available_names
+            and CHOICE_TOOL not in {tool for step in kept for tool in step.tools}
+        ):
             kept = kept[: max_steps - 1] + [ToolExecutionStep(objective="问清要改哪一项、改成什么，不要直接写画布", tools=[CHOICE_TOOL])]
         return finish(kept)
 
     prepare_tool = SCREEN_PREPARE_TOOL if screen_canvas else DASHBOARD_PREPARE_TOOL
     objective = _SCREEN_PREPARE_OBJECTIVE if screen_canvas else _DASHBOARD_PREPARE_OBJECTIVE
-    write_tools = _screen_write_tools(prepare_tool, available_names, screen_canvas)
-    if SCREEN_CAPABILITY_TOOL in write_tools:
-        objective = "写某一类字段前先调用 describe_screen_capability。" + objective
+    write_tools = _write_tools(prepare_tool, available_names, screen_canvas)
+    capability = _capability_tool(screen_canvas)
+    if capability in write_tools:
+        objective = f"写某一类字段前先调用 {capability}。" + objective
     prepare = ToolExecutionStep(objective=objective, tools=write_tools)
     settled = intent == "revise" and _settled_revise(resolved["delta"] if resolved["continued"] else instruction)
     blocked = set(ANALYSIS_TOOLS | {CHOICE_TOOL}) if settled else set(CANVAS_WRITE_TOOLS)
     if _drop_unsolicited_choice(intent, instruction):
         blocked.add(CHOICE_TOOL)
-    kept = _keep_screen_capability(_without_tools(plan, blocked), available_names, screen_canvas)
+    kept = _keep_capability(_without_tools(plan, blocked), available_names, screen_canvas)
+    if goal == "create_then_canvas" and ORIGIN_TOOL in available_names and ORIGIN_TOOL not in {tool for step in kept for tool in step.tools}:
+        kept.insert(0, ToolExecutionStep(objective="核对或新增本轮图表要用的数据源", tools=[ORIGIN_TOOL]))
     choice_kept = CHOICE_TOOL in {tool for step in kept for tool in step.tools}
     write_planned = bool(planned & (CANVAS_WRITE_TOOLS | {SEARCH_TOOL}))
     # 只拦住「还没说清口径的新增」。已经点名的修改仍可带着模型原有的问题进入方案工具。
     wait_for_measure = choice_kept and intent == "build" and not _drop_unsolicited_choice(intent, instruction)
-    if prepare_tool in available_names and (settled or resolved["continued"] or intent == "redesign" or (write_planned and not wait_for_measure)):
+    if prepare_tool in available_names and (
+        settled or resolved["continued"] or intent == "redesign" or goal == "create_then_canvas" or (write_planned and not wait_for_measure)
+    ):
         kept.append(prepare)
     return finish(kept)

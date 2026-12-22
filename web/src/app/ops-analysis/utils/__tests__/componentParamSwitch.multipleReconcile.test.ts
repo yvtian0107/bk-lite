@@ -44,8 +44,8 @@ describe('reconcileComponentParamValue multiple', () => {
   test('选项还没回来时保留现值，已经是空列表时清空失效值', () => {
     expect(reconcileComponentParamValue('saved', undefined)).toBe('saved');
     expect(reconcileComponentParamValue(['saved'], undefined)).toEqual(['saved']);
-    expect(reconcileComponentParamValue('saved', [])).toBeNull();
-    expect(reconcileComponentParamValue(['saved', 'kept'], [])).toEqual([]);
+    expect(reconcileComponentParamValue('saved', [])).toBe('saved');
+    expect(reconcileComponentParamValue(['saved', 'kept'], [])).toEqual(['saved', 'kept']);
     expect(reconcileComponentParamValue(null, [])).toBeNull();
   });
 

@@ -105,6 +105,7 @@ export const buildDashboardCanvasTargetsSection = (
   mode?: DashboardEditSnapshotInput['mode'],
   dashboardId?: string | number,
   lastWrite?: CanvasWriteReceipt,
+  identity?: { canvasRevision: number; sessionEpoch: string },
 ): AiContextSection => {
   const widgets: Record<string, unknown>[] = [];
   const groups: { i: string; name: string }[] = [];
@@ -127,10 +128,16 @@ export const buildDashboardCanvasTargetsSection = (
       if (params.length) widget.params = params;
       const sources = savedSources(config.sources);
       if (sources.length) widget.sources = sources;
+      if (typeof config.dimensionField === 'string' && config.dimensionField) widget.dimensionField = config.dimensionField;
+      if (typeof config.valueField === 'string' && config.valueField) widget.valueField = config.valueField;
     }
     widgets.push(widget);
   }
   const body: Record<string, unknown> = { widgets, groups, dashboardId, lastWrite };
+  if (identity) {
+    body.canvasRevision = identity.canvasRevision;
+    body.sessionEpoch = identity.sessionEpoch;
+  }
   if (mode === 'share' || mode === 'homepage' || mode === 'playback' || mode === 'render') {
     body.mode = mode;
   }

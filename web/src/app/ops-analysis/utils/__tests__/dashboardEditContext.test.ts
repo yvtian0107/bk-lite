@@ -230,3 +230,12 @@ test('compact dashboard targets identify the canvas and the actual page outcome'
   const targets = buildDashboardCanvasTargetsSection([], 'edit', 7, lastWrite);
   assert.deepEqual(JSON.parse(targets.content), { dashboardId: 7, widgets: [], groups: [], lastWrite });
 });
+
+test('compact dashboard targets publish the canvas revision and session epoch', () => {
+  const targets = buildDashboardCanvasTargetsSection([], 'edit', 7, undefined, {
+    canvasRevision: 4,
+    sessionEpoch: 'e1',
+  });
+  assert.equal(JSON.parse(targets.content).canvasRevision, 4);
+  assert.equal(JSON.parse(targets.content).sessionEpoch, 'e1');
+});

@@ -3367,7 +3367,12 @@ class ToolsNodes(
                     action = str(origin_turn.get("action") or "")
                     current_tools = [list(step.tools or []) for step in plan.steps]
                     prepare_tool = SCREEN_PREPARE_TOOL if isinstance(extra_config.get("screen_canvas"), dict) else DASHBOARD_PREPARE_TOOL
-                    updated_tools = origin_turn_plan_tools(current_tools, action, prepare_tool=prepare_tool)
+                    updated_tools = origin_turn_plan_tools(
+                        current_tools,
+                        action,
+                        prepare_tool=prepare_tool,
+                        goal=str(origin_turn.get("goal") or ""),
+                    )
                     if prepare_tool not in analysis_names:
                         updated_tools = [step for step in updated_tools if prepare_tool not in step]
                     if updated_tools != current_tools:
@@ -3570,6 +3575,7 @@ class ToolsNodes(
                     "prior_attachment_filenames": prior_attachment_filenames,
                     "attachment_run_token": attachment_run_token,
                     "python_sandbox": python_sandbox,
+                    "_analysis_request_token": uuid.uuid4().hex,
                 },
             }
 
@@ -3683,6 +3689,18 @@ class ToolsNodes(
             def _read_only_detail(message: ToolMessage) -> bool:
                 metadata = getattr(tool_by_name.get(message.name), "metadata", None) or {}
                 return message.status == "success" and metadata.get("readOnlyHint") is True and not metadata.get("produces_resource")
+
+            def _flush_analysis_hold_message(run_config):
+                try:
+                    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import flush_held_analysis_tool_message
+
+                    return flush_held_analysis_tool_message(run_config)
+                except Exception as exc:
+                    logger.warning(
+                        "event=analysis_hold_flush_failed failed_stage=flush error_type=%s",
+                        type(exc).__name__,
+                    )
+                    return None
 
             def _collect_output_messages(messages: List[BaseMessage]) -> None:
                 """步间压缩会丢弃完整工具历史；对外返回需单独累积每步产出。"""
@@ -3989,6 +4007,9 @@ class ToolsNodes(
                             ),
                         )
                         self._set_planned_final_text(graph_request, notice)
+                        flushed = _flush_analysis_hold_message(deep_config)
+                        if flushed is not None:
+                            collected_output_messages.append(flushed)
                         return {
                             "messages": self._select_visible_planned_messages(
                                 [*collected_output_messages, *messages, AIMessage(content=notice)], summary_ran=False
@@ -4820,6 +4841,10 @@ class ToolsNodes(
             if one_way_reply and any("generate_attachment_file" in step.tools for step in plan.steps) and not ppt_authoring:
                 if not attachment_step_produced_file(collected_output_messages):
                     raise ValueError("智能体未能生成计划中的附件")
+
+            flushed = _flush_analysis_hold_message(deep_config)
+            if flushed is not None:
+                collected_output_messages.append(flushed)
 
             # 分步执行路径已单独累积对外消息；其余路径仍从最终 state 截取新增消息。
             final_messages = result.get("messages", [])
