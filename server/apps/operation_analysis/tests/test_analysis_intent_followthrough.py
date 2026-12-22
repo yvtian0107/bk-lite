@@ -93,6 +93,32 @@ def test_choice_continuation_keeps_the_original_task_and_a_correction_wins():
     assert classify_analysis_turn("停止") == "read_only"
 
 
+def test_awaiting_none_continues_only_when_the_reply_answers_the_open_task():
+    prior = {"intent": "build", "instruction": "给我加一个展示告警数量的组件", "awaiting": True, "surface": "dashboard", "targetId": "7"}
+    canvas = {"dashboardId": "7", "widgets": []}
+    unrelated = (
+        "平台最近上线了新的告警策略，值班表也更新了，把整理好的清单留在监控中心首页即可",
+        "下周值班由谁负责，把完整名单整理出来放到共享目录",
+        "帮我看看下周谁值班",
+    )
+    for message in unrelated:
+        assert classify_analysis_turn(message, on_canvas=True) == "none"
+        aside = resolve_analysis_turn(message, prior=prior, canvas=canvas, surface="dashboard", on_canvas=True)
+        assert aside["continued"] is False, message
+        assert aside["instruction"] == message
+    polite = "请问统计口径用当前未恢复的，范围还是生产环境主机"
+    assert classify_analysis_turn(polite, on_canvas=True) == "none"
+    answered = resolve_analysis_turn(polite, prior=prior, canvas=canvas, surface="dashboard", on_canvas=True, reply="none")
+    assert answered["continued"] is True
+    assert answered["instruction"].endswith(polite)
+    long_none = "统计口径用当前未恢复的，范围还是生产环境主机，时间还是最近一天，字段还是告警数量"
+    assert len(long_none) > 24
+    assert classify_analysis_turn(long_none, on_canvas=True) == "none"
+    supplemented = resolve_analysis_turn(long_none, prior=prior, canvas=canvas, surface="dashboard", on_canvas=True)
+    assert supplemented["continued"] is True
+    assert supplemented["instruction"].endswith(long_none)
+
+
 def test_position_growth_background_and_explicit_coordinates():
     screen = {"screenId": "s1", "items": [{"id": "pie", "name": "资源类型分布", "chartType": "pie", "h": 200, "w": 300}]}
     grant = {"grants": [{"target": "pie", "fields": ["chartType", "x", "h"]}], "exclude": [], "values": {}, "requirements": []}

@@ -254,7 +254,8 @@ _SETTLED_REVISE_RE = re.compile(
 _MULTI_SUBJECT_RE = re.compile(r"(?:和|与|、).{0,16}(?:的)?(?:标题|高度|宽度|名字|名称|图)")
 _NAMED_CLAUSE_RE = re.compile(r"把\s*.{1,24}?的")
 _CANCEL_RE = re.compile(r"^(?:请|帮我|那|先)?(?:停止|取消|算了|停下|不要了|先别动)(?:吧|啊|了)?[。！!]*$")
-_INDEPENDENT_ASIDE_RE = re.compile(r"有没有|我想了解|我想知道|了解一下|发我|顺便|请问|告诉我|值班安排|发布窗口")
+_OPEN_TASK_ANSWER_RE = re.compile(r"口径|范围|字段|参数|数据源|时间|组件|图表|条数|滚动|筛选|分组|标题|" r"高度|宽度|颜色|图例|小数|阈值|单位|换算|背景|右轴|叠加|间隔|列宽|" r"主题|未恢复|已恢复|启用|停用")
+_SHORT_SUPPLEMENT_BLOCK_RE = re.compile(r"帮我|看看|请问|谁|哪|吗|呢|怎么|如何|什么|为什么|[?？]")
 # 与规划器承接语里的短确认同一组。只用来拒绝「没有有效提问时默认写画布」，不用来授予写权限。
 # 「确认」仍走原有的编号选择和历史拼接，不放进这组。
 _AFFIRMATION_RE = re.compile(r"^(?:好的?|继续|是|是的|可以|同意|嗯|对|行)[。！!？?，,\s]*$")
@@ -417,6 +418,22 @@ def _opens_new_task(utterance: str, intent: str) -> bool:
     return bool(_PRODUCE_RE.search(utterance) and _DELIVERABLE_RE.search(utterance))
 
 
+def _answers_open_write(utterance: str, prior: dict | None, reply: str) -> bool:
+    """awaiting 任务上的 none 句，只有在回答追问或补充当前任务时才续接。"""
+    if reply == "valid":
+        return True
+    text = analysis_instruction(utterance)
+    if not text:
+        return False
+    gaps = prior.get("gaps") if isinstance(prior, dict) else None
+    if isinstance(gaps, list) and any(isinstance(gap, str) and gap and gap in text for gap in gaps):
+        return True
+    if _OPEN_TASK_ANSWER_RE.search(text) or _CANVAS_RE.search(text) or _CANVAS_EDIT_RE.search(text):
+        return True
+    compact = re.sub(r"\s+", "", text)
+    return 0 < len(compact) <= 12 and not _SHORT_SUPPLEMENT_BLOCK_RE.search(text)
+
+
 def resolve_analysis_turn(
     message: str,
     *,
@@ -449,7 +466,7 @@ def resolve_analysis_turn(
     affirmation = is_affirmation(utterance)
     stored = str((remembered or {}).get("instruction") or "")
     same_opening = bool(utterance and stored and utterance == stored)
-    follow_up = intent in {"clarify", "revise"} or (intent == "none" and (reply == "valid" or not _INDEPENDENT_ASIDE_RE.search(utterance)))
+    follow_up = intent in {"clarify", "revise"} or (intent == "none" and _answers_open_write(utterance, remembered, reply))
     can_continue = (
         _open_write(remembered)
         and reply != "invalid"

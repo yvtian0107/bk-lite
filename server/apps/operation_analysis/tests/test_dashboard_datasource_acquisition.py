@@ -1074,29 +1074,26 @@ def test_cancelling_a_canvas_datasource_task_clears_the_origin_goal(actor):
 
 
 @pytest.mark.django_db
-def test_canvas_stop_clears_the_origin_goal_without_calling_origin(actor, monkeypatch):
-    from apps.operation_analysis.services.analysis_ai_harness import remember_analysis_turn
-    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+def test_planner_stop_clears_the_origin_ledger_without_prepare_or_origin_tools(actor):
+    from django.core.cache import cache
+    from django.test import override_settings
 
+    from apps.operation_analysis.services.analysis_ai_harness import remember_analysis_turn
+    from apps.operation_analysis.services.dashboard_datasource_acquisition import _load_ledger, _recall_origin_state
+    from apps.opspilot.metis.llm.agent.tool_execution_planner import ToolExecutionPlan, ToolExecutionStep, ensure_dashboard_prepare_follows_search
+
+    locmem = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "origin-planner-stop"}}
     intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
-    staged = _resolve(
-        actor,
-        "给当前仪表盘新建数据源并做成图表",
-        intent,
-        canvas_id="7",
-        surface="dashboard",
-        task_seq=5,
-        conversation_key="conv-canvas-stop",
-    )
-    assert staged["goal"]
-    assert staged["canvasId"] == "7"
-    monkeypatch.setattr(
-        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
-        lambda method, **kwargs: {"ok": True, "proposal": {"schemaVersion": "1.0", "layout": []}},
-    )
+    conversation = "conv-planner-stop-ledger"
+    names = {
+        "search_data_sources",
+        "prepare_dashboard_proposal",
+        "request_user_choice",
+        "resolve_dashboard_data_origin",
+    }
     config = {
         "configurable": {
-            "conversation_key": "conv-canvas-stop",
+            "conversation_key": conversation,
             "caller_identity": {
                 "username": actor.username,
                 "domain": actor.domain,
@@ -1117,29 +1114,54 @@ def test_canvas_stop_clears_the_origin_goal_without_calling_origin(actor, monkey
             "_analysis_request_token": "req-stop",
         }
     }
-    remember_analysis_turn(
-        "conv-canvas-stop",
-        {"user": actor.username, "team": TEAM},
-        {
-            "intent": "build",
-            "instruction": "给当前仪表盘新建数据源并做成图表",
-            "awaiting": True,
-            "surface": "dashboard",
-            "targetId": "7",
-            "taskSeq": 5,
-        },
-    )
-    prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": []}, "current", config)
-    cleared = _resolve(
-        actor,
-        "继续看看",
-        intent,
-        conversation_key="conv-canvas-stop",
-    )
-    assert cleared["goal"] == ""
-    assert cleared["surface"] == ""
-    assert cleared["canvasId"] == ""
-    assert cleared["taskSeq"] is None
+    with override_settings(CACHES=locmem):
+        cache.clear()
+        staged = _resolve(
+            actor,
+            "给当前仪表盘新建数据源并做成图表",
+            intent,
+            canvas_id="7",
+            surface="dashboard",
+            task_seq=3,
+            conversation_key=conversation,
+        )
+        assert staged["goal"] == "create_then_canvas"
+        token = _recall_origin_state(conversation, actor, TEAM)
+        assert token
+        loaded = _load_ledger(token, actor, TEAM)
+        assert loaded["goal"] == "create_then_canvas"
+        assert loaded["surface"] == "dashboard"
+        assert loaded["canvasId"] == "7"
+        assert loaded["taskSeq"] == 3
+        remember_analysis_turn(
+            conversation,
+            {"username": actor.username, "team_id": TEAM},
+            {
+                "intent": "build",
+                "instruction": "给当前仪表盘新建数据源并做成图表",
+                "awaiting": True,
+                "surface": "dashboard",
+                "targetId": "7",
+                "taskSeq": 3,
+            },
+        )
+        plan = ToolExecutionPlan(goal="停止", steps=[ToolExecutionStep(objective="停止", tools=["prepare_dashboard_proposal"])])
+        gated = ensure_dashboard_prepare_follows_search(plan, names, max_steps=4, user_message="停止", on_canvas=True, config=config)
+        tools = [tool for step in gated.steps for tool in step.tools]
+        assert "prepare_dashboard_proposal" not in tools
+        assert "resolve_dashboard_data_origin" not in tools
+        cleared_token = _recall_origin_state(conversation, actor, TEAM)
+        cleared = _load_ledger(cleared_token, actor, TEAM)
+        assert cleared["goal"] == ""
+        assert cleared["surface"] == ""
+        assert cleared["canvasId"] == ""
+        assert cleared["taskSeq"] is None
+        nxt = _resolve(actor, "继续看看", intent, conversation_key=conversation)
+        assert nxt["goal"] == ""
+        assert nxt["surface"] == ""
+        assert nxt["canvasId"] == ""
+        assert nxt["taskSeq"] is None
+        cache.clear()
 
 
 @pytest.mark.django_db

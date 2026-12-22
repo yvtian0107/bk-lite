@@ -1005,6 +1005,27 @@ def _analysis_plan_context(config: dict | None, surface: str):
     return record if isinstance(record, dict) else None, canvas if isinstance(canvas, dict) else None
 
 
+def _clear_cancelled_origin_task(config: dict | None) -> None:
+    from types import SimpleNamespace
+
+    from apps.operation_analysis.services.dashboard_datasource_acquisition import clear_origin_canvas_task
+    from apps.opspilot.utils.pending_question import resolve_conversation_key_from_mapping
+
+    configurable = (config or {}).get("configurable") or {}
+    identity = configurable.get("caller_identity")
+    team_id = identity.get("team_id") if isinstance(identity, dict) else None
+    if team_id in (None, ""):
+        team_id = identity.get("team") if isinstance(identity, dict) else None
+    if not isinstance(identity, dict) or team_id in (None, ""):
+        return
+    conversation = resolve_conversation_key_from_mapping(configurable)
+    actor = SimpleNamespace(
+        username=str(identity.get("username") or identity.get("user") or ""),
+        domain=str(identity.get("domain") or ""),
+    )
+    clear_origin_canvas_task(conversation, actor, int(team_id))
+
+
 def ensure_dashboard_prepare_follows_search(
     plan: ToolExecutionPlan,
     available_names: set[str],
@@ -1062,6 +1083,8 @@ def ensure_dashboard_prepare_follows_search(
                 update["targetId"] = str(prior.get("targetId"))
             identity = ((config.get("configurable") or {}).get("caller_identity")) or {}
             remember_analysis_turn(resolve_conversation_key_from_mapping(config.get("configurable") or {}), identity, update)
+        if resolved.get("ended") == "cancel":
+            _clear_cancelled_origin_task(config)
     added = {tool for step in fixed.steps for tool in step.tools} - before
     prepare_tool = next((tool for tool in ("prepare_screen_proposal", "prepare_dashboard_proposal") if tool in added), "")
     if prepare_tool and "search_data_sources" in before:
