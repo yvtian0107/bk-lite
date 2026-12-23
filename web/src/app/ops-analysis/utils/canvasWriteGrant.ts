@@ -47,6 +47,62 @@ export const readCanvasWriteGrant = (value: unknown): CanvasWriteGrant | null =>
 };
 
 const VALUE_FIELD_HINTS = new Set(['h', 'w', 'x', 'y', 'name', 'title', 'limit', 'model', 'color']);
+const BASE_VALUE_FIELDS = new Set(['h', 'w', 'x', 'y', 'name', 'title', 'color', 'chartType', 'dataSource', 'zIndex', 'groupId', 'description']);
+const CONFIG_VALUE_FIELDS = new Set([
+  'appearance', 'showLegend', 'autoScroll', 'scrollSeconds', 'displayLimit', 'decimalPlaces', 'filterBindings',
+  'selectedFields', 'dimensionField', 'valueField', 'valueFields', 'seriesField', 'sources', 'scalarCalc',
+  'tableConfig', 'topNLabelField', 'topNValueField', 'chartThemeMode', 'thresholdColors', 'unit', 'unitId',
+  'conversionFactor', 'sortByValue', 'stackBars', 'referenceLines',
+]);
+const STYLE_OBJECTS = new Set(['textStyle', 'shapeStyle']);
+const KIND_FIELDS: Record<string, Set<string>> = {
+  widget: new Set(['chartType', 'title', 'valueConfig', 'x', 'y', 'w', 'h', 'zIndex']),
+  text: new Set(['content', 'textStyle', 'x', 'y', 'w', 'h', 'zIndex']),
+  clock: new Set(['format', 'textStyle', 'x', 'y', 'w', 'h', 'zIndex']),
+  titleFrame: new Set(['preset', 'content', 'textStyle', 'x', 'y', 'w', 'h', 'zIndex']),
+  decoration: new Set(['decorationType', 'preset', 'x', 'y', 'w', 'h', 'zIndex']),
+  shape: new Set(['shape', 'shapeStyle', 'x', 'y', 'w', 'h', 'zIndex']),
+};
+const CHROME_KINDS = new Set(['text', 'clock', 'titleFrame', 'decoration', 'shape']);
+const EXCLUSIVE_CHROME_FIELDS = new Set(['content', 'textStyle', 'format', 'preset', 'decorationType', 'shape', 'shapeStyle']);
+
+const nodeKind = (node?: Record<string, unknown>) => {
+  if (!node) return '';
+  if (typeof node.kind === 'string' && node.kind) return node.kind;
+  if (node.chartType || node.valueConfig || node.type === 'widget') return 'widget';
+  return '';
+};
+
+const classifyGrantKey = (key: string, node?: Record<string, unknown>) => {
+  if (key.startsWith('valueConfig.dataSourceParams.')) return { kind: 'param', name: key.slice('valueConfig.dataSourceParams.'.length) };
+  if (key.startsWith('dataSourceParams.')) return { kind: 'param', name: key.slice('dataSourceParams.'.length) };
+  if (key.startsWith('valueConfig.')) return { kind: 'config', name: key.slice('valueConfig.'.length) };
+  const parent = key.split('.')[0];
+  const kind = nodeKind(node);
+  const owned = KIND_FIELDS[kind];
+  if (STYLE_OBJECTS.has(parent)) {
+    if (owned?.has(parent)) return { kind: 'chrome', name: key };
+    if (CHROME_KINDS.has(kind)) return { kind: 'invalid', name: key };
+  }
+  if (owned?.has(parent) && !BASE_VALUE_FIELDS.has(parent) && parent !== 'chartType' && parent !== 'valueConfig') {
+    return { kind: 'chrome', name: key };
+  }
+  if (BASE_VALUE_FIELDS.has(key)) {
+    if (key === 'title' && owned && !owned.has('title')) return { kind: 'invalid', name: key };
+    return { kind: 'base', name: key };
+  }
+  if (CONFIG_VALUE_FIELDS.has(key)) return { kind: 'config', name: key };
+  if (CHROME_KINDS.has(kind) && EXCLUSIVE_CHROME_FIELDS.has(parent) && !owned?.has(parent)) {
+    return { kind: 'invalid', name: key };
+  }
+  if (CHROME_KINDS.has(kind) && owned && !owned.has(key) && !owned.has(parent)) {
+    return { kind: 'invalid', name: key };
+  }
+  if ((kind === 'widget' || kind === '') && EXCLUSIVE_CHROME_FIELDS.has(parent)) {
+    return { kind: 'invalid', name: key };
+  }
+  return { kind: 'param', name: key };
+};
 
 const normalizeGrantValues = (raw: unknown): CanvasWriteGrant['values'] => {
   if (!isRecord(raw)) return {};
@@ -61,7 +117,7 @@ const normalizeGrantValues = (raw: unknown): CanvasWriteGrant['values'] => {
 
 const namesOf = (item: Record<string, unknown> | undefined) => {
   if (!item) return [];
-  return [item.name, item.title].filter((value): value is string => typeof value === 'string' && value.length > 0);
+  return [item.name, item.title, item.content].filter((value): value is string => typeof value === 'string' && value.length > 0);
 };
 
 const listedId = (tokens: string[], id: string, node?: Record<string, unknown>) => (
@@ -106,41 +162,58 @@ const grantFor = (grant: CanvasWriteGrant, id: string, node?: Record<string, unk
   };
 };
 
-const allows = (entry: { fields: string[] } | null, field: string) => {
+const allows = (entry: { fields: string[] } | null, field: string, node?: Record<string, unknown>) => {
   if (!entry) return false;
-  const short = field.startsWith('valueConfig.') ? field.slice('valueConfig.'.length) : field;
-  if (entry.fields.includes('*') || entry.fields.includes(field) || entry.fields.includes(short)) return true;
-  if (short.startsWith('dataSourceParams.')) {
-    const name = short.slice('dataSourceParams.'.length);
-    return entry.fields.includes('dataSourceParams') || entry.fields.includes(`dataSourceParams.${name}`);
+  const classified = classifyGrantKey(field, node);
+  if (classified.kind === 'invalid') return false;
+  if (entry.fields.includes('*')) return true;
+  const aliases = [field, classified.name, `valueConfig.${classified.name}`, `dataSourceParams.${classified.name}`];
+  if (aliases.some((item) => entry.fields.includes(item))) return true;
+  if (classified.kind === 'chrome' && classified.name.includes('.')) {
+    const parent = classified.name.split('.')[0];
+    if (entry.fields.includes(parent) || entry.fields.includes(`${parent}.*`)) return true;
+  }
+  if (classified.kind === 'param' || field === 'dataSourceParams' || field.endsWith('dataSourceParams')) {
+    if (entry.fields.includes('dataSourceParams') || entry.fields.includes('valueConfig.dataSourceParams')) return true;
+    return entry.fields.some((item) => classifyGrantKey(item, node).kind === 'param' && (
+      field === 'dataSourceParams' || field.endsWith('dataSourceParams') || classifyGrantKey(item, node).name === classified.name
+    ));
   }
   return false;
 };
 
-const paramChangeAllowed = (grant: CanvasWriteGrant, id: string, field: string, entry: { fields: string[] } | null) => {
+const paramChangeAllowed = (
+  grant: CanvasWriteGrant,
+  id: string,
+  field: string,
+  entry: { fields: string[] } | null,
+  node?: Record<string, unknown>,
+) => {
   if (!field.startsWith('valueConfig.dataSourceParams.')) return true;
   if (entry?.fields.includes('*')) return true;
   const name = field.slice('valueConfig.dataSourceParams.'.length);
   const values = isRecord(grant.values[id]) ? grant.values[id] : isRecord(grant.values['*']) ? grant.values['*'] : undefined;
   const named = values
-    ? Object.keys(values).filter((key) => (
-      key.startsWith('dataSourceParams.') || !['h', 'w', 'x', 'y', 'name', 'title', 'color', 'chartType', 'dataSource'].includes(key)
-    ))
+    ? Object.keys(values).filter((key) => classifyGrantKey(key, node).kind === 'param').map((key) => classifyGrantKey(key, node).name)
     : [];
-  if (named.length) return named.includes(name) || named.includes(`dataSourceParams.${name}`);
+  if (named.length) return named.includes(name);
   if (entry?.fields.includes('dataSourceParams')) return true;
   return allows(entry, field);
 };
 
-const expectedValue = (grant: CanvasWriteGrant, id: string, field: string) => {
+const expectedValue = (grant: CanvasWriteGrant, id: string, field: string, node?: Record<string, unknown>) => {
   const item = isRecord(grant.values[id]) ? grant.values[id] : isRecord(grant.values['*']) ? grant.values['*'] : undefined;
   if (!item) return undefined;
-  const short = field.startsWith('valueConfig.') ? field.slice('valueConfig.'.length) : field;
-  if (short.startsWith('dataSourceParams.')) {
-    const name = short.slice('dataSourceParams.'.length);
-    return item[name] ?? item[short] ?? item[field];
+  const classified = classifyGrantKey(field, node);
+  if (classified.kind === 'param') {
+    return item[classified.name] ?? item[`dataSourceParams.${classified.name}`] ?? item[`valueConfig.dataSourceParams.${classified.name}`] ?? item[field];
   }
-  return item[field] ?? item[short];
+  if (classified.kind === 'chrome' && classified.name.includes('.')) {
+    const [parent, child] = classified.name.split('.');
+    const nested = isRecord(item[parent]) ? item[parent] : undefined;
+    return item[classified.name] ?? nested?.[child];
+  }
+  return item[field] ?? item[classified.name] ?? item[`valueConfig.${classified.name}`];
 };
 
 const asNumber = (value: unknown) => {
@@ -218,10 +291,10 @@ export const restoreCanvasByGrant = (input: {
     const sourceChanged = input.diffs.some((item) => (
       item.i === diff.i && (item.field === 'valueConfig.dataSource' || item.field === 'dataSource')
     ));
-    const sourceAllowed = allows(entry, 'dataSource') || allows(entry, 'valueConfig.dataSource');
+    const sourceAllowed = allows(entry, 'dataSource', before) || allows(entry, 'valueConfig.dataSource', before);
     if (sourceChanged && sourceAllowed && diff.field.startsWith('valueConfig.dataSourceParams.')) continue;
-    const allowed = !excluded && allows(entry, diff.field) && paramChangeAllowed(input.grant, diff.i, diff.field, entry);
-    const expected = expectedValue(input.grant, diff.i, diff.field);
+    const allowed = !excluded && allows(entry, diff.field, before) && paramChangeAllowed(input.grant, diff.i, diff.field, entry, before);
+    const expected = expectedValue(input.grant, diff.i, diff.field, before);
     const valueAllowed = expected === undefined || valueOk(expected, diff.before, diff.after);
     if (allowed && valueAllowed) continue;
     const current = nextById.get(diff.i);
@@ -250,6 +323,13 @@ export const restoreCanvasByGrant = (input: {
       if (key in baseline) config[key] = baseline[key];
       else delete config[key];
       current.valueConfig = config;
+    } else if (diff.field.startsWith('textStyle.') || diff.field.startsWith('shapeStyle.')) {
+      const [parent, child] = diff.field.split('.');
+      const baseline = isRecord(before[parent]) ? before[parent] : {};
+      const nextStyle = isRecord(current[parent]) ? { ...current[parent] } : {};
+      if (child in baseline) nextStyle[child] = baseline[child];
+      else delete nextStyle[child];
+      current[parent] = nextStyle;
     } else if (diff.field in before) {
       current[diff.field] = before[diff.field];
     } else {

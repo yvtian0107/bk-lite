@@ -3898,6 +3898,8 @@ def test_planned_tool_step_guidance_is_policy_not_skill_scan():
     assert "禁止降低 lines" in guidance
     assert "execute" not in guidance
     assert "扫技能包" not in guidance
+    assert "/large_tool_results/" in guidance
+    assert "不要再用 grep" not in guidance
     last = ToolsNodes._planned_tool_step_guidance(is_last_step=True)
     assert "只输出一份报告" in last
     assert "不要套「# RCA 报告」" in last

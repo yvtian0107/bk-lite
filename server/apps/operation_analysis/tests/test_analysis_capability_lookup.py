@@ -192,6 +192,10 @@ def test_screen_capability_lookup_does_not_regress():
     index = prepare_screen_tool.description
     assert "describe_screen_capability" in index
     assert "hero-1" not in index
+    assert "不要写顶层 name" in index
+    assert "titleFrame" in index
+    assert "content" in index
+    assert "schemaVersion、screenId、items" in index
     frame = describe_screen_capability.invoke({"category": "appearance"})
     assert frame["values"]["frame"] == ["panel", "bare"]
     unknown = describe_screen_capability.invoke({"category": "增加一个大标题，把这些组件都改成无边框"})

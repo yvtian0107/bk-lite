@@ -113,10 +113,27 @@ export const diffCanvasWrite = (input: {
       if (key === 'valueConfig') return;
       if (same(before[key], after[key])) return;
       const created = !mentioned.has(id);
+      const kind = created ? 'spill' : (DERIVED_WIDGET_KEYS.has(key) && !mentioned.has(id) ? 'derived' : 'submitted');
+      if ((key === 'textStyle' || key === 'shapeStyle') && (isRecord(before[key]) || isRecord(after[key]))) {
+        const beforeStyle = isRecord(before[key]) ? before[key] : {};
+        const afterStyle = isRecord(after[key]) ? after[key] : {};
+        const styleKeys = new Set([...Object.keys(beforeStyle), ...Object.keys(afterStyle)]);
+        styleKeys.forEach((styleKey) => {
+          if (same(beforeStyle[styleKey], afterStyle[styleKey])) return;
+          diffs.push({
+            i: id,
+            field: `${key}.${styleKey}`,
+            kind,
+            before: beforeStyle[styleKey],
+            after: afterStyle[styleKey],
+          });
+        });
+        return;
+      }
       diffs.push({
         i: id,
         field: key,
-        kind: created ? 'spill' : (DERIVED_WIDGET_KEYS.has(key) && !mentioned.has(id) ? 'derived' : 'submitted'),
+        kind,
         before: before[key],
         after: after[key],
       });

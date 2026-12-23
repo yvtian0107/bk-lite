@@ -346,6 +346,48 @@ test('widget star grant restores an unauthorized background change', () => {
   assert.deepEqual(restored.top?.otherConfig, { background: 'white' });
 });
 
+test('legal autoScroll and shorthand limit stay when both are granted', () => {
+  const before = {
+    ...widget,
+    i: 'rank-topn',
+    name: '各模型实例数 TopN',
+    valueConfig: {
+      chartType: 'topN',
+      dataSource: 24,
+      dataSourceParams: [{ name: 'limit', alias_name: '返回条数', value: 5 }, { name: 'classification_id', alias_name: '模型分类', value: 'all' }],
+      autoScroll: false,
+    },
+  };
+  const after = {
+    ...before,
+    valueConfig: {
+      ...before.valueConfig,
+      autoScroll: true,
+      dataSourceParams: [{ name: 'limit', alias_name: '返回条数', value: 10 }, { name: 'classification_id', alias_name: '模型分类', value: 'all' }],
+    },
+  };
+  const diffs = diffCanvasWrite({
+    beforeNodes: [before],
+    afterNodes: [after],
+    proposal: { layout: [{ i: 'rank-topn', valueConfig: { autoScroll: true, dataSourceParams: [{ name: 'limit', value: 10 }] } }] },
+  });
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [before],
+    afterNodes: [after],
+    diffs,
+    grant: {
+      grants: [{ target: 'rank-topn', fields: ['autoScroll', 'limit'] }],
+      exclude: [],
+      values: { 'rank-topn': { limit: 10, autoScroll: true } },
+    },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  const node = restored.nodes[0] as typeof before;
+  assert.equal(node.valueConfig.autoScroll, true);
+  assert.deepEqual(buildWidgetRequestParams({ config: node.valueConfig }), { limit: 10, classification_id: 'all' });
+});
+
 test('appliedIds only include widgets that actually changed', () => {
   const other = { ...widget, i: 'cpu', name: 'CPU' };
   const after = [{ ...widget, name: '服务器总数' }, other];

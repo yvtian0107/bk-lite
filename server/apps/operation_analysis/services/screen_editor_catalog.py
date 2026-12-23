@@ -107,6 +107,9 @@ _DECORATION_PRESETS = {
     "panelFrame": PANEL_FRAME_PRESETS,
 }
 _CATEGORIES = ("widget", "appearance", "text", "clock", "titleFrame", "decoration", "shape", "viewport", "filters", "scroll")
+CHROME_KINDS = frozenset({"text", "clock", "titleFrame", "decoration", "shape"})
+STYLE_OBJECTS = frozenset({"textStyle", "shapeStyle"})
+_ITEM_META_FIELDS = frozenset({"id", "i", "kind", "removed", "name", "schemaVersion"})
 
 # 每次配置只给这份短目录。预设、字号、颜色和各图表字段细节在按类读取的结果里。
 CAPABILITY_INDEX = (
@@ -165,7 +168,7 @@ def _title_frame_detail() -> dict:
         "kind": "titleFrame",
         "fields": ["preset", "content", "textStyle", "x", "y", "w", "h", "zIndex"],
         "values": {"preset": list(TITLE_FRAME_PRESETS), "textStyle.align": list(TEXT_ALIGNS)},
-        "note": "这是画布上的标题元素。新增时不写 preset 则用 hero-1。不要用 decorations.showTitle 或 decorations.title 代替。",
+        "note": "这是画布上的标题元素。可见文字写 content，不要写 title。新增时不写 preset 则用 hero-1。不要用 decorations.showTitle 或 decorations.title 代替。",
     }
 
 
@@ -291,6 +294,41 @@ def capability_detail(category: str) -> dict:
     if not body:
         return {"ok": False, "reason": "unknown-category", "categories": list(_CATEGORIES)}
     return {"ok": True, "category": name, **body}
+
+
+def kind_fields(kind: str) -> frozenset[str]:
+    """该 kind 在编辑器里能写的字段。授权和方案准备读同一份。"""
+    body = _detail_body(kind if isinstance(kind, str) else "")
+    return frozenset(body.get("fields") or [])
+
+
+def kind_value_paths(kind: str) -> frozenset[str]:
+    body = _detail_body(kind if isinstance(kind, str) else "")
+    return frozenset((body.get("values") or {}).keys())
+
+
+def exclusive_chrome_fields() -> frozenset[str]:
+    owned = set()
+    for kind in CHROME_KINDS:
+        owned.update(kind_fields(kind))
+    owned.difference_update({"x", "y", "w", "h", "zIndex"})
+    return frozenset(owned)
+
+
+def kind_field_issue(kind: str, field: str, ident: str = "") -> dict:
+    fields = sorted(kind_fields(kind))
+    label = ident or kind
+    note = f"组件 {label} 的 {kind} 不能写 {field}。合法字段：{', '.join(fields)}。"
+    if field == "title" and "content" in fields:
+        note += " 标题内容写 content。"
+    return _issue(field, fields, "kind-field", note=note)
+
+
+def illegal_kind_fields(kind: str, item: dict) -> list[str]:
+    if kind not in CHROME_KINDS or not isinstance(item, dict):
+        return []
+    allowed = set(kind_fields(kind)) | _ITEM_META_FIELDS
+    return [key for key in item if key not in allowed]
 
 
 def _issue(field: str, values, detail: str, **extra) -> dict:

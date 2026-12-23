@@ -502,3 +502,45 @@ test('dashboard height edit still changes only the height', () => {
   assert.equal(after.valueConfig?.dataSourceParams?.[0]?.value, 10);
   assert.equal(after.valueConfig?.decimalPlaces, 2);
 });
+
+test('screen can enable unset autoScroll and later close it without dropping bindings', () => {
+  const unset = screenWidget();
+  delete unset.valueConfig.autoScroll;
+  const enabled = applyScreenProposal({
+    viewSets: { ...screenCanvas(), items: [unset] },
+    filters: [],
+    filterValues: {},
+    proposal: {
+      schemaVersion: '1.0',
+      items: [{ id: 'rank-1', kind: 'widget', chartType: 'topN', valueConfig: { autoScroll: true } }],
+    },
+    allocateId,
+  });
+  assert.equal(enabled.ok, true);
+  if (!enabled.ok) return;
+  const opened = enabled.viewSets.items.find((item) => item.id === 'rank-1');
+  assert.ok(opened && opened.kind === 'widget');
+  if (!opened || opened.kind !== 'widget') return;
+  assert.equal(opened.valueConfig.autoScroll, true);
+  assert.equal(opened.valueConfig.dataSource, 9);
+  assert.equal(opened.valueConfig.dataSourceParams?.[0]?.value, 10);
+  assert.deepEqual(opened.valueConfig.filterBindings, { filter_organization: true });
+  const closed = applyScreenProposal({
+    viewSets: enabled.viewSets,
+    filters: [],
+    filterValues: {},
+    proposal: {
+      schemaVersion: '1.0',
+      items: [{ id: 'rank-1', kind: 'widget', chartType: 'topN', valueConfig: { autoScroll: false } }],
+    },
+    allocateId,
+  });
+  assert.equal(closed.ok, true);
+  if (!closed.ok) return;
+  const after = closed.viewSets.items.find((item) => item.id === 'rank-1');
+  assert.ok(after && after.kind === 'widget');
+  if (!after || after.kind !== 'widget') return;
+  assert.equal('autoScroll' in after.valueConfig, false);
+  assert.equal(after.valueConfig.dataSource, 9);
+  assert.equal(after.valueConfig.dataSourceParams?.[1]?.value, 'model');
+});

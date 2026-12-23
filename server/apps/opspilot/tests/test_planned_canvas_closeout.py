@@ -86,18 +86,59 @@ def _write_scope():
     )
 
 
-def _tool_turn(name, content, *, status="success", call_id="call-1", reply="继续"):
+def _tool_turn(name, content, *, status="success", call_id="call-1", reply="继续", args=None):
     return [
-        AIMessage(content="", tool_calls=[{"id": call_id, "name": name, "args": {}}]),
+        AIMessage(content="", tool_calls=[{"id": call_id, "name": name, "args": args or {}}]),
         ToolMessage(content=content, name=name, tool_call_id=call_id, status=status),
         AIMessage(content=reply),
     ]
 
 
-def _run_plan(*, steps, agent_turns, screen=False, replan_steps=None):
+def _schema_name():
+    return json.dumps(
+        {
+            "success": False,
+            "error": "改这些字段后再提交：name。这次没有写入画布。方案结构不对。",
+            "data": {"ok": False, "reason": "schema", "action": "retry", "fields": ["name"]},
+        },
+        ensure_ascii=False,
+    )
+
+
+def _partial_delivered(prepare):
+    surface = "screen" if prepare == "prepare_screen_proposal" else "dashboard"
+    screen = surface == "screen"
+    item_key = "items" if screen else "layout"
+    item = {"id": "hosts", "title": "主机总数"} if screen else {"i": "hosts", "name": "主机总数"}
+    return json.dumps(
+        {
+            "success": True,
+            "data": {
+                "ok": True,
+                "pageAction": {"name": f"{surface}_config_apply", "value": {"proposal": {item_key: [item]}}},
+                "skipped": [{"i": "rank", "name": "各业务资源排行", "reason": "param-required"}],
+                "pending": [{"i": "rank", "reason": "param-required"}],
+                "turn": {"delivered": True, "outcome": "prepared", "awaiting": True},
+            },
+        },
+        ensure_ascii=False,
+    )
+
+
+def _run_plan(*, steps, agent_turns, screen=False, replan_steps=None, history=None):
     prepare = "prepare_screen_proposal" if screen else "prepare_dashboard_proposal"
+    capability = "describe_screen_capability" if screen else "describe_dashboard_capability"
     node = ToolsNodes()
-    node.all_tools = [_tool(prepare), _tool("read_file"), _tool("search_data_sources"), _tool("describe_dashboard_capability")]
+    node.all_tools = [
+        _tool(prepare),
+        _tool("read_file"),
+        _tool("grep"),
+        _tool("search_data_sources"),
+        _tool(capability),
+        _tool("describe_dashboard_capability"),
+        _tool("describe_screen_capability"),
+        _tool("monitor_list_hosts"),
+    ]
     graph = _Graph()
     name = asyncio.run(node.build_deepagent_nodes(graph, composite_node_name="deep_agent"))
     wrapper = graph.nodes[name]
@@ -143,7 +184,7 @@ def _run_plan(*, steps, agent_turns, screen=False, replan_steps=None):
     ):
         result = asyncio.run(
             wrapper(
-                {"messages": [HumanMessage(content=req.user_message)]},
+                {"messages": [*(history or []), HumanMessage(content=req.user_message)]},
                 {"configurable": {"graph_request": req}},
             )
         )
@@ -190,7 +231,8 @@ def test_delivered_proposal_step_ignores_auxiliary_read_file_failure():
         assert summary
         assert "已完成步骤" in summary
         assert "没有写入画布" not in summary
-        assert "编辑态" in summary
+        assert "已交给当前页面" in summary
+        assert "尚未确认应用" in summary
 
 
 def test_already_delivered_stop_ends_recovery_without_claiming_canvas_miss():
@@ -210,7 +252,7 @@ def test_already_delivered_stop_ends_recovery_without_claiming_canvas_miss():
     assert summary
     assert "没有写入画布" not in summary
     assert "未写入画布" not in summary
-    assert "编辑态" in summary or "已经写入" in summary or "已交到" in summary
+    assert "已交给当前页面" in summary or "尚未确认应用" in summary
 
 
 def test_end_step_notice_hides_raw_json_and_keeps_delivered_canvas_honest():
@@ -253,7 +295,7 @@ def test_end_step_notice_hides_raw_json_and_keeps_delivered_canvas_honest():
     assert "没有写入画布" not in delivered_text
     assert "未写入画布" not in delivered_text
     assert "没有写入画布" not in delivered_summary
-    assert "编辑态" in delivered_summary or "请确认后再保存" in delivered_summary
+    assert "已交给当前页面" in delivered_summary or "尚未确认应用" in delivered_summary
 
 
 def test_proposal_tool_failure_without_delivery_still_replans():
@@ -269,3 +311,149 @@ def test_proposal_tool_failure_without_delivery_still_replans():
     assert len(captured["planner_calls"]) == 2
     ends = _step_ends(captured)
     assert any(item.get("status") == "failed" for item in ends)
+
+
+def test_schema_failure_then_successful_delivery_does_not_replan():
+    for screen in (False, True):
+        prepare = "prepare_screen_proposal" if screen else "prepare_dashboard_proposal"
+        captured = _run_plan(
+            screen=screen,
+            steps=[{"objective": "生成画布方案", "tools": [prepare]}],
+            agent_turns=[
+                _tool_turn(prepare, _schema_name(), call_id="prepare-1", reply="", args={"proposal": {"schemaVersion": "1.0", "name": "概览"}})
+                + _tool_turn(prepare, _delivered(prepare), call_id="prepare-2", reply="方案已生成。", args={"proposal": {"schemaVersion": "1.0"}})
+            ],
+            replan_steps=[{"objective": "再次写入", "tools": [prepare]}],
+        )
+        ends = _step_ends(captured)
+        proposal_end = next(item for item in ends if prepare in (item.get("tools") or []))
+        assert proposal_end.get("status") != "failed"
+        assert len(captured["planner_calls"]) == 1
+        summary = _summary_input(captured)
+        assert "已交给当前页面" in summary
+        assert "尚未确认应用" in summary
+        assert "尚未保存" in summary
+
+
+def test_successful_delivery_skips_later_capability_and_prepare_steps():
+    prepare = "prepare_screen_proposal"
+    captured = _run_plan(
+        screen=True,
+        steps=[
+            {"objective": "生成画布方案", "tools": [prepare]},
+            {"objective": "再查阅并准备", "tools": ["describe_screen_capability", prepare]},
+        ],
+        agent_turns=[
+            _tool_turn("describe_screen_capability", '{"ok": true, "category": "widget"}', call_id="cap-1", reply="已查阅。"),
+            _tool_turn(prepare, _delivered(prepare), call_id="prepare-1", reply="方案已生成。"),
+            _tool_turn(prepare, _schema_name(), call_id="prepare-2", reply="继续写入。"),
+        ],
+        replan_steps=[{"objective": "再次写入", "tools": [prepare]}],
+    )
+    assert len(captured["planner_calls"]) == 1
+    started = [
+        payload.get("tools") or [] for name, payload in captured["events"] if name == "planned_execution_step" and payload.get("phase") == "start"
+    ]
+    assert sum(1 for tools in started if prepare in tools) == 1
+    delivered_at = next(index for index, tools in enumerate(started) if prepare in tools)
+    later = started[delivered_at + 1 :]
+    assert not any(prepare in tools or "describe_screen_capability" in tools for tools in later)
+
+
+def test_partial_delivery_ends_write_flow_and_keeps_skipped_items():
+    prepare = "prepare_dashboard_proposal"
+    captured = _run_plan(
+        steps=[
+            {"objective": "生成画布方案", "tools": [prepare]},
+            {"objective": "补齐缺参组件", "tools": [prepare]},
+        ],
+        agent_turns=[
+            _tool_turn(prepare, _partial_delivered(prepare), call_id="prepare-1", reply="先送出合法组件。"),
+            _tool_turn(prepare, _write_scope(), call_id="prepare-2", reply="继续补齐。"),
+        ],
+        replan_steps=[{"objective": "补齐缺参组件", "tools": [prepare]}],
+    )
+    assert len(captured["planner_calls"]) == 1
+    summary = _summary_input(captured)
+    assert "已交给当前页面" in summary
+    assert "各业务资源排行" in summary
+    assert "尚未确认应用" in summary
+    assert "已经保存" not in summary
+
+
+def test_closeout_delivery_ends_write_flow_without_another_prepare_step():
+    prepare = "prepare_dashboard_proposal"
+    held = json.dumps(
+        {
+            "success": False,
+            "error": "组件字段不合法，已暂存其他合法组件，尚未送页面。",
+            "data": {"ok": False, "failureClass": "repairable", "reason": "unknown_field", "pending": [{"i": "bad"}]},
+        },
+        ensure_ascii=False,
+    )
+    captured = _run_plan(
+        steps=[{"objective": "生成画布方案", "tools": [prepare]}],
+        agent_turns=[
+            _tool_turn(prepare, held, call_id="prepare-1", reply="还要再改。"),
+            _tool_turn(prepare, held, call_id="prepare-2", reply="还要再改。"),
+        ],
+        replan_steps=[{"objective": "再次写入", "tools": [prepare]}],
+    )
+    assert len(captured["planner_calls"]) == 2
+
+
+def test_previous_request_delivery_does_not_end_the_new_request():
+    prepare = "prepare_dashboard_proposal"
+    history = [
+        ToolMessage(content=_delivered(prepare), name=prepare, tool_call_id="old-prepare"),
+    ]
+    captured = _run_plan(
+        steps=[{"objective": "生成画布方案", "tools": [prepare]}],
+        agent_turns=[_tool_turn(prepare, _write_scope(), call_id="prepare-new", reply="授权不够。")],
+        replan_steps=[{"objective": "查阅字段", "tools": ["describe_dashboard_capability"]}],
+        history=history,
+    )
+    assert len(captured["planner_calls"]) == 2
+    ends = _step_ends(captured)
+    assert any(item.get("status") == "failed" for item in ends)
+
+
+def test_delivery_does_not_stop_an_independent_followup_step():
+    prepare = "prepare_dashboard_proposal"
+    captured = _run_plan(
+        steps=[
+            {"objective": "生成画布方案", "tools": [prepare]},
+            {"objective": "查询主机清单", "tools": ["monitor_list_hosts"]},
+        ],
+        agent_turns=[
+            _tool_turn("monitor_list_hosts", '{"success": true, "data": [{"id": "h1"}]}', call_id="mon-1", reply="已查到主机。"),
+            _tool_turn(prepare, _delivered(prepare), call_id="prepare-1", reply="方案已生成。"),
+            _tool_turn(prepare, _schema_name(), call_id="prepare-2", reply="继续写入。"),
+        ],
+    )
+    started = [
+        payload.get("tools") or [] for name, payload in captured["events"] if name == "planned_execution_step" and payload.get("phase") == "start"
+    ]
+    assert any("monitor_list_hosts" in tools for tools in started)
+    assert sum(1 for tools in started if prepare in tools) == 1
+
+
+def test_capability_result_is_carried_into_the_next_write_step():
+    prepare = "prepare_screen_proposal"
+    capability = json.dumps({"ok": True, "category": "widget", "values": {"chartType": ["single"]}}, ensure_ascii=False)
+    captured = _run_plan(
+        screen=True,
+        steps=[
+            {"objective": "查阅组件能力", "tools": ["describe_screen_capability"]},
+            {"objective": "生成画布方案", "tools": [prepare]},
+        ],
+        agent_turns=[
+            _tool_turn("describe_screen_capability", capability, call_id="cap-1", reply="已查阅组件能力。", args={"category": "widget"}),
+            _tool_turn(prepare, _delivered(prepare), call_id="prepare-1", reply="方案已生成。"),
+        ],
+    )
+    assert len(captured["ainvoke_messages"]) >= 2
+    later = "\n".join(str(getattr(message, "content", "") or "") for message in captured["ainvoke_messages"][1])
+    assert "describe_screen_capability category=widget" in later
+    assert '"chartType": ["single"]' in later
+    assert "直接复用" in later

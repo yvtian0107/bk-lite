@@ -272,6 +272,40 @@ def test_unrelated_proposal_changes_do_not_count_as_repair_progress():
     assert [item["i"] for item in json.loads(flushed[0].content)["data"]["pageAction"]["value"]["proposal"]["layout"]] == ["a", "b", "c"]
 
 
+def test_closeout_delivery_does_not_start_another_write_step():
+    node = ToolsNodes()
+    node.all_tools = [_tool("prepare_dashboard_proposal")]
+    captured = {}
+    conversation = "conv-planner-flush-stop"
+    with override_settings(CACHES=_locmem("planner-flush-stop")), patch.object(ToolsNodes, "_build_knowledge_retrieve_tool", return_value=None):
+        _seed_hold(conversation)
+        result = _run_planned(
+            node,
+            _canvas_request(),
+            captured,
+            plan_payload={
+                "goal": "搭建",
+                "steps": [
+                    {"objective": "准备方案", "tools": ["prepare_dashboard_proposal"]},
+                    {"objective": "再查阅并准备", "tools": ["describe_dashboard_capability", "prepare_dashboard_proposal"]},
+                ],
+            },
+            failing_agent_calls={
+                1: {"name": "prepare_dashboard_proposal", "status": "success", "content": _repairable("401")},
+                2: {"name": "prepare_dashboard_proposal", "status": "success", "content": _repairable("401")},
+            },
+            conversation=conversation,
+        )
+        flushed = _flushed(result)
+        assert flushed
+        payload = json.loads(flushed[0].content)
+        assert payload["success"] is True
+        assert payload["data"].get("action") == "stop"
+        prepare_calls = [call for call in captured.get("visible_tool_calls") or [] if "prepare_dashboard_proposal" in call]
+        assert 1 <= len(prepare_calls) <= 2
+        assert recall_analysis_turn(conversation, ACTOR)["delivered"] is True
+
+
 def test_repeat_repairable_failure_flushes_legal_widgets():
     node = ToolsNodes()
     node.all_tools = [_tool("prepare_dashboard_proposal")]

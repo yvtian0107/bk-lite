@@ -1375,7 +1375,128 @@ def _coerce_widget_item(item: dict) -> dict:
         coerced.pop("interaction", None)
     if group_id not in (None, "") and coerced.get("groupId") in (None, ""):
         coerced["groupId"] = group_id
+    normalize_widget_field_shapes(config)
     return coerced
+
+
+_FIELD_NAME_KEYS = ("name", "field", "key")
+_FIELD_LIST_KEYS = ("selectedFields", "valueFields", "fields", "overlayFields")
+_FIELD_OBJECT_LIST_KEYS = ("pieScalarFields", "topNScalarFields")
+_FIELD_SCALAR_KEYS = (
+    "dimensionField",
+    "valueField",
+    "seriesField",
+    "descriptionField",
+    "topNLabelField",
+    "topNValueField",
+    "multiValueLabelField",
+    "multiValueValueField",
+)
+
+
+def unique_field_name(item) -> str:
+    """对象里只有一个可确认的字段名时才取出。多个候选互相矛盾则不取。"""
+    if isinstance(item, str):
+        return item.strip()
+    if not isinstance(item, dict):
+        return ""
+    found = []
+    for key in _FIELD_NAME_KEYS:
+        value = item.get(key)
+        if isinstance(value, str) and value.strip() and value.strip() not in found:
+            found.append(value.strip())
+    return found[0] if len(found) == 1 else ""
+
+
+def field_name_list(raw) -> list[str] | None:
+    if isinstance(raw, str) and raw.strip():
+        return [raw.strip()]
+    if not isinstance(raw, list):
+        return None
+    names = []
+    for item in raw:
+        text = unique_field_name(item)
+        if not text:
+            return None
+        if text not in names:
+            names.append(text)
+    return names
+
+
+def _role_keys_for_chart(chart: str) -> set[str]:
+    spec = widget_specs().get(str(chart or "")) or {}
+    keys = set()
+    for role in spec.get("roles") or []:
+        if isinstance(role, dict) and role.get("key"):
+            keys.add(str(role["key"]))
+            keys.add(str(role["key"]).split(".", 1)[0])
+    return keys
+
+
+def normalize_widget_field_shapes(config: dict) -> None:
+    """把能唯一确定的对象字段收成现有校验接受的名字。歧义形状保持原样。"""
+    if not isinstance(config, dict):
+        return
+    chart = str(config.get("chartType") or "")
+    for key in _FIELD_LIST_KEYS:
+        if key not in config:
+            continue
+        names = field_name_list(config.get(key))
+        if names is not None:
+            config[key] = names
+    for key in _FIELD_OBJECT_LIST_KEYS:
+        raw = config.get(key)
+        if not isinstance(raw, list):
+            continue
+        rewritten = []
+        mapped = True
+        for item in raw:
+            if isinstance(item, str) and item.strip():
+                rewritten.append(item)
+                continue
+            if isinstance(item, dict) and isinstance(item.get("field"), str) and item.get("field").strip():
+                rewritten.append(item)
+                continue
+            name = unique_field_name(item)
+            if not name or not isinstance(item, dict):
+                mapped = False
+                break
+            copied = dict(item)
+            copied["field"] = name
+            rewritten.append(copied)
+        if mapped:
+            config[key] = rewritten
+    for key in _FIELD_SCALAR_KEYS:
+        value = config.get(key)
+        if isinstance(value, dict):
+            name = unique_field_name(value)
+            if name:
+                config[key] = name
+    raw_fields = config.get("fields")
+    if isinstance(raw_fields, dict):
+        allowed = _role_keys_for_chart(chart)
+        if allowed and raw_fields and all(str(key) in allowed for key in raw_fields):
+            mapped = True
+            for key, value in raw_fields.items():
+                name = unique_field_name(value) if not isinstance(value, str) else value.strip()
+                if not name:
+                    mapped = False
+                    break
+                if "." in str(key):
+                    parent, child = str(key).split(".", 1)
+                    nested = dict(config.get(parent) or {}) if isinstance(config.get(parent), dict) else {}
+                    if nested.get(child) not in (None, "", name):
+                        mapped = False
+                        break
+                    nested[child] = name
+                    config[parent] = nested
+                elif config.get(key) in (None, "", []):
+                    config[key] = [name] if key in _FIELD_LIST_KEYS else name
+                elif config.get(key) != name and config.get(key) != [name]:
+                    mapped = False
+                    break
+            if mapped:
+                config.pop("fields", None)
 
 
 def _widget_field_keys(config: dict) -> list[str]:
@@ -3098,6 +3219,7 @@ def _take_datasource_widget(
     stored_widgets=None,
 ) -> dict | None:
     _drop_retired_topn(config)
+    normalize_widget_field_shapes(config)
     submitted = _submitted_config(config)
     _inherit_omitted_source(config, item, stored_widgets)
     source = _brief_for_datasource(by_id, config.get("dataSource"))

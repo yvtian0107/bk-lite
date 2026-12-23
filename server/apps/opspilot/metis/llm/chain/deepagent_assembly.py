@@ -29,6 +29,13 @@ _CARRY_OVER_MAX_CHARS = 8000
 _MONITOR_OBJECT_TOOLS = frozenset({"monitor_list_objects"})
 _MONITOR_INSTANCE_TOOLS = frozenset({"monitor_list_object_instances"})
 _MONITOR_METRIC_TOOLS = frozenset({"monitor_list_object_metrics"})
+_CAPABILITY_TOOLS = frozenset(
+    {
+        "describe_dashboard_capability",
+        "describe_screen_capability",
+        "describe_datasource_capability",
+    }
+)
 _ROW_FACT_LIMIT = 20
 _ROW_FIELD_LIMIT = 12
 _ROW_VALUE_LIMIT = 80
@@ -373,6 +380,11 @@ class DeepAgentAssemblyMixin:
             return []
         if tool_name == "search_data_sources":
             return cls._dashboard_source_facts(payload)
+        if tool_name in _CAPABILITY_TOOLS:
+            category = str(payload.get("category") or "").strip()
+            body = json.dumps(payload, ensure_ascii=False)
+            prefix = f"{tool_name} category={category}" if category else tool_name
+            return [f"{prefix} {body}"]
         facts: list[str] = []
         for row in cls._rows_of(payload):
             if not isinstance(row, dict):

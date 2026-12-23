@@ -14,8 +14,11 @@ from typing import Any
 
 from apps.core.logger import operation_analysis_logger as logger
 from apps.operation_analysis.services.dashboard_editor_catalog import field_classes as dashboard_field_classes
-from apps.operation_analysis.services.dashboard_proposal_service import user_utterance
+from apps.operation_analysis.services.dashboard_proposal_service import _VALUE_CONFIG_KEYS, user_utterance
+from apps.operation_analysis.services.screen_editor_catalog import CHROME_KINDS, STYLE_OBJECTS, exclusive_chrome_fields
 from apps.operation_analysis.services.screen_editor_catalog import field_classes as screen_field_classes
+from apps.operation_analysis.services.screen_editor_catalog import kind_fields
+from apps.operation_analysis.services.screen_proposal_service import SCROLL_KEYS
 
 _KEEP_RE = re.compile(r"(?:不要删除|别删除|不要删|别删|勿删|不许删|不能删|不要动|别动|保留)")
 _KEEP_PRONOUN_RE = re.compile(r"它们|这些|那些|上述|二者|两者")
@@ -25,6 +28,7 @@ _CLAUSE_SPLIT_RE = re.compile(r"[，,；;。\n]")
 _JSON_RE = re.compile(r"\{.*\}", re.S)
 _VALUE_FIELD_HINTS = frozenset({"h", "w", "x", "y", "name", "title", "limit", "model", "color"})
 _LAYOUT_VALUE_FIELDS = frozenset({"h", "w", "x", "y", "name", "title", "color", "chartType", "dataSource"})
+_BASE_VALUE_FIELDS = _LAYOUT_VALUE_FIELDS | frozenset({"zIndex", "groupId", "description", "kind", "id", "i"})
 
 
 def field_classes(surface: str) -> dict[str, frozenset[str]]:
@@ -41,8 +45,31 @@ def _ident(item: dict) -> str:
 
 
 def _name(item: dict) -> str:
-    value = item.get("name") or item.get("title")
-    return value.strip() if isinstance(value, str) else ""
+    for key in ("name", "title", "content"):
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _component_kind(item: dict | None, surface: str) -> str:
+    if not isinstance(item, dict):
+        return "widget" if surface != "screen" else ""
+    kind = item.get("kind")
+    if isinstance(kind, str) and kind:
+        return kind
+    if surface != "screen" or item.get("chartType") or item.get("valueConfig"):
+        return "widget"
+    return ""
+
+
+def _owned_fields(current: dict | None, surface: str) -> frozenset[str]:
+    kind = _component_kind(current, surface)
+    if surface == "screen" and kind:
+        return kind_fields(kind)
+    if surface != "screen":
+        return kind_fields("widget") | frozenset({"name", "description", "groupId"})
+    return frozenset()
 
 
 def canvas_objects(canvas: dict | None, surface: str) -> list[dict]:
@@ -238,37 +265,190 @@ def _kept(grant: dict, ident: str, canvas: dict | None, surface: str, utterance:
     return ident in blocked
 
 
-def _allows(entry: dict | None, field: str) -> bool:
+def _config_fields(surface: str) -> frozenset[str]:
+    keys = set(_VALUE_CONFIG_KEYS)
+    if surface == "screen":
+        keys.update(SCROLL_KEYS)
+    classes = field_classes(surface)
+    keys.update(classes["presentation"])
+    keys.update(classes["binding"])
+    keys.difference_update(_BASE_VALUE_FIELDS)
+    keys.discard("dataSourceParams")
+    keys.discard("filters")
+    keys.discard("filterValues")
+    return frozenset(keys)
+
+
+def _split_grant_key(key: str) -> tuple[str, str, bool]:
+    text = str(key or "")
+    if text.startswith("valueConfig.dataSourceParams."):
+        return "param", text.split(".", 2)[2], False
+    if text.startswith("dataSourceParams."):
+        return "param", text.split(".", 1)[1], False
+    if text.startswith("valueConfig."):
+        return "config", text.split(".", 1)[1], False
+    return "", text, True
+
+
+def _classify_grant_key(key: str, current: dict | None, surface: str) -> tuple[str, str]:
+    kind, name, shorthand = _split_grant_key(key)
+    if kind:
+        return kind, name
+    owned = _owned_fields(current, surface)
+    parent = name.split(".", 1)[0]
+    component_kind = _component_kind(current, surface)
+    if parent in STYLE_OBJECTS:
+        if parent in owned:
+            return "chrome", name
+        if surface == "screen" and component_kind in CHROME_KINDS:
+            return "invalid", name
+    if parent in owned and parent not in _BASE_VALUE_FIELDS and parent not in {"chartType", "valueConfig"}:
+        return "chrome", name
+    if name in _BASE_VALUE_FIELDS:
+        if name == "title" and owned and "title" not in owned:
+            return "invalid", name
+        return "base", name
+    if name == "dataSourceParams":
+        return "param", name
+    if surface == "screen" and component_kind in CHROME_KINDS and parent in exclusive_chrome_fields() and parent not in owned:
+        return "invalid", name
+    if surface == "screen" and component_kind in CHROME_KINDS and shorthand and name not in owned:
+        return "invalid", name
+    if surface == "screen" and component_kind in {"", "widget"} and parent in exclusive_chrome_fields() and parent not in set(_params_of(current)):
+        return "invalid", name
+    params = set(_params_of(current))
+    is_config = name in _config_fields(surface)
+    is_param = name in params
+    if shorthand and is_config and is_param:
+        return "ambiguous", name
+    if is_config:
+        return "config", name
+    if is_param or shorthand:
+        return "param", name
+    return "config", name
+
+
+def _allows(entry: dict | None, field: str, *, current: dict | None = None, surface: str = "dashboard") -> bool:
     if not entry:
         return False
     fields = entry["fields"]
-    short = field.split(".")[-1]
-    if "*" in fields or field in fields or short in fields:
+    kind, name = _classify_grant_key(field, current, surface)
+    if kind == "invalid":
+        return False
+    if "*" in fields:
         return True
-    if field == "dataSourceParams" or field.endswith("dataSourceParams"):
-        return any(item == "dataSourceParams" or item.startswith("dataSourceParams.") for item in fields)
-    return False
+    aliases = {field, name, f"valueConfig.{name}", f"dataSourceParams.{name}", f"valueConfig.dataSourceParams.{name}"}
+    matched = aliases & set(fields)
+    if kind in {"ambiguous", "invalid"}:
+        return False
+    if matched and not any(_classify_grant_key(item, current, surface)[0] in {"ambiguous", "invalid"} for item in matched):
+        return True
+    if kind == "chrome" and "." in name:
+        parent = name.split(".", 1)[0]
+        if parent in fields or f"{parent}.*" in fields:
+            return True
+    if kind == "param" or field == "dataSourceParams" or field.endswith("dataSourceParams"):
+        if "dataSourceParams" in fields or "valueConfig.dataSourceParams" in fields:
+            return True
+        if any(item.startswith("dataSourceParams.") or item.startswith("valueConfig.dataSourceParams.") for item in fields):
+            return (
+                field == "dataSourceParams"
+                or field.endswith("dataSourceParams")
+                or name in {_classify_grant_key(item, current, surface)[1] for item in fields}
+            )
+        for item in fields:
+            item_kind, item_name = _classify_grant_key(item, current, surface)
+            if item_kind == "param" and (field == "dataSourceParams" or field.endswith("dataSourceParams") or item_name == name):
+                return True
+    short = field.split(".")[-1]
+    return short in fields and _classify_grant_key(short, current, surface)[0] != "ambiguous"
 
 
 def _param_name(item) -> str:
     return item.get("name") if isinstance(item, dict) and isinstance(item.get("name"), str) else ""
 
 
-def _allowed_param_names(entry: dict | None, values: dict) -> set[str] | None:
+def _allowed_param_names(entry: dict | None, values: dict, current: dict | None = None, surface: str = "dashboard") -> set[str] | None:
     names = set()
     if entry:
         for field in entry["fields"]:
-            if field.startswith("dataSourceParams.") and field != "dataSourceParams":
-                names.add(field.split(".", 1)[1])
+            kind, name = _classify_grant_key(field, current, surface)
+            if kind == "param" and name != "dataSourceParams":
+                names.add(name)
     for key in values:
-        if key.startswith("dataSourceParams."):
-            names.add(key.split(".", 1)[1])
-        elif key not in _LAYOUT_VALUE_FIELDS:
-            names.add(key)
+        kind, name = _classify_grant_key(key, current, surface)
+        if kind == "param" and name != "dataSourceParams":
+            names.add(name)
     if names:
         return names
-    if entry and ("*" in entry["fields"] or "dataSourceParams" in entry["fields"]):
+    if entry and ("*" in entry["fields"] or "dataSourceParams" in entry["fields"] or "valueConfig.dataSourceParams" in entry["fields"]):
         return None
+    return None
+
+
+def _params_of(item: dict | None) -> dict:
+    if not isinstance(item, dict):
+        return {}
+    config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
+    raw = config.get("dataSourceParams") if "dataSourceParams" in config else item.get("dataSourceParams")
+    if raw in (None, []) and isinstance(item.get("params"), list):
+        raw = item.get("params")
+    found = {}
+    for param in raw or []:
+        name = _param_name(param)
+        if name and isinstance(param, dict) and "value" in param:
+            found[name] = param.get("value")
+    return found
+
+
+def _expected_param_value(values: dict, name: str, current: dict | None, surface: str):
+    for key in (name, f"dataSourceParams.{name}", f"valueConfig.dataSourceParams.{name}"):
+        if key in values and _classify_grant_key(key, current, surface) == ("param", name):
+            return values[key]
+    return None
+
+
+def _read_classified_value(item: dict, current: dict, kind: str, name: str):
+    if kind == "param":
+        written_params = _params_of(item)
+        stored_params = _params_of(current)
+        if name in written_params:
+            return written_params[name]
+        return stored_params.get(name)
+    before = _current_value(current, name)
+    written_config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
+    parent = name.split(".", 1)[0]
+    if name in item or name in written_config or parent in item:
+        return _current_value(item, name)
+    return before
+
+
+def _value_mismatch(written: dict, current: dict, values: dict, surface: str) -> dict | None:
+    """明确目标值没达到时，同一组件上的其他改动不能代替这次修改。换源后旧参数值不再核对。"""
+    if not values:
+        return None
+    written_config = written.get("valueConfig") if isinstance(written.get("valueConfig"), dict) else {}
+    stored_source = _source_id(None, current)
+    written_source = _source_id(written_config, written)
+    source_changed = written_source is not None and stored_source is not None and written_source != stored_source
+    for key, expected in values.items():
+        kind, name = _classify_grant_key(key, current, surface)
+        if kind == "ambiguous":
+            return {"field": key, "reason": "ambiguous_field"}
+        if kind == "invalid":
+            return {"field": name, "reason": "invalid_field"}
+        if kind == "param":
+            if source_changed:
+                continue
+            before = _params_of(current).get(name)
+            after = _read_classified_value(written, current, kind, name)
+            path = f"dataSourceParams.{name}"
+        else:
+            before = _current_value(current, name if kind != "config" else name)
+            after = _read_classified_value(written, current, kind, name)
+            path = name if kind in {"base", "chrome"} else f"valueConfig.{name}"
+        if not _value_ok(expected, before, after):
+            return {"field": path, "reason": "value_mismatch"}
     return None
 
 
@@ -283,7 +463,16 @@ def _source_id(config: dict | None, stored: dict | None = None):
     return None
 
 
-def _merge_params(submitted, stored, entry: dict | None, values: dict, *, source_changed: bool = False) -> list:
+def _merge_params(
+    submitted,
+    stored,
+    entry: dict | None,
+    values: dict,
+    *,
+    source_changed: bool = False,
+    current: dict | None = None,
+    surface: str = "dashboard",
+) -> list:
     incoming = [dict(item) for item in submitted or [] if isinstance(item, dict)]
     if source_changed:
         kept = []
@@ -294,7 +483,7 @@ def _merge_params(submitted, stored, entry: dict | None, values: dict, *, source
             kept.append(item)
         return kept
     baseline = [dict(item) for item in stored or [] if isinstance(item, dict)]
-    allowed = _allowed_param_names(entry, values)
+    allowed = _allowed_param_names(entry, values, current, surface)
     by_name = {_param_name(item): dict(item) for item in baseline if _param_name(item)}
     order = [_param_name(item) for item in baseline if _param_name(item)]
     for item in incoming:
@@ -303,22 +492,31 @@ def _merge_params(submitted, stored, entry: dict | None, values: dict, *, source
             continue
         if allowed is not None and name not in allowed:
             continue
-        expected = values.get(name, values.get(f"dataSourceParams.{name}"))
+        expected = _expected_param_value(values, name, current, surface)
         before = by_name.get(name, {}).get("value")
         after = item.get("value") if "value" in item else before
         if expected is not None and not _value_ok(expected, before, after):
             continue
-        current = by_name.get(name, {"name": name})
-        current.update(item)
-        by_name[name] = current
+        merged = by_name.get(name, {"name": name})
+        merged.update(item)
+        by_name[name] = merged
         if name not in order:
             order.append(name)
     return [by_name[name] for name in order if name in by_name]
 
 
 def _current_value(stored: dict, field: str):
+    if "." in field:
+        parent, child = field.split(".", 1)
+        nested = stored.get(parent)
+        if isinstance(nested, dict) and child in nested:
+            return nested.get(child)
     if field in stored:
         return stored[field]
+    if field == "content" and stored.get("kind") in {"titleFrame", "text"}:
+        name = stored.get("name")
+        if isinstance(name, str) and name.strip():
+            return name
     config = stored.get("valueConfig") if isinstance(stored.get("valueConfig"), dict) else {}
     if field in config:
         return config[field]
@@ -365,35 +563,54 @@ def _strip_config(config: dict, stored: dict, entry: dict | None, values: dict, 
     stored_source = _source_id(stored_config, stored)
     incoming_source = _source_id(config, None)
     source_changed = incoming_source is not None and stored_source is not None and incoming_source != stored_source
-    source_allowed = _allows(entry, "dataSource") or _allows(entry, "valueConfig.dataSource")
+    source_allowed = _allows(entry, "dataSource", current=stored, surface=surface) or _allows(
+        entry, "valueConfig.dataSource", current=stored, surface=surface
+    )
     for key, value in config.items():
         field = key
         before = stored_config.get(key, stored.get(key))
         if before == value:
             kept[key] = value
             continue
-        if key != "dataSourceParams" and not _allows(entry, field) and not _allows(entry, f"valueConfig.{field}"):
+        if (
+            _classify_grant_key(key, stored, surface)[0] == "ambiguous"
+            or _classify_grant_key(f"valueConfig.{key}", stored, surface)[0] == "ambiguous"
+        ):
+            continue
+        if (
+            key != "dataSourceParams"
+            and not _allows(entry, field, current=stored, surface=surface)
+            and not _allows(entry, f"valueConfig.{field}", current=stored, surface=surface)
+        ):
             continue
         if key == "dataSourceParams":
             if source_changed and source_allowed:
-                kept[key] = _merge_params(value, [], entry, values, source_changed=True)
+                kept[key] = _merge_params(value, [], entry, values, source_changed=True, current=stored, surface=surface)
                 continue
-            if not _allows(entry, field) and not _allows(entry, f"valueConfig.{field}"):
+            if not _allows(entry, field, current=stored, surface=surface) and not _allows(
+                entry, f"valueConfig.{field}", current=stored, surface=surface
+            ):
                 continue
             kept[key] = _merge_params(
                 value,
                 stored_config.get("dataSourceParams") or stored.get("dataSourceParams"),
                 entry,
                 values,
+                current=stored,
+                surface=surface,
             )
             continue
-        expected = values.get(field, values.get(f"valueConfig.{field}"))
+        expected = None
+        for alias in (field, f"valueConfig.{field}"):
+            if alias in values and _classify_grant_key(alias, stored, surface)[0] == "config":
+                expected = values[alias]
+                break
         if expected is not None and not _value_ok(expected, before, value):
             continue
         kept[key] = value
     if source_changed and source_allowed:
         incoming_params = config.get("dataSourceParams") if "dataSourceParams" in config else []
-        kept["dataSourceParams"] = _merge_params(incoming_params, [], entry, values, source_changed=True)
+        kept["dataSourceParams"] = _merge_params(incoming_params, [], entry, values, source_changed=True, current=stored, surface=surface)
     return kept
 
 
@@ -414,23 +631,14 @@ def _grant_removed_item(item, ident, grant, canvas, surface, utterance, next_ite
     next_items.append(item)
 
 
-def _grant_for_created(grant: dict, canvas: dict | None, surface: str) -> dict | None:
-    matched = [item for item in grant.get("grants") or [] if item.get("create") is True and resolve_target(item["target"], canvas, surface) is None]
-    if not matched:
-        return None
-    fields: list[str] = []
-    for item in matched:
-        fields.extend(item["fields"])
-    return {"fields": list(dict.fromkeys(fields)), "create": True, "delete": False}
-
-
 def _grant_created_item(item, ident, grant, canvas, surface, next_items, stripped) -> None:
-    entry = (
-        _grant_for(grant, ident or "*", canvas, surface, existing=False)
-        or _grant_for(grant, "*", canvas, surface, existing=False)
-        or _grant_for_created(grant, canvas, surface)
-    )
-    if not entry or not (entry["create"] or "*" in entry["fields"]):
+    name = _name(item)
+    entry = _grant_for(grant, ident or "*", canvas, surface, existing=False)
+    if not entry and name and not ident:
+        entry = _grant_for(grant, name, canvas, surface, existing=False)
+    if not entry:
+        entry = _grant_for(grant, "*", canvas, surface, existing=False)
+    if not entry or not entry["create"]:
         stripped.append({"i": ident, "field": "created"})
         return
     values = _item_values(grant, ident or "*")
@@ -438,7 +646,101 @@ def _grant_created_item(item, ident, grant, canvas, surface, next_items, strippe
     if values.get("h") is not None and created.get("h") is not None and not _value_ok(values["h"], None, created.get("h")):
         created.pop("h", None)
         stripped.append({"i": ident, "field": "h"})
+    expected_source = values.get("dataSource", values.get("valueConfig.dataSource"))
+    actual_source = _source_id(created.get("valueConfig") if isinstance(created.get("valueConfig"), dict) else {}, created)
+    if (
+        expected_source is not None
+        and actual_source is not None
+        and not _value_ok(expected_source, None, actual_source)
+        and str(expected_source) != str(actual_source)
+    ):
+        stripped.append({"i": ident, "field": "dataSource"})
+        return
     next_items.append(created)
+
+
+def authorize_open_item_creates(grant: dict, open_items, canvas: dict | None, surface: str) -> dict:
+    """续接时只给尚未上屏的未完成组件开放创建，其它编号不能借用这份权限。"""
+    stored = {_ident(item) for item in canvas_objects(canvas, surface)}
+    pending = []
+    for item in open_items or []:
+        if not isinstance(item, dict):
+            continue
+        ident = _ident(item)
+        if ident and ident not in stored and item.get("created") is not True and item.get("awaitingApply") is not True:
+            pending.append(item)
+    if not pending:
+        return grant
+    allowed = {_ident(item) for item in pending}
+    grants = []
+    seen = set()
+    for item in grant.get("grants") or []:
+        target = item["target"]
+        create = item.get("create") is True
+        if target == "*":
+            fields = list(item.get("fields") or [])
+            if create:
+                fields = [field for field in fields if field != "*" and field not in binding_fields(surface)]
+            grants.append({**item, "fields": fields, "create": False})
+        elif create and target not in allowed:
+            grants.append({**item, "create": False})
+        else:
+            grants.append(item)
+        seen.add(target)
+    for item in pending:
+        ident = _ident(item)
+        if ident in seen:
+            grants = [{**entry, "create": True, "fields": entry["fields"] or ["*"]} if entry["target"] == ident else entry for entry in grants]
+            continue
+        grants.append({"target": ident, "fields": ["*"], "create": True, "delete": False})
+        seen.add(ident)
+    values = dict(grant.get("values") or {})
+    for item in pending:
+        ident = _ident(item)
+        decisions = item.get("decisions") if isinstance(item.get("decisions"), dict) else {}
+        source = decisions.get("dataSource")
+        if source in (None, ""):
+            continue
+        current = dict(values.get(ident) or {})
+        current["dataSource"] = source
+        values[ident] = current
+    return {**grant, "grants": grants, "values": values}
+
+
+def _allowed_style_keys(entry: dict | None, values: dict, parent: str, current: dict, surface: str) -> set[str] | None:
+    names = set()
+    whole = False
+    sources = list(entry["fields"] if entry else []) + list(values)
+    for key in sources:
+        kind, name = _classify_grant_key(key, current, surface)
+        if kind != "chrome":
+            continue
+        if name == parent:
+            whole = True
+        elif name.startswith(f"{parent}."):
+            names.add(name.split(".", 1)[1])
+    if names:
+        return names
+    if whole or (entry and "*" in entry["fields"]):
+        return None
+    return set()
+
+
+def _merge_style(submitted: dict, stored, entry, values, parent: str, current: dict, surface: str) -> dict:
+    baseline = dict(stored) if isinstance(stored, dict) else {}
+    allowed = _allowed_style_keys(entry, values, parent, current, surface)
+    merged = dict(baseline)
+    for key, value in submitted.items():
+        if allowed is not None and key not in allowed:
+            continue
+        expected = values.get(f"{parent}.{key}", values.get(parent) if isinstance(values.get(parent), dict) else None)
+        if isinstance(expected, dict):
+            expected = expected.get(key)
+        before = baseline.get(key)
+        if expected is not None and not _value_ok(expected, before, value):
+            continue
+        merged[key] = value
+    return merged
 
 
 def _grant_existing_item(item, ident, current, grant, canvas, surface, stripped) -> dict | None:
@@ -461,13 +763,24 @@ def _grant_existing_item(item, ident, current, grant, canvas, surface, stripped)
             elif value:
                 stripped.append({"i": ident, "field": "valueConfig"})
             continue
+        if field in STYLE_OBJECTS and isinstance(value, dict):
+            merged = _merge_style(value, current.get(field), entry, values, field, current, surface)
+            before = current.get(field) if isinstance(current.get(field), dict) else {}
+            if merged != before:
+                written[field] = merged
+                changed = True
+            elif value:
+                stripped.append({"i": ident, "field": field})
+            continue
         before = _current_value(current, field)
         if before == value:
             continue
-        if not _allows(entry, field):
+        if _classify_grant_key(field, current, surface)[0] == "invalid" or not _allows(entry, field, current=current, surface=surface):
             stripped.append({"i": ident, "field": field})
             continue
         expected = values.get(field)
+        if expected is None and f"valueConfig.{field}" in values:
+            expected = values.get(f"valueConfig.{field}")
         if expected is not None and not _value_ok(expected, before, value):
             stripped.append({"i": ident, "field": field})
             continue
@@ -524,6 +837,7 @@ def apply_write_grant(
     surface: str,
     canvas: dict | None,
     utterance: str,
+    create_ids: set[str] | None = None,
 ) -> dict:
     """按授权剔除未授权变化。exclude 禁止改属性，keep 只禁止删除。"""
     grant = normalize_grant(grant) or {"grants": [], "exclude": [], "keep": [], "values": {}, "requirements": []}
@@ -542,12 +856,19 @@ def apply_write_grant(
             _grant_removed_item(item, ident, grant, canvas, surface, utterance, next_items, stripped)
             continue
         if current is None:
+            if create_ids is not None and ident not in create_ids:
+                stripped.append({"i": ident, "field": "created"})
+                continue
             _grant_created_item(item, ident, grant, canvas, surface, next_items, stripped)
             continue
         if _excluded(grant, ident, canvas, surface):
             stripped.append({"i": ident, "field": "exclude"})
             continue
         written = _grant_existing_item(item, ident, current, grant, canvas, surface, stripped)
+        mismatch = _value_mismatch(written or item, current, _item_values(grant, ident), surface)
+        if mismatch:
+            stripped.append({"i": ident, **mismatch})
+            written = None
         if written is not None:
             next_items.append(written)
     result = dict(proposal)
@@ -583,6 +904,129 @@ def bind_grant_targets(grant: dict, canvas: dict | None, surface: str, utterance
     return {**grant, "grants": bound, "exclude": exclude, "keep": keep, "values": values}
 
 
+_NESTED_VALUE_PARENTS = STYLE_OBJECTS | frozenset({"valueConfig", "dataSourceParams"})
+
+
+def _flatten_expected(expected_map: dict) -> dict:
+    flat = {}
+    if not isinstance(expected_map, dict):
+        return flat
+    for key, value in expected_map.items():
+        parent = str(key).split(".", 1)[0]
+        if isinstance(value, dict) and value.get("compare") not in {"gt", "lt"} and parent in _NESTED_VALUE_PARENTS:
+            for child, inner in value.items():
+                flat[f"{key}.{child}"] = inner
+            continue
+        flat[key] = value
+    return flat
+
+
+def _expected_for_field(flat: dict, field: str, current: dict | None, surface: str):
+    kind, name = _classify_grant_key(field, current, surface)
+    candidates = [field, name, f"valueConfig.{name}", f"dataSourceParams.{name}"]
+    if "." in field:
+        candidates.append(field.split(".", 1)[1])
+    for key in candidates:
+        if key in flat:
+            return True, flat[key]
+    return False, None
+
+
+def _baseline_value(current: dict, key: str, surface: str):
+    kind, name = _classify_grant_key(key, current, surface)
+    if kind in {"ambiguous", "invalid"}:
+        return False, None
+    if kind == "param":
+        params = _params_of(current)
+        if name not in params:
+            return False, None
+        return True, params.get(name)
+    if "." in name:
+        parent, child = name.split(".", 1)
+        nested = current.get(parent)
+        if not isinstance(nested, dict) or child not in nested:
+            return False, None
+        return True, nested.get(child)
+    if name in current:
+        return True, current.get(name)
+    if name == "content" and current.get("kind") in {"titleFrame", "text"}:
+        if isinstance(current.get("content"), str):
+            return True, current.get("content")
+        stored_name = current.get("name")
+        if isinstance(stored_name, str) and stored_name.strip():
+            return True, stored_name
+        return False, None
+    config = current.get("valueConfig") if isinstance(current.get("valueConfig"), dict) else {}
+    if name in config:
+        return True, config.get(name)
+    if name.startswith("valueConfig."):
+        child = name.split(".", 1)[1]
+        if child in config:
+            return True, config.get(child)
+    return False, None
+
+
+def grant_unmet_pending(grant: dict, canvas: dict | None, surface: str) -> list[dict]:
+    """本轮授权里尚未核对或尚未达到的目标。缺基线、创建、删除和比较型目标都算未完成。"""
+    grant = normalize_grant(grant) or {}
+    pending = []
+    objects = canvas_objects(canvas, surface)
+    if not objects:
+        return [{"field": "baseline"}]
+    stored = {_ident(item): item for item in objects}
+    values = grant.get("values") if isinstance(grant.get("values"), dict) else {}
+    grants = grant.get("grants") or []
+    if not grants:
+        return []
+    for item in grants:
+        ident = item.get("target")
+        if item.get("create"):
+            pending.append({"i": ident, "field": "create"})
+            continue
+        if item.get("delete"):
+            pending.append({"i": ident, "field": "removed"})
+            continue
+        if ident == "*":
+            pending.append({"i": "*", "field": "target"})
+            continue
+        resolved = resolve_target(str(ident), canvas, surface) or ident
+        current = stored.get(resolved)
+        if not isinstance(current, dict):
+            pending.append({"i": ident, "field": "target"})
+            continue
+        fields = item.get("fields") or []
+        if not fields or "*" in fields:
+            pending.append({"i": resolved, "field": "*"})
+            continue
+        expected_map = values.get(resolved) or values.get(ident) or values.get(str(ident)) or {}
+        flat = _flatten_expected(expected_map if isinstance(expected_map, dict) else {})
+        for field in fields:
+            checks = [field]
+            if field in {"dataSourceParams", "valueConfig.dataSourceParams"}:
+                param_keys = [key for key in flat if _classify_grant_key(key, current, surface)[0] == "param"]
+                checks = param_keys or [field]
+            for check in checks:
+                found, expected = _expected_for_field(flat, check, current, surface)
+                if not found:
+                    pending.append({"i": resolved, "field": check})
+                    continue
+                if isinstance(expected, dict) and expected.get("compare") in {"gt", "lt"}:
+                    pending.append({"i": resolved, "field": check})
+                    continue
+                present, before = _baseline_value(current, check, surface)
+                if not present or before != expected:
+                    pending.append({"i": resolved, "field": check})
+    return pending
+
+
+def grant_values_already_met(grant: dict, canvas: dict | None, surface: str) -> bool:
+    """只有本轮授权目标全部核对且基线已达到时，才算已经满足。"""
+    grant = normalize_grant(grant) or {}
+    if not (grant.get("grants") or []):
+        return False
+    return not grant_unmet_pending(grant, canvas, surface)
+
+
 def grant_has_writes(proposal: dict, surface: str) -> bool:
     key = "items" if surface == "screen" else "layout"
     if any(isinstance(item, dict) for item in proposal.get(key) or []):
@@ -594,14 +1038,50 @@ def grant_has_writes(proposal: dict, surface: str) -> bool:
     )
 
 
+def _chart_type(item: dict) -> str:
+    chart = item.get("chartType")
+    if isinstance(chart, str) and chart:
+        return chart
+    config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
+    chart = config.get("chartType")
+    return chart if isinstance(chart, str) and chart else ""
+
+
 def canvas_brief(canvas: dict | None, surface: str) -> list[dict]:
     selected = ""
+    group_ids = set()
     if isinstance(canvas, dict):
         selected = str(canvas.get("selectedId") or canvas.get("selectedItemId") or "")
+        group_ids = {_ident(item) for item in canvas.get("groups") or [] if isinstance(item, dict) and _ident(item)}
     rows = []
     for item in canvas_objects(canvas, surface):
-        rows.append({"id": _ident(item), "name": _name(item), "selected": _ident(item) == selected})
+        ident = _ident(item)
+        row = {"id": ident, "name": _name(item), "selected": ident == selected}
+        if ident in group_ids or item.get("itemType") == "group" or item.get("type") == "group":
+            row["kind"] = "group"
+        else:
+            kind = _component_kind(item, surface)
+            if kind:
+                row["kind"] = kind
+            chart = _chart_type(item)
+            if kind == "widget" and chart:
+                row["chartType"] = chart
+        rows.append(row)
     return rows
+
+
+def _kind_field_prompt(surface: str) -> str:
+    if surface != "screen":
+        return "仪表盘组件标题写 name，展示配置写 valueConfig 下的字段。\n"
+    rows = []
+    for kind in ("widget", "titleFrame", "text", "clock", "decoration", "shape"):
+        fields = ", ".join(sorted(kind_fields(kind)))
+        rows.append(f"{kind}：{fields}")
+    return (
+        "按组件 kind 授权真实字段，不要把一种组件的字段套到另一种上。"
+        "标题框和文本的可见文字写 content，不要写 title。"
+        "样式子属性写 textStyle.align、shapeStyle.borderWidth 这类路径，不要因为改一个子属性就授权整个样式对象。\n" + "；".join(rows) + "\n"
+    )
 
 
 def grant_prompt(utterance: str, canvas: dict | None, surface: str, pending: list | None = None) -> str:
@@ -611,7 +1091,10 @@ def grant_prompt(utterance: str, canvas: dict | None, surface: str, pending: lis
         "只输出 JSON，字段为 grants、exclude、keep、values、requirements。\n"
         'grants 每项含 target（组件编号）、fields（允许改的字段，全部可写时用 ["*"]）、'
         '新建时 create 为 true，删除时 delete 为 true。新建组件时 target 写 "*"。\n'
-        'exclude 是不能改任何属性的对象编号。keep 是不能删除但仍可改已授权属性的对象编号。values 按对象编号书写，例如 {"cpu": {"h": 20}} 或 {"cpu": {"h": {"compare": "gt"}}}。\n'
+        'exclude 是不能改任何属性的对象编号。keep 是不能删除但仍可改已授权属性的对象编号。values 按对象编号书写，例如 {"cpu": {"h": 20}} 或 {"cpu": {"h": {"compare": "gt"}}}。'
+        "普通组件配置写 valueConfig.autoScroll、valueConfig.displayLimit 这类路径，查询参数写 dataSourceParams.limit。"
+        "简写 autoScroll、limit 仍可核对；同一名称既是组件配置又是查询参数时必须写完整路径。\n"
+        f"{_kind_field_prompt(surface)}"
         "requirements 列出用户要完成的业务需求。\n"
         "用户没指定图表或布局时，开放搭建或整理可以授权相应展示字段，不要因为没说字段名就收成空授权。\n"
         "绑定类字段只有用户要求改数据、筛选或口径时才授权。\n"

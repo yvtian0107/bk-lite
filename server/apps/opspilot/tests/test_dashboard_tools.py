@@ -220,6 +220,8 @@ def test_prepare_returns_page_action_without_dispatching_or_caching(monkeypatch)
     assert "这次没有核对" in turn["notice"]
     assert result["data"] == {
         "ok": True,
+        "action": "stop",
+        "delivered": True,
         "proposal": prepared,
         "pageAction": {
             "name": "dashboard_config_apply",

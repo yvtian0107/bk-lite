@@ -59,6 +59,18 @@ def test_relative_growth_rejects_a_smaller_height():
     assert written["layout"] == []
 
 
+def test_unmet_param_value_does_not_keep_an_unrelated_rename():
+    written = apply(
+        {
+            "schemaVersion": "1.0",
+            "layout": [{"i": "cpu", "name": "新名字", "valueConfig": {"dataSourceParams": [{"name": "limit", "value": 10}]}}],
+        },
+        grant(grants=[{"target": "cpu", "fields": ["dataSourceParams", "name"]}], values={"cpu": {"limit": 20}}),
+        "将 CPU 的返回条数改为 20",
+    )
+    assert written["layout"] == []
+
+
 def test_exact_height_must_match_the_granted_value():
     refused = apply(
         {"schemaVersion": "1.0", "layout": [{"i": "cpu", "h": 10}]},
@@ -185,11 +197,28 @@ EMPTY = {"dashboardId": "7", "widgets": []}
 def test_empty_canvas_create_grant_accepts_a_new_widget_id():
     written = apply(
         {"schemaVersion": "1.0", "layout": [{"i": "alert_dist_card", "name": "告警分布"}]},
-        grant(grants=[{"target": "new_card", "fields": ["*"], "create": True}]),
+        grant(grants=[{"target": "*", "fields": ["*"], "create": True}]),
         "搭建一个告警监控仪表盘",
         canvas=EMPTY,
     )
     assert written["layout"] == [{"i": "alert_dist_card", "name": "告警分布"}]
+
+
+def test_named_create_grant_does_not_authorize_a_different_new_id():
+    written = apply(
+        {"schemaVersion": "1.0", "layout": [{"i": "draft-9", "name": "额外组件"}]},
+        grant(grants=[{"target": "draft-2", "fields": ["*"], "create": True}]),
+        "继续创建模型实例规模",
+        canvas={"widgets": [{"i": "draft-1", "name": "实例总量"}]},
+    )
+    assert written["layout"] == []
+    allowed = apply(
+        {"schemaVersion": "1.0", "layout": [{"i": "draft-2", "name": "模型实例规模"}]},
+        grant(grants=[{"target": "draft-2", "fields": ["*"], "create": True}]),
+        "继续创建模型实例规模",
+        canvas={"widgets": [{"i": "draft-1", "name": "实例总量"}]},
+    )
+    assert allowed["layout"] == [{"i": "draft-2", "name": "模型实例规模"}]
 
 
 def test_create_false_or_existing_target_still_blocks_a_new_widget():

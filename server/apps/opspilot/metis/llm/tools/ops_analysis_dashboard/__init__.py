@@ -1480,10 +1480,12 @@ def _finish_analysis_payload(payload: dict, record: dict, caller, config) -> dic
     return payload
 
 
+_WIDGET_IDENTITY_HINT = "首次新建组件可以省略编号。" "暂存后修复必须沿用回执 identities 和 pending 里的编号。" "优先只提交失败组件，已暂存合法组件不必重复提交。" "仅补建 omission 遗漏时用新编号。"
 _DASHBOARD_PROPOSAL_HINT = (
     "校验运营分析仪表盘方案。通过后由页面尝试应用到编辑态，不要再次调用。"
     'proposal.schemaVersion 固定为 "1.0"。layout 是扁平组件数组，禁止 row、children。'
-    "dataSource 只能填 search_data_sources 返回的数字 id，或 resolve_dashboard_data_origin 在用户确认并保存后返回的数字 id。字段只能填该数据源 fields 里的 name。"
+    + _WIDGET_IDENTITY_HINT
+    + "dataSource 只能填 search_data_sources 返回的数字 id，或 resolve_dashboard_data_origin 在用户确认并保存后返回的数字 id。字段只能填该数据源 fields 里的 name。"
     "dataSourceParams 的值必须来自该参数自己的选项。静态用选项里的 value，动态用选项源 labelField 对上的 valueField。"
     "选项依赖上游时，先把被引用的参数写成它自己的选项值。对不上就按返回的 choices 重写，不要用其它接口的 id，也不要让用户去下拉框里选。"
     "chartType 必须属于该数据源的 chart_type。方案没写到的已有组件都留下。删除任何组件都写 removed:true，不能靠省略来删除。"
@@ -1530,8 +1532,12 @@ def prepare_dashboard_proposal(
 
 
 _SCREEN_PROPOSAL_HINT = (
-    "校验当前打开的运营分析大屏方案，交给页面尝试应用。仪表盘用 prepare_dashboard_proposal，不要用本工具改仪表盘。"
+    "校验当前大屏方案。不要用本工具改仪表盘。"
     'proposal.schemaVersion 为 "1.0"。组件放在 items，不要写 layout。'
+    + _WIDGET_IDENTITY_HINT
+    + "大屏允许的顶层字段只有 schemaVersion、screenId、items、viewport、decorations、filters、filterValues、groups，"
+    "以及 taskSeq、proposalId、baseRevision、sessionEpoch、requestTurn。"
+    "不要写顶层 name、title 或 description。图表标题写 title。标题框和文本写 content。"
     "大屏没有分组，不要写 groups 或 groupId。"
     + SCREEN_GEOMETRY_CONTRACT
     + "可写 zIndex。"
@@ -1540,7 +1546,7 @@ _SCREEN_PROPOSAL_HINT = (
     "dataSource 和字段写在 valueConfig。dataSource 只能填 search_data_sources 返回的数字 id。"
     "removed 为 true 才删除点名的组件，并且必须对上已有组件。"
     "screen_id 用 current。分享页和轮播播放不会写入。"
-    "用户要求改这张大屏时必须调用本工具，不能只输出文字方案。不要声称已经保存。"
+    "用户要求改这张大屏时必须调用本工具。不要声称已经保存。"
 )
 _SCREEN_CAPABILITY_HINT = (
     "读取大屏编辑器某一类配置的字段和合法值。"
@@ -1621,7 +1627,7 @@ def _follow_up_gaps(instruction, written, skips, hint, grant=None, before=None, 
     )
     gaps = list(review["missing"])
     for skip in skips:
-        if isinstance(skip, dict) and skip.get("reason") in {"param-required", "screen-widget-rejected"}:
+        if isinstance(skip, dict) and skip.get("reason") in {"param-required", "screen-widget-rejected", "screen-item-invalid"}:
             label = str(skip.get("name") or skip.get("detail") or skip.get("reason"))
             if label not in gaps:
                 gaps.append(label)
@@ -1719,10 +1725,20 @@ def flush_held_analysis_delivery(config) -> dict | None:
     token = _configurable(config).get("_analysis_request_token")
     if token and record.get("requestToken") and token != record.get("requestToken"):
         return None
-    if not claim_analysis_delivery(conversation, actor, str(record.get("proposalId") or "")):
-        return None
     surface = held.get("surface") or record.get("surface") or "dashboard"
     prepared = held["proposal"]
+    from apps.operation_analysis.services.analysis_ai_harness import delivery_worthwhile
+
+    canvas = None
+    extra = _request_extra(config)
+    if isinstance(extra, dict):
+        canvas = extra.get("screen_canvas") if surface == "screen" else extra.get("dashboard_canvas")
+    instruction = held.get("instruction") or user_message_from_config(config)
+    intent = held.get("intent") or record.get("intent") or ""
+    if not delivery_worthwhile(instruction, intent, prepared, surface, canvas):
+        return None
+    if not claim_analysis_delivery(conversation, actor, str(record.get("proposalId") or "")):
+        return None
     grant = held.get("grant") or record.get("grant")
     skips = [item for item in held.get("skips") or [] if isinstance(item, dict)]
     value = {f"{surface}Id": str(held.get("target") or record.get("targetId") or ""), "proposal": prepared, "grant": grant}
@@ -1732,7 +1748,14 @@ def flush_held_analysis_delivery(config) -> dict | None:
     if identity:
         value.update(identity)
         value["proposalId"] = record.get("proposalId")
-    result = {"ok": True, "proposal": prepared, "pending": [], "pageAction": {"name": f"{surface}_config_apply", "value": value}}
+    result = {
+        "ok": True,
+        "proposal": prepared,
+        "pending": [],
+        "pageAction": {"name": f"{surface}_config_apply", "value": value},
+        "action": "stop",
+        "delivered": True,
+    }
     if skips:
         result["skipped"] = skips
     hint = "合法组件已在本轮结束时送出。不要再次调用准备工具，也不要说已经修改或已经保存。"
@@ -1763,6 +1786,9 @@ def flush_held_analysis_delivery(config) -> dict | None:
     )
     if requirement_review["unknown"] and not requirement_review["complete"]:
         hint += "需求是否已经满足还不能确认，不要宣布业务完成。"
+    from apps.operation_analysis.services.analysis_ai_harness import collect_open_items
+
+    open_items = collect_open_items(record, skips, written or [], canvas, surface, proposal_id=str(record.get("proposalId") or ""))
     turn = build_turn_record(
         intent=held.get("intent") or record.get("intent") or "clarify",
         surface=surface,
@@ -1772,10 +1798,12 @@ def flush_held_analysis_delivery(config) -> dict | None:
         skips=skips,
         advisory=held.get("advisory") or [],
         instruction=held.get("instruction") or "",
-        awaiting=bool(gaps),
+        awaiting=bool(gaps or open_items),
         focus_ids=focus_ids,
         gaps=gaps,
     )
+    if open_items:
+        turn["openItems"] = open_items
     turn.update(
         proposalId=record.get("proposalId"),
         targetId=str(held.get("target") or record.get("targetId") or ""),
@@ -1841,6 +1869,83 @@ def _analysis_entry_refusal(config, caller, resolved, opened, request_token, int
     return None
 
 
+def _pending_from_repairable(repairable):
+    pending = []
+    for item in repairable:
+        pending_rows = item.get("pending")
+        nested = pending_rows[0] if isinstance(pending_rows, list) and pending_rows and isinstance(pending_rows[0], dict) else {}
+        missing = item.get("missing") or nested.get("missing")
+        pending.append(
+            {
+                "i": item.get("i") or item.get("id"),
+                "name": item.get("name"),
+                "field": item.get("field") or nested.get("field") or ((missing or [None])[0] if isinstance(missing, list) else None),
+                "reason": item.get("reason"),
+                "detail": item.get("detail") or nested.get("reason"),
+                "allowedFields": item.get("allowedFields") or nested.get("allowedFields") or item.get("values") or item.get("missing"),
+                "values": item.get("values") or nested.get("allowedFields"),
+                "note": item.get("note") or nested.get("note"),
+            }
+        )
+    return pending
+
+
+def _reject_held_identity(*, surface, canvas, instruction, intent, temperature, config, caller, prior, grant, target, held, reason):
+    from apps.operation_analysis.services.analysis_ai_harness import hold_analysis_proposal, repairable_skips
+
+    conversation = _conversation_key(config)
+    actor = _analysis_actor(caller)
+    identity = _canvas_write_identity(canvas, prior)
+    proposal_id = (held or {}).get("proposalId") or (prior or {}).get("proposalId")
+    skips = [item for item in (held or {}).get("skips") or [] if isinstance(item, dict)]
+    repairable = repairable_skips(skips)
+    pending = _pending_from_repairable(repairable)
+    pending.append({"reason": reason, "detail": "暂存后的再次提交必须带上已有组件编号。"})
+    if conversation and isinstance(held, dict):
+        hold_analysis_proposal(conversation, actor, held)
+    record = build_turn_record(
+        intent=intent,
+        surface=surface,
+        outcome="noted",
+        temperature=temperature,
+        skips=skips,
+        instruction=instruction,
+        awaiting=True,
+    )
+    record.update(
+        proposalId=proposal_id,
+        targetId=str(target),
+        grant=grant,
+        held=held,
+        requestToken=(prior or {}).get("requestToken"),
+        requestSeq=(prior or {}).get("requestSeq"),
+    )
+    if identity:
+        record.update(identity)
+    from apps.operation_analysis.services.analysis_ai_harness import compact_held_identities
+
+    identities = compact_held_identities(held if isinstance(held, dict) else None, surface)
+    if reason == "duplicate_widget_id":
+        hint = "同一份方案里组件编号重复。给每个组件唯一的 id 或 i 后再提交。已暂存的合法组件和未完成项都还在。"
+    elif reason == "unknown_widget_id":
+        hint = "这个编号不是已暂存组件的身份。修复原组件必须沿用 identities 里的编号，不要换新编号。只有补建 omission 遗漏时才使用新编号。已暂存的合法组件和未完成项都还在。"
+    else:
+        hint = "暂存后的再次提交必须带上组件编号。优先只提交失败组件的修正，沿用 identities 和 pending 里的编号。已暂存合法组件不必重复提交。不要省略编号，也不要混用有编号和无编号的组件。"
+    payload = {
+        "success": False,
+        "error": hint,
+        "data": {
+            "ok": False,
+            "failureClass": "repairable",
+            "reason": reason,
+            "pending": pending,
+            "identities": identities,
+        },
+        "_next_step_hint": hint,
+    }
+    return _finish_analysis_payload(payload, record, caller, config)
+
+
 def _deliver_prepared_analysis(
     *,
     surface,
@@ -1858,6 +1963,7 @@ def _deliver_prepared_analysis(
     prepared,
     stripped,
     refuse,
+    identity_mode="fresh",
 ):
     """授权裁剪之后：合并暂存、处理可修复项、送出页面动作并记录本轮。"""
     from apps.operation_analysis.services.analysis_write_grant import grant_has_writes
@@ -1869,15 +1975,26 @@ def _deliver_prepared_analysis(
     review, advisory = _coverage_review(_instruction_coverage(instruction, prepared, config, origins or [], grant=grant, before=before or []))
     conversation = _conversation_key(config)
     actor = _analysis_actor(caller)
-    from apps.operation_analysis.services.analysis_ai_harness import carry_user_param_skips, merge_held_proposal, repairable_skips, user_param_skips
+    from apps.operation_analysis.services.analysis_ai_harness import (
+        delivery_worthwhile,
+        reconcile_held_submission,
+        repairable_skips,
+        user_param_skips,
+    )
 
     held_before = prior.get("held") if isinstance(prior, dict) else None
-    if conversation and isinstance(held_before, dict):
-        prepared = merge_held_proposal(held_before, prepared, surface)
-    skips = carry_user_param_skips(held_before if isinstance(held_before, dict) else None, result.get("skipped") or [], prepared, surface)
+    prepared, skips = reconcile_held_submission(
+        held_before if isinstance(held_before, dict) else None,
+        prepared,
+        result.get("skipped") or [],
+        surface,
+        identity_mode,
+    )
     result["proposal"] = prepared
     if skips:
         result["skipped"] = skips
+    else:
+        result.pop("skipped", None)
     identity = _canvas_write_identity(canvas, prior)
     proposal_id = (prior or {}).get("proposalId") if isinstance(prior, dict) else None
     if not isinstance(proposal_id, str) or not proposal_id:
@@ -1937,16 +2054,7 @@ def _deliver_prepared_analysis(
         from apps.operation_analysis.services.analysis_ai_harness import hold_analysis_proposal
 
         hold_analysis_proposal(conversation, actor, held)
-        pending = []
-        for item in repairable:
-            pending.append(
-                {
-                    "i": item.get("i"),
-                    "field": item.get("field") or ((item.get("missing") or [None])[0] if isinstance(item.get("missing"), list) else None),
-                    "reason": item.get("reason"),
-                    "allowedFields": item.get("allowedFields") or item.get("missing"),
-                }
-            )
+        pending = _pending_from_repairable(repairable)
         record = build_turn_record(
             intent=intent,
             surface=surface,
@@ -1969,16 +2077,61 @@ def _deliver_prepared_analysis(
         if identity:
             record.update(identity)
         omission = repairable[0].get("reason") == "requirement_omission"
+        from apps.operation_analysis.services.analysis_ai_harness import compact_held_identities
+
+        hint = (
+            "还有已授权需求未落到画布，已暂存合法组件，尚未送页面。按 identities 补建遗漏组件，可以使用新编号。已暂存合法组件不必重复提交。"
+            if omission
+            else "组件字段不合法，已暂存其他合法组件，尚未送页面。优先只提交失败或待补参组件的修正，沿用 identities 和 pending 里的编号。已暂存合法组件不必重复提交。不要给原组件换新编号。"
+        )
         payload = {
             "success": False,
-            "error": "还有已授权需求未落到画布，已暂存合法组件，尚未送页面。" if omission else "组件字段不合法，已暂存其他合法组件，尚未送页面。",
-            "data": {"ok": False, "failureClass": "repairable", "reason": repairable[0].get("reason"), "pending": pending},
+            "error": hint,
+            "data": {
+                "ok": False,
+                "failureClass": "repairable",
+                "reason": repairable[0].get("reason"),
+                "pending": pending,
+                "identities": compact_held_identities(held, surface),
+            },
+            "_next_step_hint": hint,
+        }
+        return _finish_analysis_payload(payload, record, caller, config)
+    if not delivery_worthwhile(instruction, intent, prepared, surface, canvas):
+        record = build_turn_record(
+            intent=intent,
+            surface=surface,
+            outcome="noted",
+            review=review,
+            temperature=temperature,
+            skips=skips,
+            instruction=instruction,
+            awaiting=True,
+        )
+        record.update(
+            proposalId=proposal_id,
+            targetId=str(target),
+            grant=grant,
+            held=None,
+            delivered=False,
+            requirementReview=requirement_review,
+            requestToken=(prior or {}).get("requestToken"),
+            requestSeq=(prior or {}).get("requestSeq"),
+        )
+        if identity:
+            record.update(identity)
+        payload = {
+            "success": False,
+            "error": "这次没有可交付的业务组件，标题、背景或装饰不能代替数据图表。不要声称已经完成搭建。",
+            "data": {"ok": False, "reason": "incomplete_widget", "action": "stop", "pending": skips or [{"reason": "incomplete_widget"}]},
         }
         return _finish_analysis_payload(payload, record, caller, config)
     if conversation and not _claim_canvas_delivery(conversation, actor, proposal_id):
         return refuse("already_delivered", hint="这一次请求已经送过页面动作。")
     result["pageAction"] = {"name": f"{surface}_config_apply", "value": value}
-    hint = "只说明大屏方案中准备应用的内容和跳过的原因。不要再次调用，也不要说已经修改或已经保存。是否改上画布以页面提示为准。" if screen else _proposal_next_hint(result)
+    result["action"] = "stop"
+    result["delivered"] = True
+    hint = "只说明大屏方案中准备应用的内容和跳过的原因。不要再次调用，也不要说已经修改或已经保存。" "页面会直接应用，没有单独的方案确认面板。是否改上画布以页面提示为准。" if screen else _proposal_next_hint(result)
     written = prepared.get("items") if screen else prepared.get("layout")
     gaps, focus_ids, hint = _follow_up_gaps(
         instruction, written or [], skips, hint, grant=grant, before=before or [], origins=origins or [], review=requirement_review
@@ -1987,6 +2140,9 @@ def _deliver_prepared_analysis(
         hint += "需求是否已经满足还不能确认，不要宣布业务完成。"
     if waiting:
         hint += "这些组件还缺用户参数，先送出已经合法的部分，再只问缺少的参数。"
+    from apps.operation_analysis.services.analysis_ai_harness import collect_open_items
+
+    open_items = collect_open_items(prior, skips, written or [], canvas, surface, proposal_id=str(proposal_id or ""))
     record = build_turn_record(
         intent=intent,
         surface=surface,
@@ -1996,10 +2152,12 @@ def _deliver_prepared_analysis(
         skips=skips,
         advisory=advisory,
         instruction=instruction,
-        awaiting=bool(gaps or waiting),
+        awaiting=bool(gaps or waiting or open_items),
         focus_ids=focus_ids,
         gaps=gaps,
     )
+    if open_items:
+        record["openItems"] = open_items
     record.update(
         proposalId=proposal_id,
         targetId=str(target),
@@ -2015,6 +2173,163 @@ def _deliver_prepared_analysis(
         value["proposalId"] = proposal_id
         record["proposalId"] = proposal_id
     return _finish_analysis_payload({"_next_step_hint": hint, **_ok(result)}, record, caller, config)
+
+
+def _continue_open_item_grant(resolved, open_items, utterance, config, grant, canvas, surface, prior, caller):
+    from apps.operation_analysis.services.analysis_ai_harness import (
+        bind_open_item_decisions,
+        continuation_create_items,
+        drop_abandoned_open_items,
+        remember_analysis_turn,
+    )
+    from apps.operation_analysis.services.analysis_write_grant import authorize_open_item_creates
+
+    create_ids = None
+    if not (resolved.get("continued") and open_items):
+        return grant, create_ids, open_items, prior
+    open_items = drop_abandoned_open_items(utterance, open_items)
+    open_items = bind_open_item_decisions(open_items, utterance, _request_extra(config))
+    creating = continuation_create_items(utterance, open_items)
+    grant = authorize_open_item_creates(grant, creating, canvas, surface)
+    create_ids = {item.get("i") for item in creating if item.get("i") and item.get("awaitingApply") is not True}
+    if isinstance(prior, dict):
+        prior = {**prior, "openItems": open_items}
+        remember_analysis_turn(_conversation_key(config), _analysis_actor(caller), prior)
+    return grant, create_ids, open_items, prior
+
+
+def _empty_prepared_write_block(prepared, grant, scope_canvas, surface, result, stripped, waiting):
+    from apps.operation_analysis.services.analysis_ai_harness import repairable_skips
+    from apps.operation_analysis.services.analysis_write_grant import grant_has_writes, grant_unmet_pending, grant_values_already_met
+
+    if grant_has_writes(prepared, surface) or repairable_skips(result.get("skipped") or []):
+        return None
+    if waiting:
+        return "param-required", {"ok": False, "reason": "param-required", "pending": waiting, "skipped": waiting}, ""
+    if any(item.get("field") == "dataSource" for item in stripped if isinstance(item, dict)):
+        return "source_mismatch", {"ok": False, "reason": "source_mismatch", "pending": stripped}, ""
+    if grant_values_already_met(grant, scope_canvas, surface):
+        return (
+            "already_met",
+            {"ok": False, "reason": "already_met", "action": "stop", "pending": []},
+            "目标值已经在画布上，这次没有新的修改。不要声称刚刚改好，也不要再次提交同一方案。页面没有单独的方案确认面板。",
+        )
+    unmet = grant_unmet_pending(grant, scope_canvas, surface)
+    field_unmet = [item for item in unmet if item.get("field") not in {"create", "removed", "target", "*"}]
+    if field_unmet:
+        return (
+            "unfinished",
+            {"ok": False, "reason": "unfinished", "pending": field_unmet},
+            "本轮目标还没有全部完成。只提交尚未达到的字段，不要把部分已满足当成整轮完成。",
+        )
+    return "write_scope", {"ok": False, "reason": "write_scope", "pending": stripped or unmet or [{"fields": ["target"]}]}, ""
+
+
+def _prepare_identity_gate(proposal, canvas, surface, prior, screen):
+    from apps.operation_analysis.services.analysis_ai_harness import (
+        duplicate_submission_ident,
+        held_allows_new_idents,
+        open_item_rows,
+        stamp_submission_idents,
+        submission_identity_mode,
+        taken_proposal_idents,
+        unknown_submission_idents,
+    )
+
+    held_before = prior.get("held") if isinstance(prior, dict) else None
+    raw_items = proposal.get("items" if screen else "layout") or []
+    duplicated = duplicate_submission_ident(raw_items)
+    if duplicated:
+        return {"duplicated": duplicated, "held": held_before if isinstance(held_before, dict) else None}
+    identity_mode = submission_identity_mode(held_before if isinstance(held_before, dict) else None, raw_items, surface)
+    if identity_mode == "fresh":
+        taken = taken_proposal_idents(canvas, held_before if isinstance(held_before, dict) else None, surface)
+        taken.update(item.get("i") for item in open_item_rows(prior) if item.get("i"))
+        stamp_submission_idents(proposal, surface, taken)
+    elif identity_mode == "merge" and isinstance(held_before, dict):
+        unknown = unknown_submission_idents(raw_items, taken_proposal_idents(canvas, held_before, surface))
+        if unknown and not held_allows_new_idents(held_before):
+            return {"held_reason": "unknown_widget_id", "held": held_before, "identity_mode": identity_mode}
+    elif identity_mode in {"unmatched", "mixed"}:
+        return {"held_reason": "missing_widget_id", "held": held_before, "identity_mode": identity_mode}
+    return {"identity_mode": identity_mode, "held": held_before if isinstance(held_before, dict) else None}
+
+
+def _prepare_rpc_failure(result, screen, refuse):
+    if result is None:
+        return refuse("rpc_failed")
+    if result.get("ok") is True:
+        return None
+    reason = result.get("reason") or "rpc_failed"
+    hint = _proposal_next_hint(result) if not screen else notice_for(reason)
+    if hint and "方案未写入" not in hint and "方案未应用" not in hint:
+        hint = "方案未写入画布。" + hint
+    refused = refuse(reason, result, hint)
+    from apps.operation_analysis.services.analysis_ai_harness import skip_is_repairable
+
+    repairable_reasons = {"unknown_field", "chart_type_mismatch", "incomplete_widget", "param_value_rejected", "icon_key"}
+    if skip_is_repairable({"reason": reason}) or reason in repairable_reasons:
+        data = refused.get("data") if isinstance(refused.get("data"), dict) else {}
+        data["failureClass"] = "repairable"
+        refused["data"] = data
+    return refused
+
+
+def _bind_saved_origin_proposal(proposal, saved, saved_source, target, screen, canvas):
+    if not saved_source:
+        return proposal
+    saved_canvas = str(saved.get("canvasId") or "")
+    if saved_canvas and str(target) != saved_canvas:
+        return proposal
+    return _bind_saved_origin(proposal, saved, "items" if screen else "layout", canvas=canvas)
+
+
+def _identity_gate_refusal(identity, refuse, held_kwargs):
+    held_before = identity.get("held")
+    if identity.get("duplicated"):
+        if held_before:
+            return _reject_held_identity(**held_kwargs, held=held_before, reason="duplicate_widget_id")
+        refused = refuse(
+            "duplicate_widget_id",
+            {"ok": False, "reason": "duplicate_widget_id", "pending": [{"i": identity["duplicated"], "reason": "duplicate_widget_id"}]},
+            "同一份方案里组件编号重复。给每个组件唯一的 id 或 i 后再提交。",
+        )
+        data = refused.get("data") if isinstance(refused.get("data"), dict) else {}
+        data["failureClass"] = "repairable"
+        refused["data"] = data
+        return refused
+    if identity.get("held_reason"):
+        return _reject_held_identity(**held_kwargs, held=held_before, reason=identity["held_reason"])
+    return None
+
+
+def _apply_prepared_grant(prepared, grant, scope_canvas, surface, scope_text, create_ids, resolved, canvas, result):
+    from apps.operation_analysis.services.analysis_ai_harness import user_param_skips
+    from apps.operation_analysis.services.analysis_write_grant import apply_write_grant
+
+    prepared = apply_write_grant(prepared, grant, surface=surface, canvas=scope_canvas, utterance=scope_text, create_ids=create_ids)
+    if resolved.get("continued"):
+        prepared = _drop_continued_canvas_creates(prepared, canvas, surface, grant)
+    stripped = prepared.pop("_stripped", [])
+    waiting = user_param_skips(result.get("skipped") or [])
+    empty_write = _empty_prepared_write_block(prepared, grant, scope_canvas, surface, result, stripped, waiting)
+    return prepared, stripped, empty_write
+
+
+def _scope_canvas_for_grant(canvas, prior):
+    scope_canvas = dict(canvas or {})
+    if isinstance(prior, dict) and prior.get("focusIds") and not scope_canvas.get("selectedId") and not scope_canvas.get("selectedItemId"):
+        scope_canvas.setdefault("focusIds", prior.get("focusIds"))
+    return scope_canvas
+
+
+def _already_delivered_block(opened, prior, request_token):
+    current = opened if isinstance(opened, dict) else prior
+    if isinstance(current, dict) and current.get("delivered") is True and current.get("cancelled") is not True:
+        current_token = str(current.get("requestToken") or "")
+        if not request_token or not current_token or current_token == str(request_token):
+            return True
+    return False
 
 
 def _prepare_analysis(surface, proposal, requested, config):
@@ -2033,9 +2348,7 @@ def _prepare_analysis(surface, proposal, requested, config):
     request_token = _analysis_request_token(config)
     if isinstance(opened, dict):
         prior = opened
-    scope_canvas = dict(canvas or {})
-    if isinstance(prior, dict) and prior.get("focusIds") and not scope_canvas.get("selectedId") and not scope_canvas.get("selectedItemId"):
-        scope_canvas.setdefault("focusIds", prior.get("focusIds"))
+    scope_canvas = _scope_canvas_for_grant(canvas, prior)
     scope_text = scope_utterance(resolved, scope_canvas)
     temperature = _analysis_temperature(config)
 
@@ -2098,59 +2411,87 @@ def _prepare_analysis(surface, proposal, requested, config):
     )
     if blocked:
         return refuse(blocked["reason"], hint=blocked.get("hint", ""))
+    from apps.operation_analysis.services.analysis_ai_harness import (
+        open_item_rows,
+        open_item_source_conflicts,
+        remember_analysis_turn,
+        settle_open_items,
+    )
     from apps.operation_analysis.services.analysis_write_grant import bind_grant_targets, obtain_write_grant
 
+    open_items = settle_open_items(open_item_rows(prior), canvas, surface)
+    if isinstance(prior, dict):
+        prior = {**prior, "openItems": open_items}
+        if prior.get("proposalId"):
+            remember_analysis_turn(_conversation_key(config), _analysis_actor(caller), prior)
+    pending = list((prior or {}).get("gaps") or []) if isinstance(prior, dict) else []
+    pending.extend({"i": item.get("i"), "name": item.get("name"), "reason": item.get("reason")} for item in open_items)
     grant = obtain_write_grant(
         scope_text,
         scope_canvas,
         surface=surface,
         config=config,
-        pending=(prior or {}).get("gaps") if isinstance(prior, dict) else None,
+        pending=pending or None,
         prior=prior if isinstance(prior, dict) else None,
     )
     if grant is None:
         return refuse("instruction_unclear")
     grant = bind_grant_targets(grant, scope_canvas, surface, scope_text)
+    grant, create_ids, open_items, prior = _continue_open_item_grant(resolved, open_items, utterance, config, grant, canvas, surface, prior, caller)
     target, denied = _analysis_target(canvas, config, surface, screen)
     if denied:
         return refuse(denied)
+    if _already_delivered_block(opened, prior, request_token):
+        return refuse("already_delivered", hint="这一次请求已经送过页面动作。")
     invalid = validate_proposal_envelope(proposal, surface)
     if invalid:
         return refuse("schema", invalid, invalid["hint"] + ("" if screen else _PROPOSAL_SCHEMA_HINT))
     accepted = ("current", str(target), f"{surface}_{target}")
     if str(requested or "current") not in accepted or (screen and str(proposal.get("screenId", "current")) not in accepted):
         return refuse(f"{surface}_target")
-    if saved_source:
-        saved_canvas = str(saved.get("canvasId") or "")
-        if saved_canvas and str(target) != saved_canvas:
-            saved_source = False
-        else:
-            proposal = _bind_saved_origin(proposal, saved, "items" if screen else "layout", canvas=canvas)
+    proposal = _bind_saved_origin_proposal(proposal, saved, saved_source, target, screen, canvas)
+    identity = _prepare_identity_gate(proposal, canvas, surface, prior, screen)
+    identity_refusal = _identity_gate_refusal(
+        identity,
+        refuse,
+        {
+            "surface": surface,
+            "canvas": canvas,
+            "instruction": instruction,
+            "intent": intent,
+            "temperature": temperature,
+            "config": config,
+            "caller": caller,
+            "prior": prior,
+            "grant": grant,
+            "target": target,
+        },
+    )
+    if identity_refusal:
+        return identity_refusal
+    identity_mode = identity["identity_mode"]
+    conflicts = open_item_source_conflicts(proposal, open_item_rows(prior), surface)
+    if conflicts:
+        return refuse(
+            "source_mismatch",
+            {"ok": False, "reason": "source_mismatch", "pending": conflicts},
+            "方案使用的数据源和用户已经指定的不一致。按用户指定的数据源重写这一项，不要改问另一个数据源的参数。",
+        )
     kwargs = {"proposal": proposal, "team_id": caller["team"], "user_info": caller, "utterance": instruction, "canvas": canvas}
     if not screen:
         kwargs.update(current_utterance=utterance, conversation_key=_conversation_key(config))
     result = _analysis_rpc(f"prepare_{surface}_proposal", kwargs)
-    if result is None:
-        return refuse("rpc_failed")
-    if result.get("ok") is not True:
-        reason = result.get("reason") or "rpc_failed"
-        hint = _proposal_next_hint(result) if not screen else notice_for(reason)
-        if hint and "方案未写入" not in hint and "方案未应用" not in hint:
-            hint = "方案未写入画布。" + hint
-        return refuse(reason, result, hint)
+    rpc_failure = _prepare_rpc_failure(result, screen, refuse)
+    if rpc_failure:
+        return rpc_failure
     prepared = result.get("proposal")
     if not isinstance(prepared, dict):
         return refuse("rpc_failed")
     if screen and str(prepared.get("screenId")) != str(target):
         return refuse("screen_target")
-    from apps.operation_analysis.services.analysis_write_grant import apply_write_grant, grant_has_writes
-
-    prepared = apply_write_grant(prepared, grant, surface=surface, canvas=scope_canvas, utterance=scope_text)
-    if resolved.get("continued"):
-        prepared = _drop_continued_canvas_creates(prepared, canvas, surface, grant)
-    stripped = prepared.pop("_stripped", [])
-    if not grant_has_writes(prepared, surface):
-        return refuse("write_scope", {"ok": False, "reason": "write_scope", "pending": stripped or [{"fields": ["target"]}]})
+    prepared, stripped, empty_write = _apply_prepared_grant(prepared, grant, scope_canvas, surface, scope_text, create_ids, resolved, canvas, result)
+    if empty_write:
+        return refuse(*empty_write)
 
     return _deliver_prepared_analysis(
         surface=surface,
@@ -2168,6 +2509,7 @@ def _prepare_analysis(surface, proposal, requested, config):
         prepared=prepared,
         stripped=stripped,
         refuse=refuse,
+        identity_mode=identity_mode,
     )
 
 
