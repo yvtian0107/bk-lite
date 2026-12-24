@@ -4369,6 +4369,21 @@ def test_short_list_keeps_saved_datasource_and_param_values():
     assert "valueConfig" not in widget
 
 
+def test_canvas_targets_keep_widget_geometry_baseline():
+    from apps.operation_analysis.services.dashboard_proposal_service import dashboard_canvas_targets
+
+    compact = _canvas_from_short_list([{"i": "w1", "name": "模型总数", "x": 0, "y": 0, "w": 6, "h": 3, "chartType": "single", "dataSource": 27}])
+    assert compact["widgets"][0]["h"] == 3
+    assert compact["widgets"][0]["w"] == 6
+
+    snapshot = {
+        "snapshotVersion": "1.0",
+        "layout": [{"i": "w1", "name": "模型总数", "x": 0, "y": 0, "w": 6, "h": 3, "valueConfig": {"chartType": "single", "dataSource": 27}}],
+    }
+    from_snapshot = dashboard_canvas_targets({"sections": [{"id": "dashboard-edit-state", "content": json.dumps(snapshot, ensure_ascii=False)}]})
+    assert from_snapshot["widgets"][0] == {"i": "w1", "name": "模型总数", "x": 0, "y": 0, "w": 6, "h": 3, "chartType": "single", "dataSource": 27}
+
+
 def test_saved_required_params_are_kept_when_only_the_group_changes():
     canvas = _canvas_from_short_list([_saved_alarm_widget(params=_saved_alarm_params())])
     prepared = prepare_dashboard_proposal(

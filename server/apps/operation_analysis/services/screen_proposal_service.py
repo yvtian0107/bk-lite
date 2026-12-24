@@ -78,7 +78,9 @@ def _compact_item(item: dict) -> dict | None:
         title = item.get("title") if isinstance(item.get("title"), str) else ""
         content = item.get("content") if isinstance(item.get("content"), str) else ""
         name = title or content
-    entry = {"id": ident, "name": name}
+    from apps.operation_analysis.services.dashboard_proposal_service import _canvas_geometry
+
+    entry = {"id": ident, "name": name, **_canvas_geometry(item)}
     kind = item.get("kind")
     if isinstance(kind, str) and kind:
         entry["kind"] = kind

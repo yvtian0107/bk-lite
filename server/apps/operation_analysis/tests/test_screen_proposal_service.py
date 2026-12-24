@@ -198,6 +198,26 @@ def test_screen_context_follows_the_open_screen():
     assert "alarm" not in json.dumps(second)
 
 
+def test_screen_canvas_keeps_item_geometry_baseline():
+    page = {
+        "sections": [
+            {
+                "id": "screen-canvas-targets",
+                "content": json.dumps(
+                    {
+                        "screenId": "a",
+                        "mode": "edit",
+                        "items": [{"id": "cpu", "name": "CPU", "kind": "widget", "chartType": "line", "x": 40, "y": 80, "w": 560, "h": 360}],
+                    }
+                ),
+            }
+        ]
+    }
+    canvas = screen_canvas_from_page_context(page)
+    assert canvas["items"][0]["h"] == 360
+    assert canvas["items"][0]["w"] == 560
+
+
 def _typed_brief(source_id, charts, fields, params=None):
     return brief_from_source(
         {

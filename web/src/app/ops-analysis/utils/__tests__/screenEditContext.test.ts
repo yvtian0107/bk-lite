@@ -83,3 +83,20 @@ test('the screen reports the actual editor outcome in the compact section only',
   assert.deepEqual(JSON.parse(compact.content).lastWrite, lastWrite);
   assert.equal(JSON.parse(snapshot.content).lastWrite, undefined);
 });
+
+test('screen compact targets keep each item geometry baseline', () => {
+  const compact = screenContextSections(screenDocument('a', 'alarm-table')).find((section) => section.id === 'screen-canvas-targets');
+  assert.ok(compact);
+  assert.deepEqual(JSON.parse(compact.content).items[0], {
+    id: 'alarm-table',
+    kind: 'widget',
+    name: '告警列表',
+    x: 40,
+    y: 80,
+    w: 560,
+    h: 360,
+    chartType: 'table',
+    dataSource: 9,
+    params: [{ name: 'level', value: 'critical' }],
+  });
+});

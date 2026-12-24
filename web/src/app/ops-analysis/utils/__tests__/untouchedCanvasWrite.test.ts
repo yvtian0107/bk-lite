@@ -21,4 +21,9 @@ test('a merge may change named widgets and drop a deleted group, but not rewrite
   assert.equal(untouchedNodesChanged(before, spilled, new Set(['c1'])), true);
   const removed = [{ i: 'c1', name: '主机', groupId: 'g' }];
   assert.equal(untouchedNodesChanged(before, removed, new Set(['c1'])), true);
+  const avoided = [
+    { i: 'c1', name: '主机', groupId: 'g' },
+    { i: 'c2', name: '告警', groupId: 'g', y: 8 },
+  ];
+  assert.equal(untouchedNodesChanged(before, avoided, new Set(['c1'])), false);
 });

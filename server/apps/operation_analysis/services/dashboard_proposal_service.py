@@ -3613,10 +3613,20 @@ def _saved_source_entries(raw) -> list[dict]:
     return sources
 
 
+def _canvas_geometry(item: dict) -> dict:
+    geometry = {}
+    for key in ("x", "y", "w", "h"):
+        value = item.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        geometry[key] = value
+    return geometry
+
+
 def _canvas_widget_entry(item: dict) -> dict:
-    """短名单和完整快照都收成同一份：编号、名称、图表类型、数据源、已存参数。不带整份编辑配置。"""
+    """短名单和完整快照都收成同一份：编号、名称、几何基线、图表类型、数据源、已存参数。不带整份编辑配置。"""
     name = item.get("name") if isinstance(item.get("name"), str) else ""
-    entry = {"i": item["i"], "name": name.strip()}
+    entry = {"i": item["i"], "name": name.strip(), **_canvas_geometry(item)}
     config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
     chart = item.get("chartType") if isinstance(item.get("chartType"), str) else config.get("chartType")
     if isinstance(chart, str) and chart:
@@ -3722,7 +3732,7 @@ def _copy_canvas_identity(targets: dict, source: dict) -> None:
 
 
 def dashboard_canvas_targets(page_context) -> dict | None:
-    """从本轮页面状态抽出组件编号、名称、数据源和已存参数。
+    """从本轮页面状态抽出组件编号、名称、几何基线、数据源和已存参数。
 
     完整快照超过页面文字预算时会被换成提示句。短名单一直保留，优先用它。
     只读面的 mode 一并带上，编辑和查看不带，避免两份快照只因模式不同就对不上。

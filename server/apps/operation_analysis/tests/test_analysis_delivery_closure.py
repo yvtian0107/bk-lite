@@ -660,7 +660,8 @@ def test_screen_three_full_resubmits_without_ids_deliver_seven_items(monkeypatch
     assert len(items) == 7
     assert len({item.get("id") for item in items}) == 7
     notice = canvas_delivery_notice([ToolMessage(content=json.dumps(third, ensure_ascii=False), name="prepare_screen_proposal", tool_call_id="t177")])
-    assert "7 个组件" in notice
+    assert "尚未确认应用" in notice
+    assert "采集任务状态" in notice
 
 
 def test_screen_three_anonymous_full_resubmits_do_not_duplicate_or_drop_pending(monkeypatch):
@@ -781,7 +782,8 @@ def test_screen_same_title_and_source_keep_distinct_ids(monkeypatch):
     notice = canvas_delivery_notice(
         [ToolMessage(content=json.dumps(result, ensure_ascii=False), name="prepare_screen_proposal", tool_call_id="twins")]
     )
-    assert "2 个组件" in notice
+    assert "尚未确认应用" in notice
+    assert "同名" in notice
 
 
 def test_screen_omitted_unrepaired_item_stays_pending(monkeypatch):
@@ -899,7 +901,8 @@ def test_dashboard_three_full_resubmits_without_ids_deliver_three_items(monkeypa
     notice = canvas_delivery_notice(
         [ToolMessage(content=json.dumps(third, ensure_ascii=False), name="prepare_dashboard_proposal", tool_call_id="dash177")]
     )
-    assert "3 个组件" in notice
+    assert "尚未确认应用" in notice
+    assert "交给页面的组件是" in notice
 
 
 def test_dashboard_partial_repair_keeps_held_legal_items(monkeypatch):
@@ -983,7 +986,8 @@ def test_dashboard_same_title_and_source_keep_distinct_ids(monkeypatch):
     notice = canvas_delivery_notice(
         [ToolMessage(content=json.dumps(result, ensure_ascii=False), name="prepare_dashboard_proposal", tool_call_id="dash-twins")]
     )
-    assert "2 个组件" in notice
+    assert "尚未确认应用" in notice
+    assert "同名" in notice
 
 
 def test_dashboard_omitted_unrepaired_item_stays_pending(monkeypatch):
@@ -1565,13 +1569,11 @@ def test_dashboard_omission_can_create_widget_with_new_id(monkeypatch):
             "current",
             config,
         )
-    assert first["success"] is False, first
-    _assert_receipt_hides_held(first)
-    assert any(item.get("i") == "trend" and item.get("role") == "held" for item in first["data"]["identities"])
-    assert any(item.get("role") == "omission" and item.get("name") == "主机总数" for item in first["data"]["identities"])
-    assert second["success"] is True, second
-    ids = [item["i"] for item in second["data"]["pageAction"]["value"]["proposal"]["layout"]]
-    assert ids == ["trend", "hosts-new", "dist-new"]
+    assert first["success"] is True, first
+    assert [item["i"] for item in first["data"]["pageAction"]["value"]["proposal"]["layout"]] == ["trend"]
+    assert first["data"]["turn"]["requirementReview"]["complete"] is False
+    assert (second.get("data") or {}).get("reason") == "already_delivered"
+    assert "pageAction" not in (second.get("data") or {})
 
 
 def test_screen_omission_can_create_widget_with_new_id(monkeypatch):
@@ -1595,11 +1597,10 @@ def test_screen_omission_can_create_widget_with_new_id(monkeypatch):
         dist["id"] = "dist-new"
         second = prepare_screen_tool.func({"schemaVersion": "1.0", "items": [hosts, dist]}, "current", config)
     assert first["success"] is False, first
-    _assert_receipt_hides_held(first)
-    assert any(item.get("role") == "omission" for item in first["data"]["identities"])
+    assert "pageAction" not in (first.get("data") or {})
     assert second["success"] is True, second
     ids = [item["id"] for item in _delivered_screen_items(second)]
-    assert "banner" in ids and "hosts-new" in ids and "dist-new" in ids
+    assert "hosts-new" in ids and "dist-new" in ids
 
 
 def test_prepare_tool_descriptions_state_identity_rules():

@@ -1211,8 +1211,11 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
       });
       if (!action) return;
       const identity = canvasIdentityRef.current.readIdentity(action as unknown as Record<string, unknown>);
+      if (!canvasIdentityRef.current.accept(identity)) {
+        return;
+      }
       const write = canvasWrites.begin(current.screenId, presentation.proposalId);
-      if (!presentation.write || loading || !canvasIdentityRef.current.accept(identity)) {
+      if (!presentation.write || loading) {
         write.finish("refused");
         return;
       }
@@ -1231,7 +1234,8 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         allocateId: (preferred, used) => (preferred && !used.has(preferred) ? preferred : uuidv4()),
         dataSources: current.dataSources,
       });
-      const skips = [...(action.skips || []), ...(accepted.ok ? accepted.skips : [])];
+      const skips = [...(action.skips || []), ...(accepted.ok ? accepted.skips : [])]
+        .filter((skip) => proposalSkipMessageParts(skip).length > 0);
       if (accepted.ok === false) {
         write.finish("refused");
         return;

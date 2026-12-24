@@ -38,7 +38,7 @@ test('title-only grant restores an unauthorized height change after merge', () =
   const diffs = diffCanvasWrite({
     beforeNodes: [widget],
     afterNodes: applied.layout,
-    proposal: { layout: [{ i: 'host', name: '服务器总数' }] },
+    proposal: { layout: [{ i: 'host', name: '服务器总数', h: 14 }] },
   });
   const restored = restoreCanvasByGrant({
     beforeNodes: [widget],
@@ -192,7 +192,7 @@ test('named grant target still restores an unauthorized height change', () => {
   const diffs = diffCanvasWrite({
     beforeNodes: [widget],
     afterNodes: applied.layout,
-    proposal: { layout: [{ i: 'host', name: '服务器总数' }] },
+    proposal: { layout: [{ i: 'host', name: '服务器总数', h: 14 }] },
   });
   const restored = restoreCanvasByGrant({
     beforeNodes: [widget],

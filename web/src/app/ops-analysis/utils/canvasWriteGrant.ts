@@ -14,6 +14,13 @@ export interface CanvasWriteGrant {
 }
 
 const DERIVED_FIELDS = new Set(['filters', 'filterValues']);
+const LAYOUT_FIELDS = ['x', 'y', 'w', 'h'] as const;
+
+const isGroupNode = (node?: Record<string, unknown>) => node?.itemType === 'group';
+
+const grantAllowsWidgetCreate = (grant: CanvasWriteGrant) => (
+  grant.grants.some((item) => item.create === true && item.target === '*')
+);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -273,7 +280,12 @@ export const restoreCanvasByGrant = (input: {
     const kept = keptId(input.grant, diff.i, before);
     const entry = grantFor(input.grant, diff.i, before || (diff.after as Record<string, unknown> | undefined), Boolean(before));
     if (diff.field === 'created') {
-      if (!excluded && entry && (entry.create || entry.fields.includes('*'))) continue;
+      const created = (diff.after && typeof diff.after === 'object' ? diff.after : nextById.get(diff.i)) as Record<string, unknown> | undefined;
+      const referencedGroup = isGroupNode(created) && next.some((item) => item.groupId === diff.i);
+      if (!excluded && (
+        (entry && (entry.create || entry.fields.includes('*')))
+        || (isGroupNode(created) && (grantAllowsWidgetCreate(input.grant) || referencedGroup))
+      )) continue;
       const index = next.findIndex((item) => ident(item) === diff.i);
       if (index >= 0) next.splice(index, 1);
       restored.push(diff);
@@ -337,6 +349,45 @@ export const restoreCanvasByGrant = (input: {
     }
     restored.push(diff);
   }
+
+  const remainingGroups = new Set(next.flatMap((item) => (isGroupNode(item) ? [ident(item)] : [])).filter(Boolean));
+  next.forEach((item) => {
+    if (isGroupNode(item) || typeof item.groupId !== 'string' || !item.groupId || remainingGroups.has(item.groupId)) return;
+    const before = beforeById.get(ident(item));
+    if (before && typeof before.groupId === 'string' && remainingGroups.has(before.groupId)) item.groupId = before.groupId;
+    else if (before && 'groupId' in before) item.groupId = before.groupId ?? null;
+    else delete item.groupId;
+    restored.push({
+      i: ident(item),
+      field: 'groupId',
+      kind: 'submitted',
+      before: before?.groupId,
+      after: item.groupId,
+    });
+  });
+
+  const appliedById = new Map(input.afterNodes.flatMap((item) => {
+    const node = item as Record<string, unknown>;
+    const id = ident(node);
+    return id ? [[id, node] as const] : [];
+  }));
+  next.forEach((item) => {
+    if (isGroupNode(item)) return;
+    const id = ident(item);
+    const before = beforeById.get(id);
+    const applied = appliedById.get(id);
+    if (!before || !applied) return;
+    const membershipReverted = (applied.groupId ?? null) !== (before.groupId ?? null)
+      && (item.groupId ?? null) === (before.groupId ?? null);
+    if (!membershipReverted) return;
+    const entry = grantFor(input.grant, id, before, true);
+    LAYOUT_FIELDS.forEach((field) => {
+      if (allows(entry, field, before)) return;
+      if (JSON.stringify(item[field]) === JSON.stringify(before[field])) return;
+      item[field] = before[field];
+      restored.push({ i: id, field, kind: 'derived', before: applied[field], after: before[field] });
+    });
+  });
 
   return { ok: true, nodes: next, restored, top };
 };

@@ -535,12 +535,41 @@ def _text_or_decor(item: dict) -> bool:
     return chart in {"text", "title", "clock", "decoration"} or item.get("kind") in {"text", "decoration"}
 
 
+def _role_filled(item: dict, key: str) -> bool:
+    for source in (_widget_body(item), item):
+        if not isinstance(source, dict):
+            continue
+        current = source
+        found = True
+        for part in str(key).split("."):
+            if not isinstance(current, dict) or part not in current:
+                found = False
+                break
+            current = current[part]
+        if found and current not in (None, "", []):
+            return True
+    return False
+
+
 def _query_bound(item: dict) -> bool:
+    """按现有组件字段契约判断有没有查询绑定。合法绑定仍不能证明特定统计口径。"""
+    from apps.operation_analysis.services.dashboard_editor_catalog import widget_specs
+
     body = _widget_body(item)
     source = body.get("dataSource") if body.get("dataSource") not in (None, "") else item.get("dataSource")
+    if source in (None, ""):
+        return False
+    chart = str(body.get("chartType") or item.get("chartType") or item.get("type") or "")
+    spec = widget_specs().get(chart) if chart else None
+    roles = [role for role in (spec or {}).get("roles") or [] if isinstance(role, dict) and role.get("key")]
+    required = [role["key"] for role in roles if role.get("required")]
+    if required and all(_role_filled(item, key) for key in required):
+        return True
     fields = body.get("selectedFields") or body.get("fields") or item.get("fields")
-    roles = body.get("dimensionField") or body.get("valueField") or item.get("dimensionField") or item.get("valueField")
-    return source not in (None, "") and bool(fields or roles)
+    generic = body.get("dimensionField") or body.get("valueField") or item.get("dimensionField") or item.get("valueField")
+    if fields or generic:
+        return True
+    return any(_role_filled(item, role["key"]) for role in roles)
 
 
 def _requirement_texts(utterance: str, grant: dict | None) -> list[str]:
@@ -553,19 +582,6 @@ def _requirement_texts(utterance: str, grant: dict | None) -> list[str]:
         if clause not in texts:
             texts.append(clause)
     return texts
-
-
-def _grant_requirement_texts(grant: dict | None) -> set[str]:
-    texts = set()
-    for item in (grant or {}).get("requirements") or []:
-        text = str(item.get("text") if isinstance(item, dict) else item).strip()
-        if text:
-            texts.add(text)
-    return texts
-
-
-def _grant_allows_create(grant: dict | None) -> bool:
-    return any(isinstance(item, dict) and item.get("create") is True for item in (grant or {}).get("grants") or [])
 
 
 def _widget_ident(item: dict) -> str:
@@ -613,7 +629,6 @@ def review_analysis_requirements(
     shown = _confirmed_candidate(candidate, receipt, confirm_page)
     widgets = [item for item in [*(before or []), *shown] if isinstance(item, dict) and item.get("removed") is not True]
     evidence = evidence if isinstance(evidence, dict) else {}
-    grant_texts = _grant_requirement_texts(grant)
     rows = []
     for index, text in enumerate(_requirement_texts(utterance, grant), 1):
         data_needed = bool(_REQUIREMENT_MARK_RE.search(text) or "展示" in text)
@@ -649,18 +664,17 @@ def review_analysis_requirements(
         rows.append({"id": f"r{index}", "text": text, "verdict": verdict, "reason": reason})
     missing = [item["text"] for item in rows if item["verdict"] == "missing"]
     unknown = [item["text"] for item in rows if item["verdict"] == "unknown"]
-    repairable = [text for text in missing if text in grant_texts and _grant_allows_create(grant)]
     return {
         "requirements": rows,
         "missing": missing,
         "unknown": unknown,
-        "repairableMissing": repairable,
+        "repairableMissing": [],
         "complete": bool(rows) and not missing and not unknown,
         "grantExpanded": False,
     }
 
 
-_PUBLIC_DROP_KEYS = frozenset({"held", "origins", "ledger", "chain"})
+_PUBLIC_DROP_KEYS = frozenset({"held", "origins", "ledger", "chain", "submitted"})
 _PUBLIC_REDACT_KEYS = frozenset(
     {
         "password",
@@ -822,6 +836,8 @@ _REPAIRABLE_SKIP_REASONS = frozenset(
 _USER_PARAM_SKIP_REASONS = frozenset({"param-required", "required_param"})
 _REPAIRABLE_SCREEN_DETAILS = frozenset({"fields", "kind", "conflict"})
 _CHROME_REQUEST_RE = re.compile(r"标题|背景|装饰|边框|主题|布局|时钟")
+_CHROME_EDIT_RE = re.compile(r"加个标题|加上标题|添加标题|改标题|标题叫|标题改成|把标题|背景改|改背景|把背景|只把背景|装饰|边框")
+_KEEP_CONTENT_RE = re.compile(r"保持原样|图表保持|图表不变|其余不变|其他不变")
 _DATA_BUILD_RE = re.compile(r"概览|总览|分布|趋势|总数|数量|占比|排行|清单|明细|图表|组件|指标")
 
 
@@ -1035,6 +1051,7 @@ def collect_open_items(prior, skips, written, canvas, surface: str, proposal_id:
     """部分交付后仍保留未创建组件的编号、原因和用户已经明确的配置。投递不等于页面已应用。"""
     stored = _canvas_ids(canvas, surface)
     written_ids = {_stable_ident(item) for item in written or [] if isinstance(item, dict) and _stable_ident(item)}
+    written_by_id = {_stable_ident(item): dict(item) for item in written or [] if isinstance(item, dict) and _stable_ident(item)}
     previous = {_stable_ident(item): dict(item) for item in open_item_rows(prior)}
     found: dict[str, dict] = {}
     for skip in skips or []:
@@ -1051,7 +1068,7 @@ def collect_open_items(prior, skips, written, canvas, surface: str, proposal_id:
             "created": False,
             "reason": skip.get("reason") or row.get("reason") or "",
         }
-        for key in ("missing", "field", "values", "detail"):
+        for key in ("missing", "field", "values", "detail", "choices"):
             value = skip.get(key) if skip.get(key) not in (None, "", []) else row.get(key)
             if value not in (None, "", []):
                 item[key] = value
@@ -1066,14 +1083,15 @@ def collect_open_items(prior, skips, written, canvas, surface: str, proposal_id:
             kept["awaitingApply"] = True
             if proposal_id:
                 kept["proposalId"] = proposal_id
+            kept["submitted"] = written_by_id[ident]
         found[ident] = kept
     for item in written or []:
         if not isinstance(item, dict):
             continue
         ident = _stable_ident(item)
-        if not ident or ident in stored or ident not in previous:
+        if not ident or ident in stored:
             continue
-        row = found.get(ident) or dict(previous[ident])
+        row = found.get(ident) or dict(previous.get(ident) or {})
         name = item.get("title") or item.get("name") or row.get("name") or ""
         found[ident] = {
             **row,
@@ -1082,8 +1100,9 @@ def collect_open_items(prior, skips, written, canvas, surface: str, proposal_id:
             "created": False,
             "awaitingApply": True,
             "proposalId": proposal_id or row.get("proposalId") or "",
+            "submitted": written_by_id[ident],
         }
-    return settle_open_items(list(found.values()), canvas, surface)
+    return settle_open_items(list(found.values()), canvas, surface, prior)
 
 
 def _receipt_applied_ids(receipt: dict | None) -> set[str]:
@@ -1099,19 +1118,38 @@ def _receipt_applied_ids(receipt: dict | None) -> set[str]:
     return found
 
 
-def settle_open_items(open_items, canvas, surface: str) -> list[dict]:
+def _stale_refused_receipt(canvas, prior) -> bool:
+    """画布版本、任务或会话已失效的拒绝不能当成可重试拒绝。"""
+    if not isinstance(canvas, dict) or not isinstance(prior, dict):
+        return False
+    receipt = canvas.get("lastWrite") if isinstance(canvas.get("lastWrite"), dict) else None
+    if not receipt or receipt.get("outcome") != "refused":
+        return False
+    if prior.get("sessionEpoch") and canvas.get("sessionEpoch") and canvas.get("sessionEpoch") != prior.get("sessionEpoch"):
+        return True
+    if isinstance(prior.get("taskSeq"), int) and isinstance(receipt.get("taskSeq"), int) and receipt.get("taskSeq") != prior.get("taskSeq"):
+        return True
+    delivered_revision = prior.get("baseRevision")
+    current_revision = canvas.get("canvasRevision")
+    return isinstance(delivered_revision, int) and isinstance(current_revision, int) and current_revision != delivered_revision
+
+
+def settle_open_items(open_items, canvas, surface: str, prior=None) -> list[dict]:
     """只有当前画布或匹配回执能结束未完成项。无回执时保持等待，不视为完成。"""
     stored = _canvas_ids(canvas, surface)
     receipt = canvas.get("lastWrite") if isinstance(canvas, dict) else None
     receipt = receipt if isinstance(receipt, dict) else None
     outcome = receipt.get("outcome") if receipt else None
     applied = _receipt_applied_ids(receipt)
+    stale_refuse = _stale_refused_receipt(canvas, prior if isinstance(prior, dict) else None)
     kept = []
     for item in open_items or []:
         if not isinstance(item, dict):
             continue
         ident = _stable_ident(item)
-        if not ident or ident in stored:
+        if not ident:
+            continue
+        if ident in stored:
             continue
         row = dict(item)
         proposal_id = str(row.get("proposalId") or "")
@@ -1122,7 +1160,7 @@ def settle_open_items(open_items, canvas, surface: str) -> list[dict]:
             continue
         if matched and outcome == "partial" and applied:
             row["awaitingApply"] = False
-        if matched and outcome == "refused":
+        if matched and outcome == "refused" and not stale_refuse:
             row["awaitingApply"] = False
         kept.append(row)
     return kept
@@ -1151,12 +1189,18 @@ def _abandoned_open_ids(utterance: str, open_items) -> set[str]:
     return abandoned
 
 
-def continuation_create_items(utterance: str, open_items) -> list[dict]:
-    """本轮确认继续的未完成项。点名某一项时不扩大到其他项。"""
+def continuation_create_items(utterance: str, open_items, extra: dict | None = None) -> list[dict]:
+    """本轮确认继续的未完成项。点名某一项时不扩大到其他项。选择卡开放已解析的那一张，并重开回执已释放且未上屏的原编号。"""
     rows = [dict(item) for item in open_items or [] if isinstance(item, dict)]
     text = analysis_instruction(utterance)
     abandoned = _abandoned_open_ids(utterance, rows)
     kept = [item for item in rows if _stable_ident(item) not in abandoned]
+    resolved = resolve_choice_binding(kept, utterance, extra)
+    if resolved is not None:
+        if resolved.get("ambiguous") or not resolved.get("widgetId"):
+            return []
+        chosen = resolved["widgetId"]
+        return [item for item in kept if _stable_ident(item) == chosen or item.get("awaitingApply") is False]
     named = [
         item
         for item in kept
@@ -1167,10 +1211,188 @@ def continuation_create_items(utterance: str, open_items) -> list[dict]:
     return kept
 
 
+def restore_retryable_widgets(proposal, open_items, create_ids, surface: str):
+    """续接时把回执已释放、模型这轮没再提交的原编号补回方案。"""
+    if not isinstance(proposal, dict) or create_ids is None:
+        return proposal
+    key = "items" if surface == "screen" else "layout"
+    items = [item for item in (proposal.get(key) or []) if isinstance(item, dict)]
+    present = {_stable_ident(item) for item in items}
+    restored = list(items)
+    for row in open_items or []:
+        if not isinstance(row, dict):
+            continue
+        ident = _stable_ident(row)
+        submitted = row.get("submitted")
+        if ident and ident in create_ids and ident not in present and isinstance(submitted, dict):
+            restored.append(dict(submitted))
+            present.add(ident)
+    if len(restored) == len(items):
+        return proposal
+    return {**proposal, key: restored}
+
+
 def drop_abandoned_open_items(utterance: str, open_items) -> list[dict]:
     rows = [dict(item) for item in open_items or [] if isinstance(item, dict)]
     abandoned = _abandoned_open_ids(utterance, rows)
     return [item for item in rows if _stable_ident(item) not in abandoned]
+
+
+_CHOICE_INDEX = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _pending_choice_options(pending) -> list[dict]:
+    if not isinstance(pending, dict):
+        return []
+    options = []
+    for option in pending.get("options") or []:
+        if isinstance(option, dict):
+            label = str(option.get("label") or option.get("key") or "").strip()
+            key = option.get("key") if option.get("key") not in (None, "") else label
+            if label:
+                options.append({"key": key, "label": label, "value": option.get("value")})
+        else:
+            label = str(option or "").strip()
+            if label:
+                options.append({"key": label, "label": label})
+    return options
+
+
+def _choice_index(text: str) -> int | None:
+    if re.fullmatch(r"[1-9]\d?", text):
+        return int(text)
+    matched = re.fullmatch(r"第([一二三四五六七八九十]|\d{1,2})(?:个|项|种)?", text)
+    if not matched:
+        return None
+    token = matched.group(1)
+    if token.isdigit():
+        return int(token)
+    return _CHOICE_INDEX.get(token)
+
+
+def _selected_choice_option(utterance: str, pending, extra: dict | None = None) -> dict | None:
+    options = _pending_choice_options(pending)
+    if not options:
+        return None
+    option_id = ""
+    if isinstance(extra, dict):
+        raw_id = extra.get("choice_option")
+        if raw_id not in (None, ""):
+            option_id = str(raw_id)
+    if option_id:
+        matched = [option for option in options if str(option.get("key")) == option_id]
+        return matched[0] if len(matched) == 1 else None
+    text = "".join(str(utterance or "").split())
+    if not text:
+        return None
+    labeled = [option for option in options if text == "".join(str(option.get("label") or "").split())]
+    if len(labeled) == 1:
+        return labeled[0]
+    if len(labeled) > 1:
+        return None
+    index = _choice_index(text)
+    if index is not None and 1 <= index <= len(options):
+        return options[index - 1]
+    return None
+
+
+def _open_item_choices(item: dict, pending) -> list[dict]:
+    choices = [choice for choice in item.get("choices") or [] if isinstance(choice, dict)]
+    if choices:
+        return choices
+    return [
+        {"label": option.get("label"), "value": option.get("value") if option.get("value") not in (None, "") else option.get("key")}
+        for option in _pending_choice_options(pending)
+    ]
+
+
+def _locate_open_items(rows, utterance: str, pending) -> list[dict]:
+    text = analysis_instruction(utterance)
+    title = str((pending or {}).get("title") or "") if isinstance(pending, dict) else ""
+    locate = f"{text}\n{title}".strip()
+    named = [
+        item
+        for item in rows
+        if (isinstance(item.get("name"), str) and item["name"] and item["name"] in locate) or (_stable_ident(item) and _stable_ident(item) in locate)
+    ]
+    if len(named) == 1:
+        return named
+    waiting = [item for item in rows if item.get("missing")]
+    if not named and len(waiting) == 1:
+        return waiting
+    if not named and len(rows) == 1:
+        return rows
+    return []
+
+
+def resolve_choice_binding(rows, utterance: str, extra: dict | None) -> dict | None:
+    """把有效选择卡解析成唯一的组件、参数和选项值。对不上就返回空，不猜测。"""
+    from apps.operation_analysis.services.dashboard_proposal_service import _choose_required_options, _match_option_value
+
+    if analysis_reply_state(extra) != "valid":
+        return None
+    pending = extra.get("pending_question") if isinstance(extra, dict) else None
+    selected = _selected_choice_option(utterance, pending, extra)
+    if selected is None:
+        return {"ambiguous": True}
+    targets = _locate_open_items(rows, utterance, pending)
+    if len(targets) != 1:
+        return {"ambiguous": True}
+    target = targets[0]
+    missing = [name for name in target.get("missing") or [] if isinstance(name, str) and name]
+    question = ""
+    if isinstance(pending, dict):
+        question = f"{pending.get('title') or ''}\n{pending.get('question') or ''}"
+    if len(missing) > 1:
+        named_params = [name for name in missing if name in question or name in analysis_instruction(utterance)]
+        if len(named_params) != 1:
+            return {"ambiguous": True}
+        missing = named_params
+    if len(missing) != 1:
+        return {"ambiguous": True}
+    choices = _open_item_choices(target, pending)
+    value = None
+    if selected.get("value") not in (None, ""):
+        value = _match_option_value(selected.get("value"), choices)
+        if value in (None, ""):
+            value = selected.get("value")
+    if value in (None, "") and selected.get("key") not in (None, ""):
+        value = _match_option_value(selected.get("key"), choices)
+    if value in (None, ""):
+        options = _pending_choice_options(pending)
+        keys = [str(option.get("key")) for option in options]
+        selected_key = str(selected.get("key"))
+        if selected_key in keys:
+            index = keys.index(selected_key)
+            if index < len(choices) and str(choices[index].get("label") or "") == str(selected.get("label") or ""):
+                value = choices[index].get("value")
+    if value in (None, ""):
+        hits, _matched = _choose_required_options(choices, analysis_instruction(utterance), False)
+        if len(hits) == 1:
+            value = hits[0].get("value")
+    if value in (None, "") and selected.get("label"):
+        same_label = [choice for choice in choices if str(choice.get("label") or "") == str(selected.get("label") or "")]
+        if len(same_label) == 1:
+            value = same_label[0].get("value")
+    if value in (None, ""):
+        return {"ambiguous": True}
+    return {"widgetId": _stable_ident(target), "param": missing[0], "value": value, "ambiguous": False}
+
+
+def _bind_open_item_params(rows, utterance: str, extra: dict | None) -> list[dict]:
+    """选项答复只补能定位到的那个待补字段。显示名、卡片标题和复核文案不产生新需求。"""
+    resolved = resolve_choice_binding(rows, utterance, extra)
+    if not resolved or resolved.get("ambiguous") or not resolved.get("widgetId"):
+        return rows
+    bound = []
+    for item in rows:
+        row = dict(item)
+        if _stable_ident(row) == resolved["widgetId"]:
+            decisions = dict(row.get("decisions") or {})
+            decisions[resolved["param"]] = resolved["value"]
+            row["decisions"] = decisions
+        bound.append(row)
+    return bound
 
 
 def bind_open_item_decisions(open_items, utterance: str, extra: dict | None = None) -> list[dict]:
@@ -1184,24 +1406,67 @@ def bind_open_item_decisions(open_items, utterance: str, extra: dict | None = No
     if isinstance(pending, dict):
         title = str(pending.get("title") or "")
     source_ids = _explicit_source_ids(text)
-    if len(source_ids) != 1:
-        return rows
-    source_id = next(iter(source_ids))
-    locate = f"{text}\n{title}".strip()
-    named = [item for item in rows if isinstance(item.get("name"), str) and item["name"] and item["name"] in locate]
-    targets = named if len(named) == 1 else rows if len(rows) == 1 else []
-    if not targets:
-        return rows
-    target_ids = {_stable_ident(item) for item in targets}
-    bound = []
-    for item in rows:
-        row = dict(item)
-        if _stable_ident(row) in target_ids:
-            decisions = dict(row.get("decisions") or {})
-            decisions["dataSource"] = source_id
-            row["decisions"] = decisions
-        bound.append(row)
-    return bound
+    if len(source_ids) == 1:
+        source_id = next(iter(source_ids))
+        locate = f"{text}\n{title}".strip()
+        named = [item for item in rows if isinstance(item.get("name"), str) and item["name"] and item["name"] in locate]
+        targets = named if len(named) == 1 else rows if len(rows) == 1 else []
+        if targets:
+            target_ids = {_stable_ident(item) for item in targets}
+            bound = []
+            for item in rows:
+                row = dict(item)
+                if _stable_ident(row) in target_ids:
+                    decisions = dict(row.get("decisions") or {})
+                    decisions["dataSource"] = source_id
+                    row["decisions"] = decisions
+                bound.append(row)
+            rows = bound
+    return _bind_open_item_params(rows, utterance, extra)
+
+
+def apply_open_item_param_decisions(proposal: dict | None, open_items, surface: str) -> dict | None:
+    """把已确认的待补参数写回对应组件，仍交给现有参数校验。"""
+    if not isinstance(proposal, dict):
+        return proposal
+    key = "items" if surface == "screen" else "layout"
+    decisions_by_id = {}
+    for item in open_items or []:
+        if not isinstance(item, dict):
+            continue
+        ident = _stable_ident(item)
+        decisions = item.get("decisions") if isinstance(item.get("decisions"), dict) else {}
+        params = {name: value for name, value in decisions.items() if name != "dataSource" and value not in (None, "")}
+        if ident and params:
+            decisions_by_id[ident] = params
+    if not decisions_by_id:
+        return proposal
+    written = []
+    for item in proposal.get(key) or []:
+        if not isinstance(item, dict):
+            written.append(item)
+            continue
+        ident = _stable_ident(item)
+        params = decisions_by_id.get(ident)
+        if not params:
+            written.append(item)
+            continue
+        next_item = dict(item)
+        config = dict(next_item.get("valueConfig") or {}) if isinstance(next_item.get("valueConfig"), dict) else {}
+        current = list(config.get("dataSourceParams") or next_item.get("dataSourceParams") or [])
+        by_name = {entry.get("name"): dict(entry) for entry in current if isinstance(entry, dict) and entry.get("name")}
+        for name, value in params.items():
+            entry = by_name.get(name) or {"name": name}
+            entry["value"] = value
+            by_name[name] = entry
+        merged = list(by_name.values())
+        if config or next_item.get("valueConfig") is not None or surface != "screen":
+            config["dataSourceParams"] = merged
+            next_item["valueConfig"] = config
+        else:
+            next_item["dataSourceParams"] = merged
+        written.append(next_item)
+    return {**proposal, key: written}
 
 
 def open_item_source_conflicts(proposal: dict | None, open_items, surface: str) -> list[dict]:
@@ -1276,15 +1541,21 @@ def _chrome_item(item: dict) -> bool:
 
 def chrome_only_request(instruction: str, intent: str) -> bool:
     text = analysis_instruction(instruction)
+    positive = _positive_clause(text)
+    if _CHROME_EDIT_RE.search(positive) or (_CHROME_REQUEST_RE.search(positive) and _KEEP_CONTENT_RE.search(positive)):
+        return True
     if intent == "revise" and _CHROME_REQUEST_RE.search(text) and not _DATA_BUILD_RE.search(text):
         return True
-    if _CHROME_REQUEST_RE.search(text) and not _DATA_BUILD_RE.search(_positive_clause(text)):
+    if _CHROME_REQUEST_RE.search(text) and not _DATA_BUILD_RE.search(positive):
         return True
     return False
 
 
 def data_build_request(instruction: str, intent: str) -> bool:
-    if intent != "build":
+    """数据搭建看原话，不要求旧分类必须是 build。明确的标题、背景或装饰修改不算数据搭建。"""
+    if intent in {"read_only", "catalog", "add_datasource", "unsupported"}:
+        return False
+    if chrome_only_request(instruction, intent):
         return False
     text = _positive_clause(analysis_instruction(instruction))
     return bool(_DATA_BUILD_RE.search(text) or _DELIVERABLE_RE.search(text))
@@ -1302,7 +1573,9 @@ def delivery_worthwhile(instruction: str, intent: str, proposal: dict | None, su
     if changed_existing or new_business:
         return True
     extras = proposal or {}
-    has_chrome = bool(items) or any(key in extras for key in ("viewport", "decorations", "filters", "filterValues", "name", "description"))
+    has_chrome = bool(items) or any(
+        key in extras for key in ("viewport", "decorations", "filters", "filterValues", "name", "description", "otherConfig")
+    )
     if not has_chrome:
         return False
     if chrome_only_request(instruction, intent):

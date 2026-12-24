@@ -3,6 +3,11 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
 import { createCanvasWrites, presentAnalysisTurn } from '../analysisTurnNotice';
+import {
+  bumpAnalysisTurn,
+  createCanvasIdentity,
+  resetAnalysisTurnForTests,
+} from '../analysisWriteIdentity';
 
 const zh = JSON.parse(readFileSync(new URL('../../locales/zh.json', import.meta.url), 'utf8'));
 const en = JSON.parse(readFileSync(new URL('../../locales/en.json', import.meta.url), 'utf8'));
@@ -128,6 +133,41 @@ test('screen and dashboard pages do not toast a refused or locked write', () => 
   assert.match(screen, /message\.warning\(t\("dashboard\.aiTurnPartial"\)\)/);
   assert.match(dashboard, /message\.success\(t\('dashboard\.aiApplySuccess'\)\)/);
   assert.match(dashboard, /message\.warning\(t\('dashboard\.aiTurnPartial'\)\)/);
+});
+
+test('dashboard and screen accept identity before opening a write ticket', () => {
+  const screen = readFileSync(new URL('../../(pages)/view/screen/index.tsx', import.meta.url), 'utf8');
+  const dashboard = readFileSync(new URL('../../(pages)/view/dashBoard/index.tsx', import.meta.url), 'utf8');
+  const screenAccept = screen.indexOf('if (!canvasIdentityRef.current.accept(identity))');
+  const screenBegin = screen.indexOf('canvasWrites.begin(current.screenId, presentation.proposalId)');
+  const dashboardAccept = dashboard.indexOf('if (!canvasIdentityRef.current.accept(identity))');
+  const dashboardBegin = dashboard.indexOf('canvasWrites.begin(id, presentation.proposalId)');
+  assert.ok(screenAccept >= 0 && screenBegin > screenAccept);
+  assert.ok(dashboardAccept >= 0 && dashboardBegin > dashboardAccept);
+});
+
+test('a stale action during current write validation does not rewrite the current receipt', () => {
+  resetAnalysisTurnForTests();
+  const canvas = createCanvasIdentity();
+  canvas.armRevision();
+  const currentTurn = bumpAnalysisTurn();
+  const writes = createCanvasWrites();
+  const current = {
+    taskSeq: 1,
+    proposalId: 'flush-now',
+    requestTurn: currentTurn,
+    baseRevision: canvas.snapshot().canvasRevision,
+    sessionEpoch: canvas.snapshot().sessionEpoch,
+  };
+  assert.equal(canvas.accept(current), true);
+  const ticket = writes.begin('7', current.proposalId);
+  const stale = { ...current, proposalId: 'old-proposal', requestTurn: currentTurn - 1 };
+  if (canvas.accept(stale)) {
+    writes.begin('7', stale.proposalId).finish('refused');
+  }
+  assert.equal(ticket.isCurrent(), true);
+  ticket.finish('applied');
+  assert.deepEqual(writes.read('7'), { proposalId: 'flush-now', outcome: 'applied' });
 });
 
 test('an unsuccessful or unknown turn cannot trigger a canvas change', () => {

@@ -46,20 +46,33 @@ const widgetConfig = (item: Record<string, unknown>) => (
   isRecord(item.valueConfig) ? item.valueConfig : undefined
 );
 
-const mentionedIds = (proposal: { layout?: unknown; items?: unknown; groups?: unknown }) => {
-  const ids = new Set<string>();
+const proposalItems = (proposal: { layout?: unknown; items?: unknown; groups?: unknown }) => {
+  const items = new Map<string, Record<string, unknown>>();
   const take = (raw: unknown) => {
     if (!Array.isArray(raw)) return;
     raw.forEach((item) => {
       if (!isRecord(item)) return;
       const id = ident(item);
-      if (id) ids.add(id);
+      if (id) items.set(id, item);
     });
   };
   take(proposal.layout);
   take(proposal.items);
   take(proposal.groups);
-  return ids;
+  return items;
+};
+
+const mentionedIds = (proposal: { layout?: unknown; items?: unknown; groups?: unknown }) => (
+  new Set(proposalItems(proposal).keys())
+);
+
+const proposalWroteLayout = (
+  proposalById: Map<string, Record<string, unknown>>,
+  id: string,
+  key: string,
+) => {
+  const item = proposalById.get(id);
+  return Boolean(item && item[key] != null);
 };
 
 export const diffCanvasWrite = (input: {
@@ -80,6 +93,7 @@ export const diffCanvasWrite = (input: {
   afterDecorations?: unknown;
 }): CanvasFieldDiff[] => {
   const diffs: CanvasFieldDiff[] = [];
+  const proposalById = proposalItems(input.proposal);
   const mentioned = mentionedIds(input.proposal);
   const beforeById = new Map(
     input.beforeNodes.flatMap((item) => {
@@ -112,8 +126,9 @@ export const diffCanvasWrite = (input: {
     keys.forEach((key) => {
       if (key === 'valueConfig') return;
       if (same(before[key], after[key])) return;
-      const created = !mentioned.has(id);
-      const kind = created ? 'spill' : (DERIVED_WIDGET_KEYS.has(key) && !mentioned.has(id) ? 'derived' : 'submitted');
+      const mentionedNode = mentioned.has(id);
+      const derivedLayout = DERIVED_WIDGET_KEYS.has(key) && !proposalWroteLayout(proposalById, id, key);
+      const kind = derivedLayout ? 'derived' : (mentionedNode ? 'submitted' : 'spill');
       if ((key === 'textStyle' || key === 'shapeStyle') && (isRecord(before[key]) || isRecord(after[key]))) {
         const beforeStyle = isRecord(before[key]) ? before[key] : {};
         const afterStyle = isRecord(after[key]) ? after[key] : {};

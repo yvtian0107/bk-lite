@@ -659,7 +659,7 @@ def _grant_created_item(item, ident, grant, canvas, surface, next_items, strippe
     next_items.append(created)
 
 
-def authorize_open_item_creates(grant: dict, open_items, canvas: dict | None, surface: str) -> dict:
+def authorize_open_item_creates(grant: dict, open_items, canvas: dict | None, surface: str, continuation: bool = False) -> dict:
     """续接时只给尚未上屏的未完成组件开放创建，其它编号不能借用这份权限。"""
     stored = {_ident(item) for item in canvas_objects(canvas, surface)}
     pending = []
@@ -670,7 +670,10 @@ def authorize_open_item_creates(grant: dict, open_items, canvas: dict | None, su
         if ident and ident not in stored and item.get("created") is not True and item.get("awaitingApply") is not True:
             pending.append(item)
     if not pending:
-        return grant
+        if not continuation:
+            return grant
+        grants = [{**item, "create": False} if item.get("create") else item for item in grant.get("grants") or []]
+        return {**grant, "grants": grants}
     allowed = {_ident(item) for item in pending}
     grants = []
     seen = set()
@@ -698,12 +701,16 @@ def authorize_open_item_creates(grant: dict, open_items, canvas: dict | None, su
     for item in pending:
         ident = _ident(item)
         decisions = item.get("decisions") if isinstance(item.get("decisions"), dict) else {}
-        source = decisions.get("dataSource")
-        if source in (None, ""):
-            continue
         current = dict(values.get(ident) or {})
-        current["dataSource"] = source
-        values[ident] = current
+        source = decisions.get("dataSource")
+        if source not in (None, ""):
+            current["dataSource"] = source
+        for name, value in decisions.items():
+            if name == "dataSource" or value in (None, ""):
+                continue
+            current[name] = value
+        if current:
+            values[ident] = current
     return {**grant, "grants": grants, "values": values}
 
 
@@ -789,8 +796,54 @@ def _grant_existing_item(item, ident, current, grant, canvas, surface, stripped)
     return written if changed else None
 
 
-def _grant_groups(groups_in, grant, canvas, surface, utterance, stripped) -> list:
+def _stored_groups(canvas: dict | None) -> dict[str, dict]:
+    found = {}
+    if not isinstance(canvas, dict):
+        return found
+    for item in list(canvas.get("groups") or []):
+        if isinstance(item, dict) and _ident(item):
+            found[_ident(item)] = item
+    for item in list(canvas.get("widgets") or []) + list(canvas.get("items") or []):
+        if isinstance(item, dict) and _ident(item) and (item.get("itemType") == "group" or item.get("type") == "group"):
+            found.setdefault(_ident(item), item)
+    return found
+
+
+def _canvas_group_ids(canvas: dict | None) -> set[str]:
+    return set(_stored_groups(canvas))
+
+
+def _grant_allows_widget_create(grant: dict | None) -> bool:
+    return any(isinstance(item, dict) and item.get("create") is True and item.get("target") == "*" for item in (grant or {}).get("grants") or [])
+
+
+def _grant_new_group(item, ident, grant, canvas, surface, stripped, allow_build_groups) -> dict:
+    written = {"i": ident} if ident else {}
+    name = item.get("name")
+    if isinstance(name, str) and name.strip():
+        written["name"] = name
+    current = {"i": ident, "itemType": "group", **written}
+    entry = _grant_for(grant, ident or "*", canvas, surface, existing=False)
+    if not entry:
+        entry = _grant_for(grant, "*", canvas, surface, existing=False)
+    for field, value in item.items():
+        if field in {"i", "id", "name", "removed"}:
+            continue
+        if allow_build_groups or _allows(entry, field, current=current, surface=surface):
+            written[field] = value
+            continue
+        stripped.append({"i": ident, "field": field})
+    return written
+
+
+def _grant_groups(groups_in, grant, canvas, surface, utterance, stripped, layout) -> list:
     groups = []
+    stored_groups = _stored_groups(canvas)
+    stored = set(stored_groups)
+    referenced = {
+        item.get("groupId") for item in layout or [] if isinstance(item, dict) and isinstance(item.get("groupId"), str) and item.get("groupId")
+    }
+    allow_build_groups = _grant_allows_widget_create(grant)
     for item in groups_in:
         if not isinstance(item, dict):
             continue
@@ -806,8 +859,47 @@ def _grant_groups(groups_in, grant, canvas, surface, utterance, stripped) -> lis
             ):
                 stripped.append({"i": ident, "field": "removed"})
                 continue
+            groups.append(item)
+            continue
+        if ident and ident in stored:
+            if _excluded(grant, ident, canvas, surface):
+                stripped.append({"i": ident, "field": "exclude"})
+                continue
+            written = _grant_existing_item(item, ident, stored_groups[ident], grant, canvas, surface, stripped)
+            if written is not None:
+                groups.append(written)
+            continue
+        if ident and ident not in stored and not allow_build_groups and ident not in referenced:
+            stripped.append({"i": ident, "field": "created"})
+            continue
+        if ident and ident not in stored:
+            groups.append(_grant_new_group(item, ident, grant, canvas, surface, stripped, allow_build_groups))
+            continue
         groups.append(item)
     return groups
+
+
+def _drop_dangling_group_ids(layout, groups, canvas, stripped) -> list:
+    allowed = _canvas_group_ids(canvas)
+    for item in groups or []:
+        if isinstance(item, dict) and item.get("removed") is not True and _ident(item):
+            allowed.add(_ident(item))
+        elif isinstance(item, dict) and item.get("removed") is True and _ident(item):
+            allowed.discard(_ident(item))
+    next_layout = []
+    for item in layout or []:
+        if not isinstance(item, dict):
+            continue
+        group_id = item.get("groupId")
+        if isinstance(group_id, str) and group_id and group_id not in allowed:
+            written = dict(item)
+            written.pop("groupId", None)
+            stripped.append({"i": _ident(item), "field": "groupId"})
+            if any(key not in {"i", "id"} for key in written):
+                next_layout.append(written)
+            continue
+        next_layout.append(item)
+    return next_layout
 
 
 def _canvas_grant_allows_top(grant, top, canvas, surface) -> bool:
@@ -879,7 +971,10 @@ def apply_write_grant(
     result.pop("grant", None)
     result[key] = next_items
     if surface != "screen" and isinstance(proposal.get("groups"), list):
-        result["groups"] = _grant_groups(proposal["groups"], grant, canvas, surface, utterance, stripped)
+        result["groups"] = _grant_groups(proposal["groups"], grant, canvas, surface, utterance, stripped, result[key])
+        result[key] = _drop_dangling_group_ids(result[key], result["groups"], canvas, stripped)
+    elif surface != "screen":
+        result[key] = _drop_dangling_group_ids(result[key], [], canvas, stripped)
     _grant_top_fields(result, proposal, grant, canvas, surface, stripped)
     result["_stripped"] = stripped
     return result
@@ -1090,7 +1185,8 @@ def grant_prompt(utterance: str, canvas: dict | None, surface: str, pending: lis
         "根据用户原话和当前画布对象，给出本轮允许的操作授权。不要假设即将提交的方案，也不要读取方案。\n"
         "只输出 JSON，字段为 grants、exclude、keep、values、requirements。\n"
         'grants 每项含 target（组件编号）、fields（允许改的字段，全部可写时用 ["*"]）、'
-        '新建时 create 为 true，删除时 delete 为 true。新建组件时 target 写 "*"。\n'
+        '新建时 create 为 true，删除时 delete 为 true。新建组件时 target 写 "*"。'
+        "用户要求给组件分组时，授权这些组件的 groupId。完成归属所需的分组随这次操作一起成立，不要把分组写成组件创建。\n"
         'exclude 是不能改任何属性的对象编号。keep 是不能删除但仍可改已授权属性的对象编号。values 按对象编号书写，例如 {"cpu": {"h": 20}} 或 {"cpu": {"h": {"compare": "gt"}}}。'
         "普通组件配置写 valueConfig.autoScroll、valueConfig.displayLimit 这类路径，查询参数写 dataSourceParams.limit。"
         "简写 autoScroll、limit 仍可核对；同一名称既是组件配置又是查询参数时必须写完整路径。\n"

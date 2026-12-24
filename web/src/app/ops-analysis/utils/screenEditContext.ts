@@ -79,6 +79,9 @@ export const screenContextSections = (input: ScreenEditSnapshotInput): AiContext
       kind: isScreenWidgetItem(item) ? 'widget' : item.kind,
       name: itemName(item),
     };
+    for (const key of ['x', 'y', 'w', 'h'] as const) {
+      if (typeof item[key] === 'number' && Number.isFinite(item[key])) entry[key] = item[key];
+    }
     if (isScreenWidgetItem(item)) {
       entry.chartType = item.chartType;
       const dataSource = item.valueConfig?.dataSource;

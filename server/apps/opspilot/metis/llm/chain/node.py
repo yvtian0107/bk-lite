@@ -952,11 +952,8 @@ def canvas_delivery_notice(messages) -> str:
         if isinstance(label, str) and label and label not in skipped:
             skipped.append(label)
     notice = _CANVAS_DELIVERED_NOTICE
-    delivered_count = sum(1 for item in items or [] if isinstance(item, dict) and item.get("removed") is not True)
-    if delivered_count:
-        notice += f"这次实际送出 {delivered_count} 个组件。"
     if names:
-        notice += "这次实际送出的组件是：" + "、".join(names) + "。"
+        notice += "这次交给页面的组件是：" + "、".join(names) + "。"
     if skipped:
         notice += "未送出的项：" + "、".join(skipped) + "。"
     notice += "检索到的数据源不等于已经配置的组件。"

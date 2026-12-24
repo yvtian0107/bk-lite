@@ -1227,8 +1227,11 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
         });
         if (!action) return;
         const identity = canvasIdentityRef.current.readIdentity(action as unknown as Record<string, unknown>);
+        if (!canvasIdentityRef.current.accept(identity)) {
+          return;
+        }
         const write = canvasWrites.begin(id, presentation.proposalId);
-        if (!presentation.write || !current.ready || !canvasIdentityRef.current.accept(identity)) {
+        if (!presentation.write || !current.ready) {
           write.finish('refused');
           return;
         }
@@ -1298,7 +1301,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
             incomingSkips,
             current.layout,
             action.proposal,
-          );
+          ).filter((skip) => proposalSkipMessageParts(skip).length > 0);
           skips.forEach((skip) => {
             const text = proposalSkipMessageParts(skip).map((part) => t(part.key, undefined, part.values)).join('');
             if (text) message.warning(text);

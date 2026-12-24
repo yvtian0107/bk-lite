@@ -130,6 +130,22 @@ def test_relative_growth_accepts_a_larger_numeric_height():
     assert written["layout"] == [{"i": "cpu", "h": "12"}]
 
 
+def test_relative_growth_needs_the_current_height_baseline():
+    relative = grant(grants=[{"target": "cpu", "fields": ["h"]}], values={"cpu": {"h": {"compare": "gt"}}})
+    proposal = {"schemaVersion": "1.0", "layout": [{"i": "cpu", "h": 12}]}
+    missing = apply(proposal, relative, "把这个组件再大一点", canvas={"widgets": [{"i": "cpu", "name": "CPU"}]})
+    kept = apply(proposal, relative, "把这个组件再大一点", canvas={"widgets": [{"i": "cpu", "name": "CPU", "h": 8}]})
+    smaller = apply(
+        {"schemaVersion": "1.0", "layout": [{"i": "cpu", "h": 4}]},
+        relative,
+        "把这个组件再大一点",
+        canvas={"widgets": [{"i": "cpu", "name": "CPU", "h": 8}]},
+    )
+    assert missing["layout"] == []
+    assert kept["layout"] == [{"i": "cpu", "h": 12}]
+    assert smaller["layout"] == []
+
+
 def test_explicit_keep_blocks_delete_even_when_grant_and_proposal_both_delete():
     written = apply(
         {"schemaVersion": "1.0", "layout": [{"i": "cpu", "removed": True}, {"i": "mem", "valueConfig": {"color": "blue"}}]},

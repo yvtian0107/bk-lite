@@ -344,3 +344,61 @@ def test_coverage_timeout_does_not_veto_legal_widgets(monkeypatch):
     assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
     assert result["data"]["turn"]["review"] == "unchecked"
     assert result["data"]["turn"]["requirementReview"]["complete"] is False
+
+
+def test_topn_multivalue_and_table_bindings_are_query_widgets():
+    grant = {
+        "grants": [{"target": "*", "fields": ["*"], "create": True}],
+        "requirements": [{"text": "展示 CPU 排行"}],
+    }
+    topn = {"i": "t", "name": "CPU排行", "valueConfig": {"chartType": "topN", "dataSource": 24, "topNLabelField": "host", "topNValueField": "cpu"}}
+    multi = {
+        "i": "m",
+        "name": "分类实例",
+        "valueConfig": {"chartType": "multiValue", "dataSource": 193, "multiValueLabelField": "model_name", "multiValueValueField": "instance_count"},
+    }
+    table = {"i": "tb", "name": "明细", "valueConfig": {"chartType": "table", "dataSource": 193, "tableConfig": {"columns": [{"key": "model_name"}]}}}
+    for widget in (topn, multi, table):
+        review = review_analysis_requirements("展示 CPU 排行", grant=grant, candidate=[widget])
+        assert review["missing"] == []
+        assert review["repairableMissing"] == []
+        assert review["unknown"]
+        assert review["complete"] is False
+
+
+def test_legal_topn_is_delivered_when_requirement_text_contains_display(monkeypatch):
+    from django.test import override_settings
+
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    widgets = [
+        {"i": "rank", "name": "CPU排行", "valueConfig": {"chartType": "topN", "dataSource": 24, "topNLabelField": "host", "topNValueField": "cpu"}}
+    ]
+    grant = {
+        "grants": [{"target": "*", "fields": ["*"], "create": True}],
+        "exclude": [],
+        "values": {},
+        "requirements": [{"text": "展示 CPU 排行"}],
+    }
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc",
+        lambda method, **kwargs: {"ok": True, "proposal": {"schemaVersion": "1.0", "layout": widgets}, "origins": []},
+    )
+    canvas = {"dashboardId": "7", "mode": "edit", "widgets": [], "canvasRevision": 1, "sessionEpoch": "e1", "requestTurn": 1}
+    config = {
+        "configurable": {
+            "conversation_key": "conv-topn-deliver",
+            "caller_identity": {"username": "alice", "domain": "default", "team_id": 7, "include_children": False},
+            "user_message": "展示 CPU 排行",
+            "extra_config": {"dashboard_canvas": canvas},
+            "analysis_write_grant": grant,
+            "_analysis_request_token": "req-topn-deliver",
+        }
+    }
+    locmem = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "analysis-topn-deliver"}}
+    with override_settings(CACHES=locmem):
+        result = prepare_dashboard_proposal.func({"schemaVersion": "1.0", "layout": widgets}, "current", config)
+    assert result["success"] is True, result
+    assert result["data"]["pageAction"]["name"] == "dashboard_config_apply"
+    assert result["data"]["turn"]["requirementReview"]["repairableMissing"] == []
+    assert result["data"]["turn"]["requirementReview"]["complete"] is False

@@ -165,7 +165,9 @@ def test_partial_delivery_keeps_unfinished_widget_identities(monkeypatch):
     ids = {item["id"] for item in delivered["data"]["pageAction"]["value"]["proposal"]["items"]}
     assert "draft-2" not in ids and "draft-7" not in ids
     open_ids = {item.get("i"): item for item in _open_items(record)}
-    assert set(open_ids) == {"draft-2", "draft-7"}
+    assert {"draft-2", "draft-7"} <= set(open_ids)
+    assert ids <= set(open_ids)
+    assert all(open_ids[ident].get("awaitingApply") is True for ident in ids)
     assert open_ids["draft-2"]["name"] == "模型实例规模"
     assert open_ids["draft-2"]["created"] is False
     assert open_ids["draft-2"]["reason"] == "param-required"

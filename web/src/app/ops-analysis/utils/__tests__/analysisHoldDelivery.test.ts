@@ -11,6 +11,7 @@ import {
 import { restoreCanvasByGrant } from '../canvasWriteGrant';
 import { diffCanvasWrite } from '../canvasWriteDiff';
 import { claimToolCall, readDashboardApplyAction } from '../dashboardToolResult';
+import { proposalSkipMessageParts } from '../proposalSkipNotice';
 import { buildWidgetRequestParams } from '../widgetDataTransform';
 
 const allocateId = (preferred: string | undefined, used: Set<string>) => (
@@ -79,6 +80,8 @@ test('a flushed prepare result parses, merges once, and records one write', () =
   });
   assert.equal(applied.ok, true);
   if (!applied.ok) return;
+  assert.deepEqual(proposalSkipMessageParts({ i: 'e', reason: 'param-required' }), []);
+  assert.deepEqual(applied.layout.map((item) => item.i), ['a', 'b', 'c']);
   const diffs = diffCanvasWrite({ beforeNodes: [], afterNodes: applied.layout, proposal: action.proposal });
   const restored = restoreCanvasByGrant({
     beforeNodes: [],
@@ -117,4 +120,43 @@ test('a user edit during async validation refuses the flushed write', () => {
   assert.equal(canvas.accept(identity), true);
   canvas.bumpRevision();
   assert.equal(canvas.accept(identity), false);
+});
+
+test('a current flush result is recognized and a stale historical action is refused', () => {
+  resetAnalysisTurnForTests();
+  const canvas = createCanvasIdentity();
+  canvas.armRevision();
+  const currentTurn = bumpAnalysisTurn();
+  const content = JSON.stringify({
+    ...flushed,
+    data: {
+      ...flushed.data,
+      pageAction: {
+        ...flushed.data.pageAction,
+        value: {
+          ...flushed.data.pageAction.value,
+          requestTurn: currentTurn,
+          proposalId: 'flush-now',
+        },
+      },
+      turn: { ...flushed.data.turn, proposalId: 'flush-now' },
+    },
+  });
+  const presentation = presentAnalysisTurn(content, { locked: false, surface: 'dashboard' });
+  const action = readDashboardApplyAction(content);
+  assert.equal(presentation.write, true);
+  assert.ok(action);
+  const current = {
+    ...canvas.readIdentity(action as unknown as Record<string, unknown>),
+    sessionEpoch: canvas.snapshot().sessionEpoch,
+    baseRevision: canvas.snapshot().canvasRevision,
+    requestTurn: currentTurn,
+  };
+  assert.equal(canvas.accept(current), true);
+  const seen = new Set<string>();
+  assert.equal(claimToolCall(seen, 'analysis-flush-now'), true);
+  assert.equal(claimToolCall(seen, 'analysis-flush-now'), false);
+  canvas.markApplied(current);
+  const stale = { ...current, proposalId: 'old-proposal', requestTurn: currentTurn - 1 };
+  assert.equal(canvas.accept(stale), false);
 });
