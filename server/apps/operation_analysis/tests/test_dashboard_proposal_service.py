@@ -4413,9 +4413,10 @@ def test_short_list_keeps_saved_datasource_and_param_values():
     }
     from_snapshot = dashboard_canvas_targets({"sections": [{"id": "dashboard-edit-state", "content": json.dumps(snapshot, ensure_ascii=False)}]})
     widget = from_snapshot["widgets"][0]
+    assert widget["chartType"] == "bar"
     assert widget["dataSource"] == 178
     assert widget["params"] == [
-        {"name": "time_field", "value": "created_at"},
+        {"name": "time_field", "value": "created_at", "alias_name": "时间字段"},
         {"name": "time_range", "value": 10080},
     ]
     assert "selectedFields" not in widget
@@ -4583,16 +4584,21 @@ def test_saved_params_apply_after_the_widget_name_is_retargeted():
     assert values["group_by"] == "status"
 
 
-def test_omitted_datasource_stays_missing_even_when_the_card_has_one():
-    canvas = _canvas_from_short_list([_saved_alarm_widget(params=_saved_alarm_params())])
+def test_omitted_datasource_inherits_the_current_card_and_writes_only_the_submission():
+    saved = _saved_alarm_widget(params=_saved_alarm_params())
+    saved["chartType"] = "bar"
+    canvas = _canvas_from_short_list([saved])
     prepared = prepare_dashboard_proposal(
         _group_status_proposal(data_source=None),
         [_alarm_distribution_brief()],
         utterance="把分组改成状态",
         canvas=canvas,
     )
-    assert prepared["ok"] is False
-    assert any(item.get("reason") == "datasource_not_found" for item in prepared["pending"])
+    assert prepared["ok"] is True, prepared
+    config = prepared["proposal"]["layout"][0]["valueConfig"]
+    assert "dataSource" not in config
+    assert {item["name"]: item.get("value") for item in config["dataSourceParams"]} == {"group_by": "status"}
+    assert not any(item.get("reason") == "required_param" for item in prepared.get("pending") or [])
 
 
 def test_chart_type_change_keeps_saved_params_for_the_same_datasource():

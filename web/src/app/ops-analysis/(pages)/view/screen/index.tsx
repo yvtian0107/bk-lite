@@ -22,9 +22,12 @@ import { useAiPageContext } from "@/components/ai-page-context";
 import { registerToolResultHandler } from "@/components/ai-tool-results/registry";
 import { claimToolCall } from "@/app/ops-analysis/utils/dashboardToolResult";
 import { screenContextSections } from "@/app/ops-analysis/utils/screenEditContext";
+import { proposalTargetsScreen } from "@/app/ops-analysis/utils/applyScreenProposal";
 import { acceptScreenAiWrite } from "@/app/ops-analysis/utils/screenAiWrite";
+import { diffScreenWrite } from "@/app/ops-analysis/utils/screenWriteDiff";
 import { SCREEN_APPLY_TOOL, readScreenApplyAction } from "@/app/ops-analysis/utils/screenToolResult";
 import { proposalSkipMessageParts } from "@/app/ops-analysis/utils/proposalSkipNotice";
+import { createCanvasWrites, presentAnalysisTurn } from "@/app/ops-analysis/utils/analysisTurnNotice";
 import { useScreenApi } from "@/app/ops-analysis/api/screen";
 import { readPlaybackInitialDetail, usePlaybackInitialDetail } from "@/app/ops-analysis/context/playbackInitialDetail";
 import { useDirectoryApi } from "@/app/ops-analysis/api";
@@ -1174,19 +1177,32 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
     dataSources,
   };
   const appliedScreenToolCallsRef = useRef(new Set<string>());
+  const [canvasWrites] = useState(createCanvasWrites);
+  useLayoutEffect(() => canvasWrites.clear, [canvasWrites, selectedScreen?.data_id, selectedOrganizationId]);
 
   useEffect(() => {
-    if (shareMode || playbackMode) return undefined;
     return registerToolResultHandler(SCREEN_APPLY_TOOL, (result) => {
       if (!claimToolCall(appliedScreenToolCallsRef.current, result.toolCallId)) return;
       const current = screenAiRef.current;
-      if (current.shareMode || current.playbackMode) return;
+      const locked = Boolean(current.shareMode || current.playbackMode);
+      const presentation = presentAnalysisTurn(result.content, { locked, surface: "screen" });
       const action = readScreenApplyAction(result.content);
+      const stamped = action?.screenId ?? action?.proposal.screenId ?? "current";
+      if (action && (!proposalTargetsScreen(stamped, current.screenId)
+        || (presentation.proposalId && stamped === "current")
+        || (action.proposal.screenId != null && !proposalTargetsScreen(action.proposal.screenId, current.screenId)))) {
+        return;
+      }
+      presentation.messages.forEach((item) => {
+        const text = t(item.key);
+        if (text) message.warning(text);
+      });
       if (!action) return;
-      const stamped = action.proposal.screenId
-        ?? (typeof action.screenId === "string" || typeof action.screenId === "number"
-          ? action.screenId
-          : "current");
+      const write = canvasWrites.begin(current.screenId, presentation.proposalId);
+      if (!presentation.write || loading) {
+        write.finish("refused");
+        return;
+      }
       const accepted = acceptScreenAiWrite({
         shareMode: current.shareMode,
         playbackMode: current.playbackMode,
@@ -1203,17 +1219,22 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         dataSources: current.dataSources,
       });
       const skips = [...(action.skips || []), ...(accepted.ok ? accepted.skips : [])];
+      if (accepted.ok === false) {
+        write.finish("refused");
+        return;
+      }
       skips.forEach((skip) => {
         const text = proposalSkipMessageParts(skip).map((part) => t(part.key, undefined, part.values)).join("");
         if (text) message.warning(text);
       });
-      if (accepted.ok === false) {
-        if (accepted.reason === "locked") message.warning(t("opsAnalysis.screen.aiApplyLocked"));
-        else if (accepted.reason === "target") message.warning(t("opsAnalysis.screen.aiApplyTarget"));
-        else message.warning(t("opsAnalysis.screen.aiApplyRejected"));
+      const beforeItems = (current.editMode ? current.draftViewSets : current.viewSets).items;
+      const afterItems = accepted.changed ? accepted.session.document.viewSets.items : beforeItems;
+      const corrections = diffScreenWrite(action.proposal, beforeItems, afterItems);
+      if (!accepted.changed) {
+        write.finish(corrections.length ? "partial" : "noop", corrections);
+        message.info(t("dashboard.aiTurnNoChange"));
         return;
       }
-      if (!accepted.changed) return;
       if (accepted.startedEdit) {
         setEditQuerySnapshot({
           definitions: current.filters,
@@ -1232,9 +1253,20 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         queryState.setFilterValues(accepted.filterValues);
         queryState.setAppliedFilterValues(accepted.filterValues);
       }
-      message.success(t("opsAnalysis.screen.aiApplySuccess"));
+      screenAiRef.current = {
+        ...current,
+        editMode: true,
+        draftViewSets: accepted.session.document.viewSets,
+        filters: accepted.session.document.filters,
+        filterValues: accepted.filterValues ?? current.filterValues,
+      };
+      write.finish(skips.length || corrections.length ? "partial" : "applied", corrections);
+      if (skips.length) message.warning(t("dashboard.aiTurnPartial"));
+      else message.success(t("opsAnalysis.screen.aiApplySuccess"));
     });
   }, [
+    canvasWrites,
+    loading,
     playbackMode,
     queryState.setAppliedFilterValues,
     queryState.setFilterValues,
@@ -1244,17 +1276,20 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
   ]);
 
   useAiPageContext(() => {
-    if (shareMode || playbackMode || selectedScreen?.data_id == null) {
+    if (selectedScreen?.data_id == null) {
       return { sections: [] };
     }
+    const mode = shareMode ? "share" : playbackMode ? "playback" : editMode ? "edit" : "view";
     return {
       app: "ops-analysis",
       sections: screenContextSections({
         screenId: selectedScreen.data_id,
+        lastWrite: canvasWrites.read(selectedScreen.data_id),
         name: selectedScreen.name,
-        mode: editMode ? "edit" : "view",
+        mode,
         viewSets: activeViewSets,
         filterValues: queryState.filterValues,
+        selectedItemId,
       }),
     };
   }, [
@@ -1262,6 +1297,7 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
     editMode,
     playbackMode,
     queryState.filterValues,
+    selectedItemId,
     selectedScreen?.data_id,
     selectedScreen?.name,
     shareMode,

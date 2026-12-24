@@ -170,9 +170,10 @@ test('canvas targets keep each card datasource and saved param values', () => {
     widgets: [{
       i: 'alarm-saved',
       name: '告警中心分布',
+      chartType: 'bar',
       dataSource: 178,
       params: [
-        { name: 'time_field', value: 'created_at' },
+        { name: 'time_field', value: 'created_at', alias_name: '时间字段' },
         { name: 'time_range', value: 10080 },
       ],
       sources: [
@@ -217,9 +218,15 @@ test('canvas targets stay a short id list when the full snapshot is too long to 
   assert.ok(targets.priority! > full.priority!);
   assert.ok(targets.content.length < 500);
   assert.deepEqual(JSON.parse(targets.content), {
-    widgets: [{ i: 'mc-instance-status', name: '监控实例启用与停用分布', dataSource: 1 }],
+    widgets: [{ i: 'mc-instance-status', name: '监控实例启用与停用分布', chartType: 'pie', dataSource: 1 }],
     groups: [{ i: 'group-1', name: '图表' }],
   });
   assert.equal(targets.content.includes('selectedFields'), false);
   assert.equal(full.content.startsWith('{'), false);
+});
+
+test('compact dashboard targets identify the canvas and the actual page outcome', () => {
+  const lastWrite = { proposalId: 'req-1', outcome: 'noop' as const };
+  const targets = buildDashboardCanvasTargetsSection([], 'edit', 7, lastWrite);
+  assert.deepEqual(JSON.parse(targets.content), { dashboardId: 7, widgets: [], groups: [], lastWrite });
 });
