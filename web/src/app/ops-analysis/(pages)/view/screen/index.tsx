@@ -1205,10 +1205,6 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         || (action.proposal.screenId != null && !proposalTargetsScreen(action.proposal.screenId, current.screenId)))) {
         return;
       }
-      presentation.messages.forEach((item) => {
-        const text = t(item.key);
-        if (text) message.warning(text);
-      });
       if (!action) return;
       const identity = canvasIdentityRef.current.readIdentity(action as unknown as Record<string, unknown>);
       if (!canvasIdentityRef.current.accept(identity)) {
@@ -1240,10 +1236,6 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         write.finish("refused");
         return;
       }
-      skips.forEach((skip) => {
-        const text = proposalSkipMessageParts(skip).map((part) => t(part.key, undefined, part.values)).join("");
-        if (text) message.warning(text);
-      });
       const beforeItems = (current.editMode ? current.draftViewSets : current.viewSets).items;
       const afterItems = accepted.changed ? accepted.session.document.viewSets.items : beforeItems;
       const corrections = diffScreenWrite(action.proposal, beforeItems, afterItems);
@@ -1342,8 +1334,7 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         corrections,
         changedAppliedIds(beforeItems, grantedItems),
       );
-      if (skips.length) message.warning(t("dashboard.aiTurnPartial"));
-      else message.success(t("opsAnalysis.screen.aiApplySuccess"));
+      if (!skips.length) message.success(t("opsAnalysis.screen.aiApplySuccess"));
     });
   }, [
     canvasWrites,

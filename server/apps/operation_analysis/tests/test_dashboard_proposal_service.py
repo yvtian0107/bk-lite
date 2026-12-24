@@ -3134,6 +3134,65 @@ def test_group_id_follows_a_group_retargeted_onto_the_canvas():
     assert not any(item.get("reason") == "group-unmatched" for item in prepared.get("skipped") or [])
 
 
+def test_new_groups_written_inside_layout_are_lifted():
+    canvas = {
+        "dashboardId": "109",
+        "widgets": [
+            {"i": "draft-1", "name": "CMDB 模型概览｜采集任务状态", "chartType": "single", "dataSource": 25, "h": 10, "groupId": "group-cmdb-overview"},
+            {"i": "draft-2", "name": "CMDB 模型实例数 TopN", "chartType": "topN", "dataSource": 24, "h": 10, "groupId": "group-cmdb-overview"},
+            {"i": "draft-3", "name": "CMDB 模型实例变更趋势", "chartType": "line", "dataSource": 23, "h": 10, "groupId": "group-cmdb-overview"},
+        ],
+        "groups": [{"i": "group-cmdb-overview", "name": "CMDB 模型概览"}],
+    }
+    prepared = prepare_dashboard_proposal(
+        {
+            "schemaVersion": "1.0",
+            "layout": [
+                {"i": "draft-1", "groupId": "group-task-status"},
+                {"i": "draft-2", "groupId": "group-model-topn"},
+                {"i": "draft-3", "groupId": "group-change-trend"},
+                {"i": "group-task-status", "itemType": "group", "name": "采集任务状态"},
+                {"i": "group-model-topn", "itemType": "group", "name": "模型实例排行"},
+                {"i": "group-change-trend", "itemType": "group", "name": "变更趋势"},
+                {"i": "group-cmdb-overview", "removed": True},
+            ],
+        },
+        [],
+        utterance="把它们分成3个不一样的分组吧",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True, prepared
+    groups = {item["i"]: item for item in prepared["proposal"]["groups"]}
+    assert groups["group-task-status"]["name"] == "采集任务状态"
+    assert groups["group-model-topn"]["name"] == "模型实例排行"
+    assert groups["group-change-trend"]["name"] == "变更趋势"
+    membership = {item["i"]: item.get("groupId") for item in prepared["proposal"]["layout"] if item.get("removed") is not True}
+    assert membership == {
+        "draft-1": "group-task-status",
+        "draft-2": "group-model-topn",
+        "draft-3": "group-change-trend",
+    }
+
+
+def test_existing_group_renamed_from_layout_item_still_prepares():
+    canvas = {
+        "dashboardId": "109",
+        "widgets": [
+            {"i": "draft-1", "name": "采集任务状态", "chartType": "single", "dataSource": 25, "h": 10, "groupId": "group-cmdb-overview"},
+        ],
+        "groups": [{"i": "group-cmdb-overview", "name": "CMDB 模型概览"}],
+    }
+    prepared = prepare_dashboard_proposal(
+        {"schemaVersion": "1.0", "layout": [{"i": "group-cmdb-overview", "itemType": "group", "name": "概览"}]},
+        [],
+        utterance="把分组改名为概览",
+        canvas=canvas,
+    )
+    assert prepared["ok"] is True, prepared
+    assert prepared["proposal"]["groups"][0]["i"] == "group-cmdb-overview"
+    assert prepared["proposal"]["groups"][0]["name"] == "概览"
+
+
 def test_new_groups_without_members_are_still_applied():
     """只新建分组、没有组件入组时，不因此拒绝整份方案。"""
     prepared = prepare_dashboard_proposal(

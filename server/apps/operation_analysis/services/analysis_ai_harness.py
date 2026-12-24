@@ -1813,6 +1813,25 @@ def prior_turn_text(record: dict | None, *, canvas: dict | None = None, surface:
     return "上一轮结构化结果：\n" + json.dumps(public_analysis_value(record), ensure_ascii=False)
 
 
+_DASHBOARD_ID_KEYS = ("dashboard_id", "dashboardId")
+
+
+def drop_echoed_dashboard_id(proposal: dict, target) -> str | None:
+    """当前盘编号写进 proposal 时拿掉。指向另一张盘时保留原值并拒绝。"""
+    if not isinstance(proposal, dict) or target in (None, ""):
+        return None
+    present = [key for key in _DASHBOARD_ID_KEYS if key in proposal]
+    if not present:
+        return None
+    accepted = {"current", str(target), f"dashboard_{target}"}
+    for key in present:
+        if str(proposal.get(key) if proposal.get(key) is not None else "") not in accepted:
+            return "dashboard_target"
+    for key in present:
+        proposal.pop(key, None)
+    return None
+
+
 def validate_proposal_envelope(proposal: Any, surface: str) -> dict | None:
     """非法顶层键和非法信封在进入 RPC 前拒绝，并指出可改的字段。"""
     if surface not in {"dashboard", "screen"}:
@@ -1831,7 +1850,11 @@ def validate_proposal_envelope(proposal: Any, surface: str) -> dict | None:
     if illegal:
         names = "、".join(illegal)
         if surface == "dashboard":
-            hint = f'改这些字段后再提交：{names}。schemaVersion 必须是 "1.0"。仪表盘用 layout，不要用 title、panels、row 或 children。'
+            hint = (
+                f"从 proposal 删除这些字段后再提交：{names}。"
+                'schemaVersion 必须是 "1.0"。仪表盘用 layout，不要用 title、panels、row 或 children。'
+                "dashboard_id 是工具参数，不要写进 proposal。"
+            )
         else:
             hint = f'改这些字段后再提交：{names}。schemaVersion 必须是 "1.0"。大屏组件放在 items，位置用像素。不要写 layout。'
         return _schema_error(illegal, hint)

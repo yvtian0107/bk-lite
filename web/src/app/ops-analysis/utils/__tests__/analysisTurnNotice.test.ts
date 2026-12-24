@@ -40,9 +40,7 @@ test('prepared proposals wait for the editor and omit internal sampling details'
     entries: [],
   }, { ok: true }), { locked: false, surface: 'dashboard' });
   assert.equal(shown.write, true);
-  assert.deepEqual(shown.messages.map((item) => item.key), [
-    'dashboard.aiTurnUnchecked',
-  ]);
+  assert.deepEqual(shown.messages, []);
   assert.equal(zh.dashboard.aiTurnUnchecked.includes('unchecked'), false);
   assert.equal(shown.proposalId, 'request-1');
 });
@@ -75,7 +73,7 @@ test('a refused schema does not toast and an advisory write still proceeds', () 
   assert.equal(advisory.write, true);
   assert.doesNotMatch(zh.dashboard.aiTurnAdvisory, /已写入/);
   assert.doesNotMatch(en.dashboard.aiTurnAdvisory, /was written/);
-  assert.deepEqual(advisory.messages, [{ key: 'dashboard.aiTurnAdvisory' }]);
+  assert.deepEqual(advisory.messages, []);
   const prepared = presentAnalysisTurn(payload({
     outcome: 'prepared',
     proposalId: 'p',
@@ -130,9 +128,14 @@ test('screen and dashboard pages do not toast a refused or locked write', () => 
     assert.equal(dashboard.includes(`t("${key}")`) || dashboard.includes(`t('${key}')`), false, key);
   }
   assert.match(screen, /message\.success\(t\("opsAnalysis\.screen\.aiApplySuccess"\)\)/);
-  assert.match(screen, /message\.warning\(t\("dashboard\.aiTurnPartial"\)\)/);
   assert.match(dashboard, /message\.success\(t\('dashboard\.aiApplySuccess'\)\)/);
-  assert.match(dashboard, /message\.warning\(t\('dashboard\.aiTurnPartial'\)\)/);
+  for (const source of [screen, dashboard]) {
+    assert.equal(source.includes('dashboard.aiTurnPartial'), false);
+    assert.equal(source.includes('dashboard.aiTurnAdvisory'), false);
+    assert.equal(source.includes('dashboard.aiTurnUnchecked'), false);
+    assert.equal(source.includes('proposalQueryIgnored'), false);
+    assert.equal(source.includes('presentation.messages.forEach'), false);
+  }
 });
 
 test('dashboard and screen accept identity before opening a write ticket', () => {

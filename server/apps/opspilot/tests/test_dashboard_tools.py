@@ -1513,10 +1513,77 @@ def test_prepare_schema_failure_tells_the_model_the_proposal_shape(monkeypatch):
     assert "不要按这份方案" in result["error"]
     assert "pageAction" not in result["data"]
     hint = result["_next_step_hint"]
+    assert "从 proposal 删除" in hint
+    assert "dashboard_id 是工具参数" in hint
     assert "layout" in hint
     assert "selectedFields" in hint
     assert "panels" in hint
     assert "data_source_id" in hint
+
+
+def test_echoed_dashboard_id_is_removed_before_prepare(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    seen = {}
+
+    def rpc(method, **kwargs):
+        seen["proposal"] = kwargs["proposal"]
+        return {"ok": True, "proposal": kwargs["proposal"]}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", rpc)
+    config = _build_config()
+    config["configurable"]["user_message"] = "把采集任务状态的高度改成10"
+    config["configurable"]["extra_config"]["dashboard_canvas"] = {
+        "dashboardId": 109,
+        "mode": "edit",
+        "widgets": [{"i": "draft-1", "name": "采集任务状态", "h": 6}],
+        "groups": [],
+    }
+    config["configurable"]["analysis_write_grant"] = {
+        "grants": [{"target": "draft-1", "fields": ["h"], "create": False}],
+        "exclude": [],
+        "values": {},
+        "requirements": [],
+    }
+    result = prepare_dashboard_proposal.func(
+        {"schemaVersion": "1.0", "dashboard_id": "dashboard_109", "dashboardId": 109, "layout": [{"i": "draft-1", "h": 10}]},
+        "current",
+        config,
+    )
+
+    assert result["success"] is True, result
+    assert "dashboard_id" not in seen["proposal"]
+    assert "dashboardId" not in seen["proposal"]
+    assert seen["proposal"]["layout"] == [{"i": "draft-1", "h": 10}]
+
+
+def test_dashboard_id_for_another_canvas_is_refused_before_prepare(monkeypatch):
+    from apps.opspilot.metis.llm.tools.ops_analysis_dashboard import prepare_dashboard_proposal
+
+    called = {"n": 0}
+
+    def rpc(method, **kwargs):
+        called["n"] += 1
+        return {"ok": True, "proposal": kwargs["proposal"]}
+
+    monkeypatch.setattr("apps.opspilot.metis.llm.tools.ops_analysis_dashboard._run_dashboard_rpc", rpc)
+    config = _build_config()
+    config["configurable"]["extra_config"]["dashboard_canvas"] = {
+        "dashboardId": 109,
+        "mode": "edit",
+        "widgets": [{"i": "draft-1", "name": "采集任务状态", "h": 6}],
+        "groups": [],
+    }
+    result = prepare_dashboard_proposal.func(
+        {"schemaVersion": "1.0", "dashboard_id": "dashboard_8", "layout": [{"i": "draft-1", "h": 10}]},
+        "current",
+        config,
+    )
+
+    assert called["n"] == 0
+    assert result["success"] is False
+    assert result["data"]["reason"] == "dashboard_target"
+    assert "pageAction" not in result["data"]
 
 
 def test_prepare_does_not_emit_page_action_when_validation_is_pending(monkeypatch):

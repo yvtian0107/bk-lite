@@ -1221,10 +1221,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           || (presentation.proposalId && action.dashboardId === 'current'))) {
           return;
         }
-        presentation.messages.forEach((item) => {
-          const text = t(item.key);
-          if (text) message.warning(text);
-        });
         if (!action) return;
         const identity = canvasIdentityRef.current.readIdentity(action as unknown as Record<string, unknown>);
         if (!canvasIdentityRef.current.accept(identity)) {
@@ -1302,10 +1298,6 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
             current.layout,
             action.proposal,
           ).filter((skip) => proposalSkipMessageParts(skip).length > 0);
-          skips.forEach((skip) => {
-            const text = proposalSkipMessageParts(skip).map((part) => t(part.key, undefined, part.values)).join('');
-            if (text) message.warning(text);
-          });
           const mergedFilters = buildFiltersFromLayout(applied.layout, applied.filters);
           const nextValues = preserveClearedFilterValues(
             fillMissingOrganizationFilterValues(
@@ -1409,11 +1401,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
             undefined,
             changedAppliedIds(current.layout, grantedSynced),
           );
-          if (partial) message.warning(t('dashboard.aiTurnPartial'));
-          else message.success(t('dashboard.aiApplySuccess'));
-          if (applied.warnings?.length) {
-            message.warning(t('paramInput.dynamic.proposalQueryIgnored'));
-          }
+          if (!partial) message.success(t('dashboard.aiApplySuccess'));
           void syncDashboardCanvasResources(grantedSynced).then((canvasDataSources) => {
             if (canvasDataSources == null) return;
             const latest = applyProposalRef.current;

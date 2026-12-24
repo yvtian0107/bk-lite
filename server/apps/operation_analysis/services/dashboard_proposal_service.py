@@ -4042,7 +4042,12 @@ def _retarget_canvas_proposal(proposal: dict, canvas: dict, utterance: str) -> d
     unknown_widget_edits = [
         item
         for item in layout
-        if isinstance(item, dict) and item.get("removed") is not True and _entry_id(item) not in widget_ids and _entry_id(item) not in group_ids
+        if isinstance(item, dict)
+        and item.get("removed") is not True
+        and _entry_id(item) not in widget_ids
+        and _entry_id(item) not in group_ids
+        and item.get("itemType") != "group"
+        and item.get("type") != "group"
     ]
     if unknown_widget_edits:
         canvas_names = {_compact_name(item.get("name")) for item in widgets if _compact_name(item.get("name"))}

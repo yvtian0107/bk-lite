@@ -179,6 +179,8 @@ def test_prompt_text_matches_the_planner_gate():
     assert "有候选就调用 prepare_dashboard_proposal" not in search_data_sources.description
     assert DASHBOARD_GRID_CONTRACT in prepare_dashboard_proposal.description
     assert "12 列" not in prepare_dashboard_proposal.description
+    assert "schemaVersion、layout、filters、filterValues、groups" in prepare_dashboard_proposal.description
+    assert "dashboard_id 是工具参数，用 current，不要写进 proposal" in prepare_dashboard_proposal.description
     assert SCREEN_GEOMETRY_CONTRACT in prepare_screen_proposal.description
     assert "kind 固定为 widget" in prepare_screen_proposal.description
     assert "valueConfig" in prepare_screen_proposal.description
@@ -203,6 +205,8 @@ def test_illegal_envelope_is_rejected_before_business_logic():
     assert dashboard["action"] == "retry"
     assert "title" in dashboard["fields"]
     assert "panels" in dashboard["fields"]
+    assert "从 proposal 删除" in dashboard["hint"]
+    assert "dashboard_id 是工具参数" in dashboard["hint"]
     assert "layout" in dashboard["hint"]
     assert screen["reason"] == "schema"
     assert "children" in screen["fields"] or "type" in screen["fields"]
@@ -244,6 +248,27 @@ def test_illegal_envelope_is_rejected_before_business_logic():
         )
         is None
     )
+
+
+def test_echoed_dashboard_id_is_dropped_only_when_it_names_the_current_canvas():
+    from apps.operation_analysis.services.analysis_ai_harness import drop_echoed_dashboard_id
+
+    current = {"schemaVersion": "1.0", "dashboard_id": "current", "layout": []}
+    assert drop_echoed_dashboard_id(current, 109) is None
+    assert "dashboard_id" not in current
+
+    prefixed = {"schemaVersion": "1.0", "dashboardId": "dashboard_109", "layout": []}
+    assert drop_echoed_dashboard_id(prefixed, "109") is None
+    assert "dashboardId" not in prefixed
+
+    numeric = {"schemaVersion": "1.0", "dashboard_id": 109, "layout": []}
+    assert drop_echoed_dashboard_id(numeric, 109) is None
+    assert "dashboard_id" not in numeric
+
+    other = {"schemaVersion": "1.0", "dashboard_id": "dashboard_8", "layout": [{"i": "draft-1"}]}
+    assert drop_echoed_dashboard_id(other, 109) == "dashboard_target"
+    assert other["dashboard_id"] == "dashboard_8"
+    assert other["layout"] == [{"i": "draft-1"}]
 
 
 def test_identity_delta_passes_and_locked_dashboard_does_not():
@@ -362,9 +387,7 @@ def test_structured_turn_is_readable_on_the_next_plan():
     from apps.opspilot.metis.llm.agent.tool_execution_planner import _prior_analysis_turn_text
 
     actor = {"user": "alice", "team": 7}
-    record = build_turn_record(
-        intent="revise", surface="screen", outcome="partial", reasons=[], skips=[{"reason": "screen-no-groups", "name": "分组"}]
-    )
+    record = build_turn_record(intent="revise", surface="screen", outcome="partial", reasons=[], skips=[{"reason": "screen-no-groups", "name": "分组"}])
     remember_analysis_turn("conversation-1", actor, record)
     assert recall_analysis_turn("conversation-1", actor)["outcome"] == "partial"
     text = prior_turn_text(recall_analysis_turn("conversation-1", actor))

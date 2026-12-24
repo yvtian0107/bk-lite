@@ -1,5 +1,5 @@
 /**
- * 对话回执和页面共用的本轮结果。文案只走固定词条，不把内部 reason 拼进句子。
+ * 对话回执和页面共用的本轮结果。核对和跳过留在对话里，页面不为此弹提示。
  */
 
 export type AnalysisSurface = 'dashboard' | 'screen';
@@ -105,10 +105,6 @@ const readTurn = (payload: Record<string, unknown> | null) => {
   };
 };
 
-const pushUnique = (messages: AnalysisTurnMessage[], key: string) => {
-  if (!messages.some((item) => item.key === key)) messages.push({ key });
-};
-
 export const presentAnalysisTurn = (
   content: string,
   options: { locked: boolean; surface: AnalysisSurface },
@@ -129,7 +125,5 @@ export const presentAnalysisTurn = (
   if (refused) {
     return { write: false, messages, proposalId, taskSeq };
   }
-  if (turn?.review === 'unchecked') pushUnique(messages, 'dashboard.aiTurnUnchecked');
-  if (turn?.review === 'advisory') pushUnique(messages, 'dashboard.aiTurnAdvisory');
   return { write: true, messages, proposalId, taskSeq };
 };

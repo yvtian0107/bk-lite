@@ -29,6 +29,7 @@ from apps.operation_analysis.services.analysis_ai_harness import (
     analysis_turn_update,
     build_turn_record,
     classify_analysis_turn,
+    drop_echoed_dashboard_id,
     follow_up_for_reason,
     is_affirmation,
     merge_analysis_notice,
@@ -1327,7 +1328,7 @@ def _applied_with_skips_hint(skipped) -> str:
     }
     parts = []
     if reasons - noted:
-        parts.append("部分组件因缺必填没有放进将要应用的方案，原因在 skipped，页面也会提示。" "其余已经返回页面应用动作。不要把被跳过的组件原样再提交。")
+        parts.append("部分组件因缺必填没有放进将要应用的方案，原因在 skipped。回复里说明这些原因。" "其余已经返回页面应用动作。不要把被跳过的组件原样再提交。页面不会为跳过弹提示。")
     if "dashboard-no-auto-scroll" in reasons:
         parts.append("仪表盘没有自动滚动。autoScroll 和 scrollSeconds 已去掉，组件其余配置保留在方案中。" "用户若点名要自动滚动，告诉他要到大屏画布里使用，不要再写这两项。")
     if "options-source-invalid" in reasons:
@@ -1480,7 +1481,10 @@ def _finish_analysis_payload(payload: dict, record: dict, caller, config) -> dic
 _WIDGET_IDENTITY_HINT = "首次新建组件可以省略编号。" "暂存后修复必须沿用回执 identities 和 pending 里的编号。" "优先只提交失败组件，已暂存合法组件不必重复提交。" "仅补建 omission 遗漏时用新编号。"
 _DASHBOARD_PROPOSAL_HINT = (
     "校验运营分析仪表盘方案。通过后由页面尝试应用到编辑态，不要再次调用。"
-    'proposal.schemaVersion 固定为 "1.0"。layout 是扁平组件数组，禁止 row、children。'
+    'proposal.schemaVersion 固定为 "1.0"。'
+    "仪表盘 proposal 允许的顶层字段只有 schemaVersion、layout、filters、filterValues、groups、otherConfig、refreshInterval、name、description，"
+    "以及 taskSeq、proposalId、baseRevision、sessionEpoch、requestTurn。"
+    "layout 是扁平组件数组，禁止 row、children。"
     + _WIDGET_IDENTITY_HINT
     + "dataSource 只能填 search_data_sources 返回的数字 id，或 resolve_dashboard_data_origin 在用户确认并保存后返回的数字 id。字段只能填该数据源 fields 里的 name。"
     "dataSourceParams 的值必须来自该参数自己的选项。静态用选项里的 value，动态用选项源 labelField 对上的 valueField。"
@@ -1507,7 +1511,7 @@ _DASHBOARD_PROPOSAL_HINT = (
     "如果方案里新建了分组，属于这些组的新组件必须写 groupId，值用这个分组的编号。"
     "filters 不写就保留定义，写 [] 也不清空。filterValues 不写就保留。写 [] 也不清空筛选定义。"
     "groups 不写就保留分组和入组关系。已有组件不写 groupId 则留在原来的组里。"
-    "dashboard_id 用 current。用户要求搭建时必须调用本工具，不能只输出文字方案。不要声称已经保存。"
+    "dashboard_id 是工具参数，用 current，不要写进 proposal。用户要求搭建时必须调用本工具，不能只输出文字方案。不要声称已经保存。"
 ) + _INPUT_CONTROL_HINT
 _DASHBOARD_CAPABILITY_HINT = (
     "读取仪表盘编辑器某一类配置的字段和合法值。category 由你根据要改的内容选择，例如 widget、layout、filters、groups、params、appearance、composed、overlay、refresh、variables、table。"
@@ -2426,6 +2430,10 @@ def _prepare_analysis(surface, proposal, requested, config):
         return refuse(denied)
     if _already_delivered_block(opened, prior, request_token):
         return refuse("already_delivered", hint="这一次请求已经送过页面动作。")
+    if not screen:
+        echoed = drop_echoed_dashboard_id(proposal, target)
+        if echoed:
+            return refuse(echoed)
     invalid = validate_proposal_envelope(proposal, surface)
     if invalid:
         return refuse("schema", invalid, invalid["hint"] + ("" if screen else _PROPOSAL_SCHEMA_HINT))
