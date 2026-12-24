@@ -1005,6 +1005,62 @@ def test_cancel_or_save_failure_does_not_bind_the_widget(actor):
     assert replay["action"] != "saved"
     assert DataSourceAPIModel.objects.count() == 0
 
+
+@pytest.mark.django_db
+def test_cancelling_a_canvas_datasource_task_clears_the_origin_goal(actor):
+    intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
+    staged = _resolve(
+        actor,
+        "给当前仪表盘新建数据源并做成图表",
+        intent,
+        canvas_id="7",
+        surface="dashboard",
+        task_seq=3,
+    )
+    assert staged["goal"]
+    assert staged["canvasId"] == "7"
+    assert staged["taskSeq"] == 3
+    cancelled = _resolve(
+        actor,
+        "取消",
+        intent,
+        staged["ledger"],
+        canvas_id="7",
+        surface="dashboard",
+        task_seq=3,
+    )
+    assert cancelled["action"] == "cancelled"
+    assert cancelled["goal"] == ""
+    assert cancelled["surface"] == ""
+    assert cancelled["canvasId"] == ""
+    assert cancelled["taskSeq"] is None
+
+    stopped_stage = _resolve(
+        actor,
+        "给当前仪表盘新建数据源并做成图表",
+        intent,
+        canvas_id="7",
+        surface="dashboard",
+        task_seq=4,
+        conversation_key="conv-stop-origin",
+    )
+    assert stopped_stage["goal"]
+    stopped = _resolve(
+        actor,
+        "停止",
+        intent,
+        stopped_stage["ledger"],
+        canvas_id="7",
+        surface="dashboard",
+        task_seq=4,
+        conversation_key="conv-stop-origin",
+    )
+    assert stopped["action"] == "cancelled"
+    assert stopped["goal"] == ""
+    assert stopped["surface"] == ""
+    assert stopped["canvasId"] == ""
+    assert stopped["taskSeq"] is None
+
     actor.is_superuser = False
     actor.permission = {}
     denied_stage = _resolve(actor, "再新建一次数据源", intent)
@@ -1015,6 +1071,97 @@ def test_cancel_or_save_failure_does_not_bind_the_widget(actor):
     assert SECRET not in denied["message"]
     assert DataSourceAPIModel.objects.count() == 0
     assert DataConnection.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_planner_stop_clears_the_origin_ledger_without_prepare_or_origin_tools(actor):
+    from django.core.cache import cache
+    from django.test import override_settings
+
+    from apps.operation_analysis.services.analysis_ai_harness import remember_analysis_turn
+    from apps.operation_analysis.services.dashboard_datasource_acquisition import _load_ledger, _recall_origin_state
+    from apps.opspilot.metis.llm.agent.tool_execution_planner import ToolExecutionPlan, ToolExecutionStep, ensure_dashboard_prepare_follows_search
+
+    locmem = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "origin-planner-stop"}}
+    intent = _mysql_intent([_sql("cpu", "SELECT cpu FROM host")])
+    conversation = "conv-planner-stop-ledger"
+    names = {
+        "search_data_sources",
+        "prepare_dashboard_proposal",
+        "request_user_choice",
+        "resolve_dashboard_data_origin",
+    }
+    config = {
+        "configurable": {
+            "conversation_key": conversation,
+            "caller_identity": {
+                "username": actor.username,
+                "domain": actor.domain,
+                "team_id": TEAM,
+                "include_children": False,
+            },
+            "user_message": "停止",
+            "extra_config": {
+                "dashboard_canvas": {
+                    "dashboardId": "7",
+                    "mode": "edit",
+                    "widgets": [],
+                    "canvasRevision": 1,
+                    "sessionEpoch": "e1",
+                    "requestTurn": 2,
+                }
+            },
+            "_analysis_request_token": "req-stop",
+        }
+    }
+    with override_settings(CACHES=locmem):
+        cache.clear()
+        staged = _resolve(
+            actor,
+            "给当前仪表盘新建数据源并做成图表",
+            intent,
+            canvas_id="7",
+            surface="dashboard",
+            task_seq=3,
+            conversation_key=conversation,
+        )
+        assert staged["goal"] == "create_then_canvas"
+        token = _recall_origin_state(conversation, actor, TEAM)
+        assert token
+        loaded = _load_ledger(token, actor, TEAM)
+        assert loaded["goal"] == "create_then_canvas"
+        assert loaded["surface"] == "dashboard"
+        assert loaded["canvasId"] == "7"
+        assert loaded["taskSeq"] == 3
+        remember_analysis_turn(
+            conversation,
+            {"username": actor.username, "team_id": TEAM},
+            {
+                "intent": "build",
+                "instruction": "给当前仪表盘新建数据源并做成图表",
+                "awaiting": True,
+                "surface": "dashboard",
+                "targetId": "7",
+                "taskSeq": 3,
+            },
+        )
+        plan = ToolExecutionPlan(goal="停止", steps=[ToolExecutionStep(objective="停止", tools=["prepare_dashboard_proposal"])])
+        gated = ensure_dashboard_prepare_follows_search(plan, names, max_steps=4, user_message="停止", on_canvas=True, config=config)
+        tools = [tool for step in gated.steps for tool in step.tools]
+        assert "prepare_dashboard_proposal" not in tools
+        assert "resolve_dashboard_data_origin" not in tools
+        cleared_token = _recall_origin_state(conversation, actor, TEAM)
+        cleared = _load_ledger(cleared_token, actor, TEAM)
+        assert cleared["goal"] == ""
+        assert cleared["surface"] == ""
+        assert cleared["canvasId"] == ""
+        assert cleared["taskSeq"] is None
+        nxt = _resolve(actor, "继续看看", intent, conversation_key=conversation)
+        assert nxt["goal"] == ""
+        assert nxt["surface"] == ""
+        assert nxt["canvasId"] == ""
+        assert nxt["taskSeq"] is None
+        cache.clear()
 
 
 @pytest.mark.django_db

@@ -170,6 +170,10 @@ test('canvas targets keep each card datasource and saved param values', () => {
     widgets: [{
       i: 'alarm-saved',
       name: '告警中心分布',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 8,
       chartType: 'bar',
       dataSource: 178,
       params: [
@@ -218,7 +222,7 @@ test('canvas targets stay a short id list when the full snapshot is too long to 
   assert.ok(targets.priority! > full.priority!);
   assert.ok(targets.content.length < 500);
   assert.deepEqual(JSON.parse(targets.content), {
-    widgets: [{ i: 'mc-instance-status', name: '监控实例启用与停用分布', chartType: 'pie', dataSource: 1 }],
+    widgets: [{ i: 'mc-instance-status', name: '监控实例启用与停用分布', x: 0, y: 0, w: 8, h: 8, chartType: 'pie', dataSource: 1 }],
     groups: [{ i: 'group-1', name: '图表' }],
   });
   assert.equal(targets.content.includes('selectedFields'), false);
@@ -229,4 +233,15 @@ test('compact dashboard targets identify the canvas and the actual page outcome'
   const lastWrite = { proposalId: 'req-1', outcome: 'noop' as const };
   const targets = buildDashboardCanvasTargetsSection([], 'edit', 7, lastWrite);
   assert.deepEqual(JSON.parse(targets.content), { dashboardId: 7, widgets: [], groups: [], lastWrite });
+});
+
+test('compact dashboard targets publish the canvas revision and session epoch', () => {
+  const targets = buildDashboardCanvasTargetsSection([], 'edit', 7, undefined, {
+    canvasRevision: 4,
+    sessionEpoch: 'e1',
+    requestTurn: 2,
+  });
+  assert.equal(JSON.parse(targets.content).canvasRevision, 4);
+  assert.equal(JSON.parse(targets.content).sessionEpoch, 'e1');
+  assert.equal(JSON.parse(targets.content).requestTurn, 2);
 });

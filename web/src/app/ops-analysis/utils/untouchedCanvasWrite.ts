@@ -1,7 +1,10 @@
 /**
- * 合并后的画布里，方案没点名的组件必须和合并前一致。
+ * 合并后的画布里，方案没点名的组件不能改业务字段。
  * 分组被删时，只允许这些组件丢掉指向该分组的 groupId。
+ * 编辑器为已授权操作做的布局避让可以改未点名对象的坐标和尺寸。
  */
+
+const LAYOUT_KEYS = new Set(['x', 'y', 'w', 'h']);
 
 type Node = Record<string, unknown>;
 
@@ -37,7 +40,8 @@ export const untouchedNodesChanged = <T extends object>(
     if (!next) return true;
     const keys = changedKeys(item, next);
     const groupOnly = keys.length === 1 && keys[0] === 'groupId' && removedGroups.has(String(item.groupId ?? ''));
-    if (!groupOnly && keys.length > 0) return true;
+    const layoutOnly = keys.length > 0 && keys.every((key) => LAYOUT_KEYS.has(key));
+    if (!groupOnly && !layoutOnly && keys.length > 0) return true;
   }
   return false;
 };

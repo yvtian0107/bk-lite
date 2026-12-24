@@ -179,6 +179,18 @@ def encode_stream_keepalive(encoder: EventEncoder, phase: str) -> str:
     )
 
 
+_HISTORY_BOOTSTRAP_NODES = frozenset({"add_chat_history_node", "user_message_node"})
+_CANVAS_PREPARE_TOOLS = frozenset({"prepare_dashboard_proposal", "prepare_screen_proposal"})
+
+
+def _tool_message_has_canvas_action(message: ToolMessage) -> bool:
+    name = str(getattr(message, "name", "") or "")
+    if name in _CANVAS_PREPARE_TOOLS:
+        return True
+    content = str(getattr(message, "content", "") or "")
+    return "dashboard_config_apply" in content or "screen_config_apply" in content
+
+
 def encode_job_script_output(encoder: EventEncoder, tool_name: str, content: Any, *, tool_call_id: str = ""):
     """脚本工具结束后，把展示块推给界面；模型从工具返回值读取状态和输出。"""
 
@@ -1323,6 +1335,34 @@ class BasicGraph(ABC):
             return messages.value or []
         return messages
 
+    def _chain_output_messages(self, event_data: Dict[str, Any]) -> list:
+        output = event_data.get("output")
+        messages = []
+        if isinstance(output, dict):
+            messages = output.get("messages") or []
+        elif hasattr(output, "get"):
+            messages = output.get("messages") or []
+        elif hasattr(output, "messages"):
+            messages = getattr(output, "messages") or []
+        return self._unwrap_overwrite_messages(messages)
+
+    def _remember_history_canvas_actions(self, event_data: Dict[str, Any], current_tool_calls: Dict[str, Dict]) -> None:
+        """历史画布动作只留给模型续接，不能再作为本轮页面动作派发。"""
+        for message in self._chain_output_messages(event_data):
+            if not isinstance(message, ToolMessage) or not _tool_message_has_canvas_action(message):
+                continue
+            tool_call_id = str(getattr(message, "tool_call_id", "") or "").strip()
+            if not tool_call_id:
+                continue
+            current_tool_calls[tool_call_id] = {
+                "name": str(getattr(message, "name", "") or "prepare_dashboard_proposal"),
+                "started": True,
+                "tool_started": True,
+                "result_sent": True,
+                "ended": True,
+                "from_history": True,
+            }
+
     def _resolve_tool_call_meta_from_messages(self, messages: list, tool_call_id: str, tool_message: ToolMessage) -> tuple[str, Any]:
         """从同批 messages 里的 AIMessage.tool_calls 还原工具名与参数。"""
         tool_name = str(getattr(tool_message, "name", "") or "").strip() or "unknown"
@@ -1365,10 +1405,11 @@ class BasicGraph(ABC):
             return []
 
         step_index = self._planned_step_index_from_event(None, tool_call_id, allow_holder=False)
-        if self._claim_runtime_tool_call(current_tool_calls, tool_name, tool_call_id, step_index):
+        flush_call = tool_call_id.startswith("analysis-flush-")
+        if not flush_call and self._claim_runtime_tool_call(current_tool_calls, tool_name, tool_call_id, step_index):
             return []
         # 无步骤号时仍按同名认领运行时卡，避免 chain_end 再开一张重复卡
-        if step_index is None and self._claim_runtime_tool_call(current_tool_calls, tool_name, tool_call_id, None):
+        if not flush_call and step_index is None and self._claim_runtime_tool_call(current_tool_calls, tool_name, tool_call_id, None):
             return []
         current_tool_calls[tool_call_id] = {
             "name": tool_name,
@@ -2130,9 +2171,13 @@ class BasicGraph(ABC):
                 elif event_type == "on_chain_end":
                     # add_chat_history_node 结束时 last=上一轮助手，不得当成本轮直答。
                     # 仍回填 ToolMessage（若有），但不 emit 文本。
-                    if str(event.get("name") or "") == "add_chat_history_node" or _assistant_text_hidden(
-                        request, _chain_end_assistant_text(event_data)
-                    ):
+                    node_name = str(event.get("name") or "")
+                    if node_name in _HISTORY_BOOTSTRAP_NODES:
+                        self._remember_history_canvas_actions(event_data, current_tool_calls)
+                    if node_name == "add_chat_history_node":
+                        # 历史提问证据留给模型续接，历史 pageAction 不能作为当前轮动作派发。
+                        chain_events = []
+                    elif _assistant_text_hidden(request, _chain_end_assistant_text(event_data)):
                         chain_events = self._handle_chain_end_tool_results_only(
                             event_data,
                             encoder,

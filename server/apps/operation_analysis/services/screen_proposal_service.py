@@ -16,6 +16,8 @@ from apps.operation_analysis.services.screen_editor_catalog import (
     appearance_issue,
     apply_title_frame_default,
     chrome_value_issue,
+    illegal_kind_fields,
+    kind_field_issue,
     legal_appearance,
     split_viewport,
     title_switch_issue,
@@ -76,7 +78,9 @@ def _compact_item(item: dict) -> dict | None:
         title = item.get("title") if isinstance(item.get("title"), str) else ""
         content = item.get("content") if isinstance(item.get("content"), str) else ""
         name = title or content
-    entry = {"id": ident, "name": name}
+    from apps.operation_analysis.services.dashboard_proposal_service import _canvas_geometry
+
+    entry = {"id": ident, "name": name, **_canvas_geometry(item)}
     kind = item.get("kind")
     if isinstance(kind, str) and kind:
         entry["kind"] = kind
@@ -123,6 +127,17 @@ def screen_canvas_from_page_context(page_context) -> dict | None:
         if compact_item:
             items.append(compact_item)
     canvas = {"screenId": screen_id, "mode": mode, "items": items}
+    identity_source = compact if isinstance(compact, dict) and str(compact.get("screenId")) == str(screen_id) else source
+    if isinstance(identity_source, dict):
+        revision = identity_source.get("canvasRevision")
+        if isinstance(revision, int) and not isinstance(revision, bool):
+            canvas["canvasRevision"] = revision
+        epoch = identity_source.get("sessionEpoch")
+        if isinstance(epoch, str) and epoch:
+            canvas["sessionEpoch"] = epoch
+        request_turn = identity_source.get("requestTurn")
+        if isinstance(request_turn, int) and not isinstance(request_turn, bool):
+            canvas["requestTurn"] = request_turn
     if isinstance(compact, dict) and str(compact.get("screenId")) == str(screen_id) and isinstance(compact.get("lastWrite"), dict):
         canvas["lastWrite"] = compact["lastWrite"]
     selected = compact.get("selectedItemId") if isinstance(compact, dict) else None
@@ -194,6 +209,8 @@ def _scroll_request(config: dict) -> dict:
     scroll = {}
     if config.get("autoScroll") is True:
         scroll["autoScroll"] = True
+    elif config.get("autoScroll") is False:
+        scroll["autoScroll"] = False
     seconds = config.get("scrollSeconds")
     if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > 0:
         scroll["scrollSeconds"] = seconds
@@ -211,6 +228,8 @@ def _restore_scroll(config: dict, scroll: dict, chart: str, item: dict, skips: l
         return
     if scroll.get("autoScroll") is True:
         config["autoScroll"] = True
+    elif scroll.get("autoScroll") is False:
+        config["autoScroll"] = False
     elif "autoScroll" in (item.get("valueConfig") or {}):
         config.pop("autoScroll", None)
     if "scrollSeconds" in scroll:
@@ -239,11 +258,13 @@ def _geometry_item(item: dict, chart: str, appearance: dict | None = None) -> di
     prepared = {"id": item.get("id"), "kind": item.get("kind") or "widget"}
     if chart:
         prepared["chartType"] = chart
-    title = item.get("title") or item.get("name")
-    if isinstance(title, str):
-        prepared["title"] = title
+    kind = prepared["kind"]
+    if kind in {"", "widget"}:
+        title = item.get("title") or item.get("name")
+        if isinstance(title, str):
+            prepared["title"] = title
     content = item.get("content")
-    if isinstance(content, str):
+    if isinstance(content, str) and kind in {"text", "titleFrame"}:
         prepared["content"] = content
     _copy_geometry(item, prepared)
     if item.get("removed") is True:
@@ -285,6 +306,10 @@ def _dashboard_widget(stored: dict | None, ident: str) -> dict | None:
     params = stored.get("params")
     if isinstance(params, list) and params:
         widget["params"] = params
+    for key in ("dimensionField", "valueField", "selectedFields"):
+        value = stored.get(key) if stored.get(key) not in (None, "", []) else config.get(key)
+        if value not in (None, "", []):
+            widget[key] = value
     if config:
         widget["valueConfig"] = config
     return widget
@@ -333,6 +358,14 @@ def _prepare_data_widget(
                 skip["choices"] = choices
         if isinstance(pending, list) and pending:
             skip["pending"] = pending
+            first = pending[0] if isinstance(pending[0], dict) else {}
+            if first.get("allowedFields"):
+                skip["allowedFields"] = first["allowedFields"]
+            field = first.get("field") or ((first.get("fields") or [None])[0] if isinstance(first.get("fields"), list) else None)
+            if field:
+                skip["field"] = field
+            if first.get("missing"):
+                skip["missing"] = first["missing"]
         skips.append(skip)
         if kept and (appearance or any(key in item for key in GEOMETRY_KEYS)):
             return _geometry_item(item, chart, appearance)
@@ -393,16 +426,9 @@ def _rewrite_chart_kind(item: dict) -> tuple[dict, str | None]:
 
 
 def _field_name_list(raw) -> list[str] | None:
-    if not isinstance(raw, list):
-        return None
-    names = []
-    for item in raw:
-        text = item.strip() if isinstance(item, str) else ""
-        if not text:
-            return None
-        if text not in names:
-            names.append(text)
-    return names
+    from apps.operation_analysis.services.dashboard_proposal_service import field_name_list
+
+    return field_name_list(raw)
 
 
 def _lift_root_config(item: dict, config: dict) -> str | None:
@@ -554,9 +580,22 @@ def _move_data_config(item: dict, chart: str, briefs) -> tuple[dict, str | None]
     chosen = raw_fields if raw_fields is not None else nested_fields
     config.pop("fields", None)
     if chosen is not None:
-        names = _field_name_list(chosen)
-        if names is None or (names and not _apply_named_fields(config, chart, names, briefs)):
-            return moved, "fields"
+        if isinstance(chosen, dict):
+            from apps.operation_analysis.services.dashboard_proposal_service import normalize_widget_field_shapes
+
+            probe = dict(config)
+            probe["chartType"] = chart
+            probe["fields"] = chosen
+            normalize_widget_field_shapes(probe)
+            if "fields" in probe:
+                return moved, "fields"
+            config.update({key: value for key, value in probe.items() if key != "chartType" or "chartType" not in config})
+            if probe.get("chartType") and not config.get("chartType"):
+                config["chartType"] = probe["chartType"]
+        else:
+            names = _field_name_list(chosen)
+            if names is None or (names and not _apply_named_fields(config, chart, names, briefs)):
+                return moved, "fields"
     if config:
         moved["valueConfig"] = config
     return moved, None
@@ -639,6 +678,16 @@ def _scroll_item(item, chart: str, config: dict, appearance, kept: bool, skips: 
 def _chrome_item(item, kind: str, kept: bool, skips: list):
     if kind == "titleFrame":
         item = apply_title_frame_default(item, creating=not kept)
+    illegal = illegal_kind_fields(kind, item)
+    writable = [key for key in item if key not in {"id", "i", "kind", "removed", "name"}]
+    if illegal:
+        ident = item.get("id") or item.get("i") or ""
+        for field in illegal:
+            skips.append(_invalid_skip(item, kept, kind_field_issue(kind, field, str(ident))))
+        leftover = [key for key in writable if key not in illegal]
+        if not leftover:
+            return None
+        item = {key: value for key, value in item.items() if key not in illegal}
     issue = chrome_value_issue(kind, item, creating=not kept)
     if issue:
         skips.append(_invalid_skip(item, kept, issue))
@@ -664,7 +713,8 @@ def _finish_item(item, chart, kind, appearance, briefs, kept, skips, stored, utt
     config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
     if kind not in {"", "widget"} or not chart:
         return _other_item(item, chart, kind, kept, skips)
-    if any(key in config for key in _DATA_KEYS) or not kept:
+    leftover = {key for key in config if key not in {"chartType", "appearance", *SCROLL_KEYS}}
+    if any(key in config for key in _DATA_KEYS) or leftover or not kept:
         return _prepare_data_widget(item, chart, briefs, kept, skips, utterance=utterance, option_rows=option_rows, stored=stored)
     if _scroll_request(config):
         return _scroll_item(item, chart, config, appearance, kept, skips)
@@ -685,7 +735,13 @@ def _prepare_shaped_item(item, stored, kept, briefs, skips, utterance, option_ro
     if chart and kind in {"", "widget"}:
         item, shape_issue = _move_data_config(item, chart, briefs)
         if shape_issue:
-            skips.append(_skip(item, "screen-item-invalid", kept=kept, detail=shape_issue))
+            skip = _skip(item, "screen-item-invalid", kept=kept, detail=shape_issue)
+            skip["field"] = "fields" if shape_issue == "fields" else shape_issue
+            source_id = (item.get("valueConfig") or {}).get("dataSource") if isinstance(item.get("valueConfig"), dict) else item.get("dataSource")
+            names = [str(field["name"]) for field in _source_fields(briefs, source_id)]
+            if names:
+                skip["values"] = names
+            skips.append(skip)
             return None
     return _finish_item(item, chart, kind, appearance, briefs, kept, skips, stored, utterance, option_rows)
 

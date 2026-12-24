@@ -28,6 +28,9 @@ import { diffScreenWrite } from "@/app/ops-analysis/utils/screenWriteDiff";
 import { SCREEN_APPLY_TOOL, readScreenApplyAction } from "@/app/ops-analysis/utils/screenToolResult";
 import { proposalSkipMessageParts } from "@/app/ops-analysis/utils/proposalSkipNotice";
 import { createCanvasWrites, presentAnalysisTurn } from "@/app/ops-analysis/utils/analysisTurnNotice";
+import { createCanvasIdentity } from "@/app/ops-analysis/utils/analysisWriteIdentity";
+import { changedAppliedIds, diffCanvasWrite } from "@/app/ops-analysis/utils/canvasWriteDiff";
+import { grantAllowsCanvasField, restoreCanvasByGrant } from "@/app/ops-analysis/utils/canvasWriteGrant";
 import { useScreenApi } from "@/app/ops-analysis/api/screen";
 import { readPlaybackInitialDetail, usePlaybackInitialDetail } from "@/app/ops-analysis/context/playbackInitialDetail";
 import { useDirectoryApi } from "@/app/ops-analysis/api";
@@ -1178,7 +1181,16 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
   };
   const appliedScreenToolCallsRef = useRef(new Set<string>());
   const [canvasWrites] = useState(createCanvasWrites);
-  useLayoutEffect(() => canvasWrites.clear, [canvasWrites, selectedScreen?.data_id, selectedOrganizationId]);
+  const [canvasIdentity] = useState(createCanvasIdentity);
+  const canvasIdentityRef = useRef(canvasIdentity);
+  canvasIdentityRef.current = canvasIdentity;
+  useLayoutEffect(() => {
+    canvasWrites.clear();
+    canvasIdentity.remount();
+  }, [canvasWrites, canvasIdentity, selectedScreen?.data_id, selectedOrganizationId]);
+  useLayoutEffect(() => {
+    canvasIdentity.bumpRevision();
+  }, [canvasIdentity, draftViewSets, queryState.definitions, queryState.filterValues]);
 
   useEffect(() => {
     return registerToolResultHandler(SCREEN_APPLY_TOOL, (result) => {
@@ -1193,11 +1205,11 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         || (action.proposal.screenId != null && !proposalTargetsScreen(action.proposal.screenId, current.screenId)))) {
         return;
       }
-      presentation.messages.forEach((item) => {
-        const text = t(item.key);
-        if (text) message.warning(text);
-      });
       if (!action) return;
+      const identity = canvasIdentityRef.current.readIdentity(action as unknown as Record<string, unknown>);
+      if (!canvasIdentityRef.current.accept(identity)) {
+        return;
+      }
       const write = canvasWrites.begin(current.screenId, presentation.proposalId);
       if (!presentation.write || loading) {
         write.finish("refused");
@@ -1218,19 +1230,75 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         allocateId: (preferred, used) => (preferred && !used.has(preferred) ? preferred : uuidv4()),
         dataSources: current.dataSources,
       });
-      const skips = [...(action.skips || []), ...(accepted.ok ? accepted.skips : [])];
+      const skips = [...(action.skips || []), ...(accepted.ok ? accepted.skips : [])]
+        .filter((skip) => proposalSkipMessageParts(skip).length > 0);
       if (accepted.ok === false) {
         write.finish("refused");
         return;
       }
-      skips.forEach((skip) => {
-        const text = proposalSkipMessageParts(skip).map((part) => t(part.key, undefined, part.values)).join("");
-        if (text) message.warning(text);
-      });
       const beforeItems = (current.editMode ? current.draftViewSets : current.viewSets).items;
       const afterItems = accepted.changed ? accepted.session.document.viewSets.items : beforeItems;
       const corrections = diffScreenWrite(action.proposal, beforeItems, afterItems);
-      if (!accepted.changed) {
+      const diffs = diffCanvasWrite({
+        beforeNodes: beforeItems,
+        afterNodes: afterItems,
+        beforeFilters: current.filters,
+        afterFilters: accepted.changed ? accepted.session.document.filters : current.filters,
+        beforeFilterValues: current.filterValues,
+        afterFilterValues: accepted.changed ? (accepted.filterValues ?? current.filterValues) : current.filterValues,
+        proposal: action.proposal,
+        beforeViewport: (current.editMode ? current.draftViewSets : current.viewSets).viewport,
+        afterViewport: accepted.changed ? accepted.session.document.viewSets.viewport : (current.editMode ? current.draftViewSets : current.viewSets).viewport,
+        beforeDecorations: (current.editMode ? current.draftViewSets : current.viewSets).decorations,
+        afterDecorations: accepted.changed ? accepted.session.document.viewSets.decorations : (current.editMode ? current.draftViewSets : current.viewSets).decorations,
+      });
+      if (!action.grant) {
+        write.finish("refused");
+        return;
+      }
+      const restored = restoreCanvasByGrant({
+        beforeNodes: beforeItems,
+        afterNodes: afterItems,
+        diffs,
+        grant: action.grant,
+      });
+      if (!restored.ok) {
+        write.finish("refused");
+        return;
+      }
+      if (accepted.changed && restored.restored.length) {
+        accepted.session.document.viewSets.items = restored.nodes as typeof afterItems;
+      }
+      if (accepted.changed && restored.top.viewport !== undefined) {
+        accepted.session.document.viewSets.viewport = restored.top.viewport as typeof accepted.session.document.viewSets.viewport;
+      } else if (accepted.changed && !grantAllowsCanvasField(action.grant, "viewport")) {
+        accepted.session.document.viewSets.viewport = (current.editMode ? current.draftViewSets : current.viewSets).viewport;
+      }
+      if (accepted.changed && restored.top.decorations !== undefined) {
+        accepted.session.document.viewSets.decorations = restored.top.decorations as typeof accepted.session.document.viewSets.decorations;
+      } else if (accepted.changed && !grantAllowsCanvasField(action.grant, "decorations")) {
+        accepted.session.document.viewSets.decorations = (current.editMode ? current.draftViewSets : current.viewSets).decorations;
+      }
+      const grantedItems = accepted.changed ? accepted.session.document.viewSets.items : beforeItems;
+      const beforeDocument = {
+        viewSets: current.editMode ? current.draftViewSets : current.viewSets,
+        filters: current.filters,
+      };
+      const afterDocument = accepted.changed
+        ? {
+          viewSets: { ...accepted.session.document.viewSets, items: grantedItems },
+          filters: accepted.session.document.filters,
+        }
+        : beforeDocument;
+      const afterFilterValues = accepted.changed ? (accepted.filterValues ?? current.filterValues) : current.filterValues;
+      if (
+        !accepted.changed
+        || (
+          JSON.stringify(afterDocument) === JSON.stringify(beforeDocument)
+          && JSON.stringify(afterFilterValues) === JSON.stringify(current.filterValues)
+        )
+      ) {
+        canvasIdentityRef.current.markApplied(identity);
         write.finish(corrections.length ? "partial" : "noop", corrections);
         message.info(t("dashboard.aiTurnNoChange"));
         return;
@@ -1260,9 +1328,13 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
         filters: accepted.session.document.filters,
         filterValues: accepted.filterValues ?? current.filterValues,
       };
-      write.finish(skips.length || corrections.length ? "partial" : "applied", corrections);
-      if (skips.length) message.warning(t("dashboard.aiTurnPartial"));
-      else message.success(t("opsAnalysis.screen.aiApplySuccess"));
+      canvasIdentityRef.current.markApplied(identity);
+      write.finish(
+        skips.length || corrections.length ? "partial" : "applied",
+        corrections,
+        changedAppliedIds(beforeItems, grantedItems),
+      );
+      if (!skips.length) message.success(t("opsAnalysis.screen.aiApplySuccess"));
     });
   }, [
     canvasWrites,
@@ -1285,6 +1357,9 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
       sections: screenContextSections({
         screenId: selectedScreen.data_id,
         lastWrite: canvasWrites.read(selectedScreen.data_id),
+        canvasRevision: canvasIdentity.snapshot().canvasRevision,
+        sessionEpoch: canvasIdentity.snapshot().sessionEpoch,
+        requestTurn: canvasIdentity.snapshot().requestTurn,
         name: selectedScreen.name,
         mode,
         viewSets: activeViewSets,
@@ -1301,6 +1376,9 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
     selectedScreen?.data_id,
     selectedScreen?.name,
     shareMode,
+    canvasIdentity,
+    draftViewSets,
+    queryState.definitions,
   ]);
 
   const handleCancelEdit = useCallback(() => {

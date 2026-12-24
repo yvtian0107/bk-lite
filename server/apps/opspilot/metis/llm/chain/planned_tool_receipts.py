@@ -40,6 +40,21 @@ def latest_tool_receipts(messages) -> list[tuple[str, ToolMessage]]:
     return list(latest.values())
 
 
+def _repairable_pending_identity(content) -> dict | None:
+    if not isinstance(content, dict):
+        return None
+    data = content.get("data") if isinstance(content.get("data"), dict) else {}
+    failure_class = data.get("failureClass") or content.get("failureClass")
+    if failure_class != "repairable":
+        return None
+    pending = []
+    for item in data.get("pending") or content.get("pending") or []:
+        if not isinstance(item, dict):
+            continue
+        pending.append((item.get("i"), item.get("field"), item.get("reason") or data.get("reason") or content.get("reason")))
+    return {"failureClass": "repairable", "reason": data.get("reason") or content.get("reason"), "pending": pending}
+
+
 def tool_receipt_fingerprint(arguments: str, receipt: ToolMessage, *, failed: bool = False) -> str:
     content = receipt.content
     if isinstance(content, str):
@@ -47,6 +62,10 @@ def tool_receipt_fingerprint(arguments: str, receipt: ToolMessage, *, failed: bo
             content = json.loads(content)
         except ValueError:
             content = content.strip()
+    repair = _repairable_pending_identity(content) if failed else None
+    if repair is not None:
+        # 同一组件、同一字段、同一原因再次失败不算进展。无关坐标或颜色变化不进入指纹。
+        return hashlib.sha256(_canonical((receipt.name, repair)).encode("utf-8", "replace")).hexdigest()
     if failed and isinstance(content, dict) and content.get("error"):
         # 服务端请求 ID 等诊断字段可随重试变化，错误码和原因才说明失败是否变化。
         content = {key: content[key] for key in ("error", "code", "message", "detail") if key in content}

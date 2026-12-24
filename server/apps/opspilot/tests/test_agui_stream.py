@@ -2515,3 +2515,121 @@ def test_agui_allocates_distinct_runs_without_a_thread_even_in_same_millisecond(
     first = stream_agui_chat({}, "test", {}, "127.0.0.1", "test")
     second = stream_agui_chat({}, "test", {}, "127.0.0.1", "test")
     assert first["X-Execution-ID"] != second["X-Execution-ID"]
+
+
+def test_analysis_flush_keeps_its_own_call_identity_beside_a_same_name_runtime_card():
+    payload = json.dumps(
+        {
+            "success": True,
+            "data": {
+                "ok": True,
+                "pageAction": {"name": "dashboard_config_apply", "value": {"proposalId": "flush-now", "proposal": {"layout": [{"i": "klass"}]}}},
+                "turn": {"outcome": "prepared", "proposalId": "flush-now", "surface": "dashboard"},
+            },
+        }
+    )
+    flush = ToolMessage(content=payload, tool_call_id="analysis-flush-now", name="prepare_dashboard_proposal")
+    runtime = {
+        "tool_runtime_old": {
+            "name": "prepare_dashboard_proposal",
+            "started": True,
+            "from_runtime": True,
+            "result_sent": True,
+            "ended": True,
+        }
+    }
+    graph = _FakeBasicGraph([])
+    events, _, _ = graph._emit_tool_result_events_from_messages([flush], EventEncoder(), runtime)
+    payloads = _parse_sse_payloads(events)
+    types = [item["type"] for item in payloads]
+    assert types.count("TOOL_CALL_START") == 1
+    assert types.count("TOOL_CALL_RESULT") == 1
+    start = next(item for item in payloads if item["type"] == "TOOL_CALL_START")
+    result = next(item for item in payloads if item["type"] == "TOOL_CALL_RESULT")
+    assert start["toolCallId"] == "analysis-flush-now"
+    assert result["toolCallId"] == "analysis-flush-now"
+    assert start["toolCallName"] == "prepare_dashboard_proposal"
+    again, _, _ = graph._emit_tool_result_events_from_messages([flush], EventEncoder(), runtime)
+    assert _parse_sse_payloads(again) == []
+
+
+def test_history_page_action_is_not_replayed_as_the_current_turn_action(monkeypatch):
+    payload = json.dumps(
+        {
+            "success": True,
+            "data": {"pageAction": {"name": "dashboard_config_apply", "value": {"proposalId": "old-proposal"}}},
+        }
+    )
+    history = ToolMessage(content=payload, tool_call_id="call-old-prepare", name="prepare_dashboard_proposal")
+    graph = _FakeBasicGraph(
+        [
+            {
+                "event": "on_chain_end",
+                "name": "add_chat_history_node",
+                "data": {"output": {"messages": [history]}},
+            }
+        ]
+    )
+
+    async def _never_interrupted(_execution_id):
+        return False
+
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.chain.graph.is_interrupt_requested_async",
+        _never_interrupted,
+    )
+    request = BasicLLMRequest(thread_id="thread-history-page-action", extra_config={}, chat_history=[])
+
+    async def _collect():
+        return _parse_sse_payloads([line async for line in graph.agui_stream(request)])
+
+    payloads = asyncio.run(_collect())
+    assert not [item for item in payloads if item["type"] in {"TOOL_CALL_START", "TOOL_CALL_RESULT"}]
+
+
+def test_history_canvas_action_is_not_replayed_from_later_nodes(monkeypatch):
+    old_payload = json.dumps(
+        {
+            "success": True,
+            "data": {"pageAction": {"name": "dashboard_config_apply", "value": {"proposalId": "old-proposal"}}},
+        }
+    )
+    flush_payload = json.dumps(
+        {
+            "success": True,
+            "data": {
+                "ok": True,
+                "pageAction": {"name": "dashboard_config_apply", "value": {"proposalId": "flush-now", "proposal": {"layout": [{"i": "klass"}]}}},
+                "turn": {"outcome": "prepared", "proposalId": "flush-now", "surface": "dashboard"},
+            },
+        }
+    )
+    history = ToolMessage(content=old_payload, tool_call_id="call-old-prepare", name="prepare_dashboard_proposal")
+    flush = ToolMessage(content=flush_payload, tool_call_id="analysis-flush-now", name="prepare_dashboard_proposal")
+    graph = _FakeBasicGraph(
+        [
+            {"event": "on_chain_end", "name": "add_chat_history_node", "data": {"output": {"messages": [history]}}},
+            {"event": "on_chain_end", "name": "user_message_node", "data": {"output": {"messages": [history]}}},
+            {"event": "on_chain_end", "name": "agent", "data": {"output": {"messages": [history, flush]}}},
+        ]
+    )
+
+    async def _never_interrupted(_execution_id):
+        return False
+
+    monkeypatch.setattr(
+        "apps.opspilot.metis.llm.chain.graph.is_interrupt_requested_async",
+        _never_interrupted,
+    )
+    request = BasicLLMRequest(thread_id="thread-history-later-nodes", extra_config={}, chat_history=[])
+
+    async def _collect():
+        return _parse_sse_payloads([line async for line in graph.agui_stream(request)])
+
+    payloads = asyncio.run(_collect())
+    starts = [item for item in payloads if item["type"] == "TOOL_CALL_START"]
+    results = [item for item in payloads if item["type"] == "TOOL_CALL_RESULT"]
+    assert [item.get("toolCallId") for item in starts] == ["analysis-flush-now"]
+    assert [item.get("toolCallId") for item in results] == ["analysis-flush-now"]
+    assert "old-proposal" not in json.dumps(results)
+    assert "flush-now" in results[0]["content"]

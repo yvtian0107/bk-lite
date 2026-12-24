@@ -29,6 +29,13 @@ _CARRY_OVER_MAX_CHARS = 8000
 _MONITOR_OBJECT_TOOLS = frozenset({"monitor_list_objects"})
 _MONITOR_INSTANCE_TOOLS = frozenset({"monitor_list_object_instances"})
 _MONITOR_METRIC_TOOLS = frozenset({"monitor_list_object_metrics"})
+_CAPABILITY_TOOLS = frozenset(
+    {
+        "describe_dashboard_capability",
+        "describe_screen_capability",
+        "describe_datasource_capability",
+    }
+)
 _ROW_FACT_LIMIT = 20
 _ROW_FIELD_LIMIT = 12
 _ROW_VALUE_LIMIT = 80
@@ -373,6 +380,11 @@ class DeepAgentAssemblyMixin:
             return []
         if tool_name == "search_data_sources":
             return cls._dashboard_source_facts(payload)
+        if tool_name in _CAPABILITY_TOOLS:
+            category = str(payload.get("category") or "").strip()
+            body = json.dumps(payload, ensure_ascii=False)
+            prefix = f"{tool_name} category={category}" if category else tool_name
+            return [f"{prefix} {body}"]
         facts: list[str] = []
         for row in cls._rows_of(payload):
             if not isinstance(row, dict):
@@ -565,7 +577,7 @@ class DeepAgentAssemblyMixin:
             visible.append(chosen)
         return visible
 
-    _DASHBOARD_APPLY_TOOL = "prepare_dashboard_proposal"
+    _CANVAS_APPLY_TOOLS = frozenset({"prepare_dashboard_proposal", "prepare_screen_proposal"})
     _FALSE_DASHBOARD_APPLY_RE = re.compile(r"已提交|已写入|已经写入|已经分组|已分组")
     _HONEST_DASHBOARD_MISS_RE = re.compile(r"未写入|没有写入|未能写入|没有改动")
     _UNAPPLIED_DASHBOARD_REPLY = "方案没有写入画布，当前仪表盘没有改动。"
@@ -579,8 +591,9 @@ class DeepAgentAssemblyMixin:
     def _unapplied_dashboard_reply(cls, messages) -> str:
         """最后一次仪表盘方案没有写入时，返回给用户的那一句。后来有一次写入成功则没有。"""
         reply = ""
+        delivered = False
         for message in messages or []:
-            if not isinstance(message, ToolMessage) or str(getattr(message, "name", "") or "") != cls._DASHBOARD_APPLY_TOOL:
+            if not isinstance(message, ToolMessage) or str(getattr(message, "name", "") or "") not in cls._CANVAS_APPLY_TOOLS:
                 continue
             payload = cls._parse_tool_result_payload(getattr(message, "content", None))
             if not isinstance(payload, dict):
@@ -589,6 +602,9 @@ class DeepAgentAssemblyMixin:
             applied = payload.get("success") is True and data.get("ok") is True and isinstance(data.get("pageAction"), dict)
             if applied:
                 reply = ""
+                delivered = True
+                continue
+            if delivered:
                 continue
             if payload.get("success") is False or payload.get("error") or data.get("ok") is False:
                 reply = cls._UNAPPLIED_DASHBOARD_REPLY

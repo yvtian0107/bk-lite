@@ -233,7 +233,13 @@ const mergeWidgetConfig = (
     chartType,
     ...(isSceneWidgetType(chartType) ? { sceneWidgetType: chartType } : {}),
   }, chartType);
-  if (Array.isArray(proposalConfig.dataSourceParams) && sameStoredSource(stored, proposalConfig)) {
+  if (!sameStoredSource(stored, proposalConfig)) {
+    if (Array.isArray(proposalConfig.dataSourceParams)) {
+      merged.dataSourceParams = proposalConfig.dataSourceParams;
+    } else {
+      delete merged.dataSourceParams;
+    }
+  } else if (Array.isArray(proposalConfig.dataSourceParams)) {
     merged.dataSourceParams = overlayScreenParams(stored?.dataSourceParams, proposalConfig.dataSourceParams);
   }
   return applyScroll(merged, proposal.valueConfig, chartType, label, existed, skips);

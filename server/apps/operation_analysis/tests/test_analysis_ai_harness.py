@@ -103,6 +103,38 @@ def test_intent_gates_tools_and_keeps_the_question():
     )
     assert _tools(build) == [["search_data_sources"], ["prepare_dashboard_proposal"]]
 
+    fuzzy_origin = gate_analysis_tool_plan(
+        _plan([("检索", ["search_data_sources", "resolve_dashboard_data_origin"]), ("套用", ["prepare_dashboard_proposal"])]),
+        message="帮我搭建一个告警监控仪表盘",
+        available_names=NAMES,
+        screen_canvas=False,
+        max_steps=4,
+    )
+    fuzzy_tools = [tool for step in _tools(fuzzy_origin) for tool in step]
+    assert "resolve_dashboard_data_origin" not in fuzzy_tools
+    assert "search_data_sources" in fuzzy_tools
+    assert "prepare_dashboard_proposal" in fuzzy_tools
+
+    sql_origin = gate_analysis_tool_plan(
+        _plan([("新增", ["resolve_dashboard_data_origin"])]),
+        message="用这两条 SQL 新增数据源并生成两个图表",
+        available_names=NAMES,
+        screen_canvas=False,
+        max_steps=4,
+    )
+    assert "resolve_dashboard_data_origin" in [tool for step in _tools(sql_origin) for tool in step]
+
+    api_origin = gate_analysis_tool_plan(
+        _plan([("新增", ["resolve_dashboard_data_origin"]), ("套用", ["prepare_dashboard_proposal"])]),
+        message="新增一个数据源，接口 alert/get_alert_level_trend，并搭一张仪表盘",
+        available_names=NAMES,
+        screen_canvas=False,
+        max_steps=4,
+    )
+    api_tools = [tool for step in _tools(api_origin) for tool in step]
+    assert "resolve_dashboard_data_origin" in api_tools
+    assert "prepare_dashboard_proposal" in api_tools
+
     revise = gate_analysis_tool_plan(
         _plan([("检索", ["search_data_sources"])]),
         message="柱状图开启叠加",
@@ -147,6 +179,8 @@ def test_prompt_text_matches_the_planner_gate():
     assert "有候选就调用 prepare_dashboard_proposal" not in search_data_sources.description
     assert DASHBOARD_GRID_CONTRACT in prepare_dashboard_proposal.description
     assert "12 列" not in prepare_dashboard_proposal.description
+    assert "schemaVersion、layout、filters、filterValues、groups" in prepare_dashboard_proposal.description
+    assert "dashboard_id 是工具参数，用 current，不要写进 proposal" in prepare_dashboard_proposal.description
     assert SCREEN_GEOMETRY_CONTRACT in prepare_screen_proposal.description
     assert "kind 固定为 widget" in prepare_screen_proposal.description
     assert "valueConfig" in prepare_screen_proposal.description
@@ -171,10 +205,70 @@ def test_illegal_envelope_is_rejected_before_business_logic():
     assert dashboard["action"] == "retry"
     assert "title" in dashboard["fields"]
     assert "panels" in dashboard["fields"]
+    assert "从 proposal 删除" in dashboard["hint"]
+    assert "dashboard_id 是工具参数" in dashboard["hint"]
     assert "layout" in dashboard["hint"]
     assert screen["reason"] == "schema"
     assert "children" in screen["fields"] or "type" in screen["fields"]
     assert validate_proposal_envelope({"schemaVersion": "1.0", "layout": [{"i": "a", "h": 4}]}, "dashboard") is None
+    assert (
+        validate_proposal_envelope(
+            {"schemaVersion": "1.0", "layout": [{"i": "a", "h": 4}], "taskSeq": 1, "proposalId": "p", "baseRevision": 0, "sessionEpoch": "e1"},
+            "dashboard",
+        )
+        is None
+    )
+    assert (
+        validate_proposal_envelope(
+            {
+                "schemaVersion": "1.0",
+                "layout": [{"i": "a", "h": 4}],
+                "taskSeq": 1,
+                "proposalId": "p",
+                "requestTurn": 3,
+                "baseRevision": 0,
+                "sessionEpoch": "e1",
+            },
+            "dashboard",
+        )
+        is None
+    )
+    assert (
+        validate_proposal_envelope(
+            {
+                "schemaVersion": "1.0",
+                "items": [{"id": "a"}],
+                "taskSeq": 1,
+                "proposalId": "p",
+                "requestTurn": 3,
+                "baseRevision": 0,
+                "sessionEpoch": "e1",
+            },
+            "screen",
+        )
+        is None
+    )
+
+
+def test_echoed_dashboard_id_is_dropped_only_when_it_names_the_current_canvas():
+    from apps.operation_analysis.services.analysis_ai_harness import drop_echoed_dashboard_id
+
+    current = {"schemaVersion": "1.0", "dashboard_id": "current", "layout": []}
+    assert drop_echoed_dashboard_id(current, 109) is None
+    assert "dashboard_id" not in current
+
+    prefixed = {"schemaVersion": "1.0", "dashboardId": "dashboard_109", "layout": []}
+    assert drop_echoed_dashboard_id(prefixed, "109") is None
+    assert "dashboardId" not in prefixed
+
+    numeric = {"schemaVersion": "1.0", "dashboard_id": 109, "layout": []}
+    assert drop_echoed_dashboard_id(numeric, 109) is None
+    assert "dashboard_id" not in numeric
+
+    other = {"schemaVersion": "1.0", "dashboard_id": "dashboard_8", "layout": [{"i": "draft-1"}]}
+    assert drop_echoed_dashboard_id(other, 109) == "dashboard_target"
+    assert other["dashboard_id"] == "dashboard_8"
+    assert other["layout"] == [{"i": "draft-1"}]
 
 
 def test_identity_delta_passes_and_locked_dashboard_does_not():
@@ -253,6 +347,12 @@ def test_turn_cache_failure_keeps_the_call_and_omits_the_error_text(monkeypatch,
             raise RuntimeError(secret)
 
         def set(self, key, value, timeout=None):
+            raise RuntimeError(secret)
+
+        def add(self, key, value, timeout=None):
+            raise RuntimeError(secret)
+
+        def delete(self, key):
             raise RuntimeError(secret)
 
     monkeypatch.setattr("django.core.cache.cache", BrokenCache())

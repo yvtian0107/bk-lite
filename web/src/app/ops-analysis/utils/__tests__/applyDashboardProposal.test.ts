@@ -4112,3 +4112,39 @@ test('a title and height delta keeps valueConfig, position, width, and group mem
   assert.deepEqual(card && 'valueConfig' in card ? card.valueConfig : {}, layout()[1].valueConfig);
 });
 
+test('sets displayLimit on an existing card that never stored it', () => {
+  const result = applyDashboardProposal({
+    layout: [{
+      i: 'rank-1',
+      x: 0,
+      y: 0,
+      w: 8,
+      h: 6,
+      name: '告警排行',
+      valueConfig: {
+        chartType: 'topN',
+        dataSource: 4,
+        topNLabelField: 'name',
+        topNValueField: 'count',
+        dataSourceParams: [{ name: 'limit', value: 5 }],
+      },
+    }],
+    filters: [],
+    filterValues: {},
+    allocateId,
+    proposal: {
+      schemaVersion: '1.0',
+      layout: [{ i: 'rank-1', valueConfig: { displayLimit: 10 } }],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const card = result.layout.find((item) => item.i === 'rank-1');
+  assert.ok(card && 'valueConfig' in card && card.valueConfig);
+  if (!card || !('valueConfig' in card) || !card.valueConfig) return;
+  assert.equal(card.valueConfig.displayLimit, 10);
+  assert.equal(card.valueConfig.dataSource, 4);
+  assert.equal(card.valueConfig.dataSourceParams?.[0]?.value, 5);
+  assert.equal(card.valueConfig.topNLabelField, 'name');
+});
+

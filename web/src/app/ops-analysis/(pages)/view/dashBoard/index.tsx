@@ -177,6 +177,9 @@ import {
   readDashboardApplyAction,
 } from '@/app/ops-analysis/utils/dashboardToolResult';
 import { createCanvasWrites, presentAnalysisTurn } from '@/app/ops-analysis/utils/analysisTurnNotice';
+import { createCanvasIdentity } from '@/app/ops-analysis/utils/analysisWriteIdentity';
+import { changedAppliedIds, diffCanvasWrite } from '@/app/ops-analysis/utils/canvasWriteDiff';
+import { restoreCanvasByGrant } from '@/app/ops-analysis/utils/canvasWriteGrant';
 import { untouchedNodesChanged } from '@/app/ops-analysis/utils/untouchedCanvasWrite';
 import {
   cloneDashboardUndoEntry,
@@ -1196,7 +1199,16 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
     };
     const appliedToolCallsRef = useRef(new Set<string>());
     const [canvasWrites] = useState(createCanvasWrites);
-    useLayoutEffect(() => canvasWrites.clear, [canvasWrites, dashboardId, selectedOrganizationId]);
+    const [canvasIdentity] = useState(createCanvasIdentity);
+    const canvasIdentityRef = useRef(canvasIdentity);
+    canvasIdentityRef.current = canvasIdentity;
+    useLayoutEffect(() => {
+      canvasWrites.clear();
+      canvasIdentity.remount();
+    }, [canvasWrites, canvasIdentity, dashboardId, selectedOrganizationId]);
+    useLayoutEffect(() => {
+      canvasIdentity.bumpRevision();
+    }, [canvasIdentity, layout, definitions, filterValues, otherConfig, savedRefreshInterval]);
 
     useEffect(() => {
       return registerToolResultHandler(DASHBOARD_APPLY_TOOL, (result) => {
@@ -1209,11 +1221,11 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           || (presentation.proposalId && action.dashboardId === 'current'))) {
           return;
         }
-        presentation.messages.forEach((item) => {
-          const text = t(item.key);
-          if (text) message.warning(text);
-        });
         if (!action) return;
+        const identity = canvasIdentityRef.current.readIdentity(action as unknown as Record<string, unknown>);
+        if (!canvasIdentityRef.current.accept(identity)) {
+          return;
+        }
         const write = canvasWrites.begin(id, presentation.proposalId);
         if (!presentation.write || !current.ready) {
           write.finish('refused');
@@ -1248,7 +1260,8 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
           if (!latest.ready || latest.locked || latest.selectedDashboardId !== id
             || latest.layout !== current.layout || latest.definitions !== current.definitions
             || latest.filterValues !== current.filterValues || latest.isEditMode !== current.isEditMode
-            || latest.otherConfig !== current.otherConfig || latest.savedRefreshInterval !== current.savedRefreshInterval) {
+            || latest.otherConfig !== current.otherConfig || latest.savedRefreshInterval !== current.savedRefreshInterval
+            || !canvasIdentityRef.current.accept(identity)) {
             write.finish('refused');
             return;
           }
@@ -1284,11 +1297,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
             incomingSkips,
             current.layout,
             action.proposal,
-          );
-          skips.forEach((skip) => {
-            const text = proposalSkipMessageParts(skip).map((part) => t(part.key, undefined, part.values)).join('');
-            if (text) message.warning(text);
-          });
+          ).filter((skip) => proposalSkipMessageParts(skip).length > 0);
           const mergedFilters = buildFiltersFromLayout(applied.layout, applied.filters);
           const nextValues = preserveClearedFilterValues(
             fillMissingOrganizationFilterValues(
@@ -1302,19 +1311,14 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
             applied.filterValues,
           );
           const syncedLayout = syncLayoutFilterBindings(applied.layout, mergedFilters);
-          const nextOther = applied.otherConfig
-            ? withCurrentDashboardGrid({ ...current.otherConfig, ...applied.otherConfig })
-            : current.otherConfig;
-          const nextInterval = applied.refreshInterval ?? current.savedRefreshInterval;
-          if (nextInterval === current.savedRefreshInterval
-            && JSON.stringify(nextOther) === JSON.stringify(current.otherConfig)
-            && JSON.stringify(syncedLayout) === JSON.stringify(current.layout)
-            && JSON.stringify(mergedFilters) === JSON.stringify(current.definitions)
-            && JSON.stringify(nextValues) === JSON.stringify(current.filterValues)) {
-            write.finish('noop');
-            message.info(t('dashboard.aiTurnNoChange'));
+          if (!action.grant) {
+            write.finish('refused');
             return;
           }
+          const proposedOther = applied.otherConfig
+            ? withCurrentDashboardGrid({ ...current.otherConfig, ...applied.otherConfig })
+            : current.otherConfig;
+          const proposedInterval = applied.refreshInterval ?? current.savedRefreshInterval;
           const mentioned = new Set(
             [...(action.proposal.layout || []), ...(action.proposal.groups || [])]
               .map((item) => item.i || item.id)
@@ -1329,28 +1333,84 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
             write.finish('refused');
             return;
           }
+          const diffs = diffCanvasWrite({
+            beforeNodes: current.layout,
+            afterNodes: syncedLayout,
+            beforeFilters: current.definitions,
+            afterFilters: mergedFilters,
+            beforeFilterValues: current.filterValues,
+            afterFilterValues: nextValues,
+            beforeOtherConfig: current.otherConfig,
+            afterOtherConfig: proposedOther,
+            beforeRefreshInterval: current.savedRefreshInterval,
+            afterRefreshInterval: proposedInterval,
+            proposal: action.proposal,
+          });
+          const restored = restoreCanvasByGrant({
+            beforeNodes: current.layout,
+            afterNodes: syncedLayout,
+            diffs,
+            grant: action.grant,
+          });
+          if (!restored.ok) {
+            write.finish('refused');
+            return;
+          }
+          const grantedLayout = restored.nodes as typeof syncedLayout;
+          const nextOther = restored.top.otherConfig !== undefined
+            ? restored.top.otherConfig as typeof current.otherConfig
+            : proposedOther;
+          const nextInterval = restored.top.refreshInterval !== undefined
+            ? restored.top.refreshInterval as typeof current.savedRefreshInterval
+            : proposedInterval;
+          const grantedFilters = restored.restored.length ? buildFiltersFromLayout(grantedLayout, applied.filters) : mergedFilters;
+          const grantedValues = restored.restored.length
+            ? preserveClearedFilterValues(
+              fillMissingOrganizationFilterValues(
+                grantedFilters,
+                preserveClearedFilterValues(
+                  syncFilterValuesWithDefinitions(grantedFilters, applied.filterValues),
+                  applied.filterValues,
+                ),
+                current.selectedOrganizationId,
+              ),
+              applied.filterValues,
+            )
+            : nextValues;
+          const grantedSynced = restored.restored.length ? syncLayoutFilterBindings(grantedLayout, grantedFilters) : grantedLayout;
+          if (nextInterval === current.savedRefreshInterval
+            && JSON.stringify(nextOther) === JSON.stringify(current.otherConfig)
+            && JSON.stringify(grantedSynced) === JSON.stringify(current.layout)
+            && JSON.stringify(grantedFilters) === JSON.stringify(current.definitions)
+            && JSON.stringify(grantedValues) === JSON.stringify(current.filterValues)) {
+            canvasIdentityRef.current.markApplied(identity);
+            write.finish('noop');
+            message.info(t('dashboard.aiTurnNoChange'));
+            return;
+          }
           if (!current.isEditMode) setIsEditMode(true);
           recordUndoRef.current();
-          setLayout(syncedLayout);
-          syncFilterStateAfterLayoutChange(mergedFilters, nextValues, nextValues);
-          if (applied.otherConfig) setOtherConfig(nextOther);
-          if (applied.refreshInterval != null) setSavedRefreshInterval(nextInterval);
-          const partial = skips.length > 0 || Boolean(applied.warnings?.length);
-          write.finish(partial ? 'partial' : 'applied');
-          if (partial) message.warning(t('dashboard.aiTurnPartial'));
-          else message.success(t('dashboard.aiApplySuccess'));
-          if (applied.warnings?.length) {
-            message.warning(t('paramInput.dynamic.proposalQueryIgnored'));
-          }
-          void syncDashboardCanvasResources(syncedLayout).then((canvasDataSources) => {
+          setLayout(grantedSynced);
+          syncFilterStateAfterLayoutChange(grantedFilters, grantedValues, grantedValues);
+          if (JSON.stringify(nextOther) !== JSON.stringify(current.otherConfig)) setOtherConfig(nextOther);
+          if (nextInterval !== current.savedRefreshInterval) setSavedRefreshInterval(nextInterval);
+          canvasIdentityRef.current.markApplied(identity);
+          const partial = skips.length > 0 || Boolean(applied.warnings?.length) || diffs.some((item) => item.kind === 'spill');
+          write.finish(
+            partial ? 'partial' : 'applied',
+            undefined,
+            changedAppliedIds(current.layout, grantedSynced),
+          );
+          if (!partial) message.success(t('dashboard.aiApplySuccess'));
+          void syncDashboardCanvasResources(grantedSynced).then((canvasDataSources) => {
             if (canvasDataSources == null) return;
             const latest = applyProposalRef.current;
-            if (!write.isCurrent() || latest.selectedDashboardId !== id || latest.layout !== syncedLayout
+            if (!write.isCurrent() || latest.selectedDashboardId !== id || latest.layout !== grantedSynced
               || !latest.isEditMode || latest.locked || latest.appliedNamespaceId !== undefined) return;
-            const nextNamespaceId = resolveLayoutNamespaceId(syncedLayout, canvasDataSources);
+            const nextNamespaceId = resolveLayoutNamespaceId(grantedSynced, canvasDataSources);
             if (nextNamespaceId === undefined) return;
             setNamespaceDraftId(nextNamespaceId);
-            applyQueryState(mergedFilters, nextValues, nextNamespaceId);
+            applyQueryState(grantedFilters, grantedValues, nextNamespaceId);
             setNamespaceSearchVersion((version) => version + 1);
           }).catch(() => undefined);
         })().catch(() => {
@@ -1385,7 +1445,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       return {
         app: 'ops-analysis',
         sections: [
-          buildDashboardCanvasTargetsSection(layout, mode, dashboardId, canvasWrites.read(dashboardId)),
+          buildDashboardCanvasTargetsSection(layout, mode, dashboardId, canvasWrites.read(dashboardId), canvasIdentity.snapshot()),
           buildDashboardEditStateSection({
             dashboardId: selectedDashboard?.data_id,
             name: selectedDashboard?.name,
@@ -1411,6 +1471,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       savedRefreshInterval,
       selectedDashboard?.data_id,
       selectedDashboard?.name,
+      canvasIdentity,
     ]);
 
     const openAddModal = useCallback((groupId?: string) => {

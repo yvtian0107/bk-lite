@@ -12,20 +12,16 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from apps.core.logger import operation_analysis_logger as logger
+from apps.operation_analysis.services.dashboard_editor_catalog import ICON_SIZES as _ICON_SIZES
+from apps.operation_analysis.services.dashboard_editor_catalog import REFRESH_MS as _REFRESH_MS
+from apps.operation_analysis.services.dashboard_editor_catalog import SCALAR_METHODS as _SCALAR_METHODS
+from apps.operation_analysis.services.dashboard_editor_catalog import SCENE_CHART_TYPES, grid_columns, load_widget_capabilities, widget_chart_types
+from apps.operation_analysis.services.dashboard_editor_catalog import widget_specs as catalog_widget_specs
 
-_CAPABILITY_PATH = Path(__file__).with_name("dashboard_widget_capabilities.json")
+# 测试和大屏工具从本模块导入该函数，这里显式保留这个再导出。
+load_widget_capabilities = load_widget_capabilities
 
-
-def load_widget_capabilities() -> dict:
-    with _CAPABILITY_PATH.open(encoding="utf-8") as handle:
-        payload = json.load(handle)
-    if not isinstance(payload, dict):
-        raise ValueError("dashboard widget capabilities must be an object")
-    return payload
-
-
-AI_CHART_TYPES = frozenset(item["type"] for item in load_widget_capabilities().get("widgets") or [] if isinstance(item, dict) and item.get("type"))
-SCENE_CHART_TYPES = frozenset({"networkStatusTopology", "relatedTopology", "applicationTopology", "application3D", "room3D"})
+AI_CHART_TYPES = widget_chart_types()
 
 SCHEMA_VERSION = "1.0"
 
@@ -744,13 +740,8 @@ def _widget_fields(config: dict) -> set[str]:
 
 
 def _proposal_grid_columns() -> int:
-    raw = load_widget_capabilities().get("gridColumns")
-    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
-        return raw
-    return 24
+    return grid_columns()
 
-
-_SCALAR_METHODS = frozenset({"count", "avg", "max", "min", "sum", "latest"})
 
 _OVERLAY_KEYS = (
     "overlayFields",
@@ -805,7 +796,6 @@ _VALUE_CONFIG_KEYS = (
     "autoScroll",
     "scrollSeconds",
 )
-_ICON_SIZES = frozenset({"small", "medium", "large"})
 _SINGLE_STYLE_FIELDS = ("showIcon", "iconSource", "iconKey", "iconImage", "iconPosition", "iconSize", "align")
 _DEFAULT_ICON_KEY = "cc-default"
 _ICON_CATALOG: list[dict] | None = None
@@ -1385,7 +1375,128 @@ def _coerce_widget_item(item: dict) -> dict:
         coerced.pop("interaction", None)
     if group_id not in (None, "") and coerced.get("groupId") in (None, ""):
         coerced["groupId"] = group_id
+    normalize_widget_field_shapes(config)
     return coerced
+
+
+_FIELD_NAME_KEYS = ("name", "field", "key")
+_FIELD_LIST_KEYS = ("selectedFields", "valueFields", "fields", "overlayFields")
+_FIELD_OBJECT_LIST_KEYS = ("pieScalarFields", "topNScalarFields")
+_FIELD_SCALAR_KEYS = (
+    "dimensionField",
+    "valueField",
+    "seriesField",
+    "descriptionField",
+    "topNLabelField",
+    "topNValueField",
+    "multiValueLabelField",
+    "multiValueValueField",
+)
+
+
+def unique_field_name(item) -> str:
+    """对象里只有一个可确认的字段名时才取出。多个候选互相矛盾则不取。"""
+    if isinstance(item, str):
+        return item.strip()
+    if not isinstance(item, dict):
+        return ""
+    found = []
+    for key in _FIELD_NAME_KEYS:
+        value = item.get(key)
+        if isinstance(value, str) and value.strip() and value.strip() not in found:
+            found.append(value.strip())
+    return found[0] if len(found) == 1 else ""
+
+
+def field_name_list(raw) -> list[str] | None:
+    if isinstance(raw, str) and raw.strip():
+        return [raw.strip()]
+    if not isinstance(raw, list):
+        return None
+    names = []
+    for item in raw:
+        text = unique_field_name(item)
+        if not text:
+            return None
+        if text not in names:
+            names.append(text)
+    return names
+
+
+def _role_keys_for_chart(chart: str) -> set[str]:
+    spec = widget_specs().get(str(chart or "")) or {}
+    keys = set()
+    for role in spec.get("roles") or []:
+        if isinstance(role, dict) and role.get("key"):
+            keys.add(str(role["key"]))
+            keys.add(str(role["key"]).split(".", 1)[0])
+    return keys
+
+
+def normalize_widget_field_shapes(config: dict) -> None:
+    """把能唯一确定的对象字段收成现有校验接受的名字。歧义形状保持原样。"""
+    if not isinstance(config, dict):
+        return
+    chart = str(config.get("chartType") or "")
+    for key in _FIELD_LIST_KEYS:
+        if key not in config:
+            continue
+        names = field_name_list(config.get(key))
+        if names is not None:
+            config[key] = names
+    for key in _FIELD_OBJECT_LIST_KEYS:
+        raw = config.get(key)
+        if not isinstance(raw, list):
+            continue
+        rewritten = []
+        mapped = True
+        for item in raw:
+            if isinstance(item, str) and item.strip():
+                rewritten.append(item)
+                continue
+            if isinstance(item, dict) and isinstance(item.get("field"), str) and item.get("field").strip():
+                rewritten.append(item)
+                continue
+            name = unique_field_name(item)
+            if not name or not isinstance(item, dict):
+                mapped = False
+                break
+            copied = dict(item)
+            copied["field"] = name
+            rewritten.append(copied)
+        if mapped:
+            config[key] = rewritten
+    for key in _FIELD_SCALAR_KEYS:
+        value = config.get(key)
+        if isinstance(value, dict):
+            name = unique_field_name(value)
+            if name:
+                config[key] = name
+    raw_fields = config.get("fields")
+    if isinstance(raw_fields, dict):
+        allowed = _role_keys_for_chart(chart)
+        if allowed and raw_fields and all(str(key) in allowed for key in raw_fields):
+            mapped = True
+            for key, value in raw_fields.items():
+                name = unique_field_name(value) if not isinstance(value, str) else value.strip()
+                if not name:
+                    mapped = False
+                    break
+                if "." in str(key):
+                    parent, child = str(key).split(".", 1)
+                    nested = dict(config.get(parent) or {}) if isinstance(config.get(parent), dict) else {}
+                    if nested.get(child) not in (None, "", name):
+                        mapped = False
+                        break
+                    nested[child] = name
+                    config[parent] = nested
+                elif config.get(key) in (None, "", []):
+                    config[key] = [name] if key in _FIELD_LIST_KEYS else name
+                elif config.get(key) != name and config.get(key) != [name]:
+                    mapped = False
+                    break
+            if mapped:
+                config.pop("fields", None)
 
 
 def _widget_field_keys(config: dict) -> list[str]:
@@ -1522,7 +1633,6 @@ def _label_widget(item: dict, config: dict, source: dict) -> dict:
     return labeled
 
 
-_REFRESH_MS = {0: 0, 60: 60_000, 300: 300_000, 600: 600_000, 60_000: 60_000, 300_000: 300_000, 600_000: 600_000}
 _PERCENT_TERMS = ("占比", "%", "percent", "pct")
 _COUNT_TERMS = ("数量", "实例", "count")
 
@@ -2352,7 +2462,7 @@ def _saved_value_map(entry) -> dict:
     if not isinstance(entry, dict):
         return values
     for item in entry.get("params") or []:
-        if isinstance(item, dict) and isinstance(item.get("name"), str) and not _empty_param_value(item.get("value")):
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and "value" in item and item.get("value") not in (None,):
             values[item["name"]] = item.get("value")
     return values
 
@@ -2412,8 +2522,10 @@ def _complete_declared_params(
         if not isinstance(declared, dict) or not declared.get("name"):
             continue
         declared_by_name[declared["name"]] = declared
-        current = dict(provided.get(declared["name"]) or {})
+        submitted_item = provided.get(declared["name"])
+        current = dict(submitted_item or {})
         current["name"] = declared["name"]
+        cleared = isinstance(submitted_item, dict) and submitted_item.get("value") == ""
         current.setdefault("alias_name", declared.get("alias_name"))
         current.setdefault("type", declared.get("type"))
         current.setdefault("filterType", declared.get("filterType"))
@@ -2431,20 +2543,30 @@ def _complete_declared_params(
                 failure = _apply_user_decision(current, declared, choices, utterance, fills, widget_id, index)
                 if failure:
                     return params, pending, failure
-                if _empty_param_value(current.get("value")) and not _apply_saved_value(current, saved_values):
+                if cleared:
+                    current["value"] = submitted_item.get("value")
+                elif _empty_param_value(current.get("value")) and not _apply_saved_value(current, saved_values):
                     _fill_from_choices_or_default(current, declared, choices, utterance, fills, widget_id)
+            elif cleared:
+                current["value"] = submitted_item.get("value")
             elif _empty_param_value(current.get("value")):
                 _apply_saved_value(current, saved_values)
         elif declared.get("required") and declared.get("filterType") == "filter":
-            if _empty_param_value(current.get("value")) and declared.get("default") not in (None, ""):
-                current["value"] = declared.get("default")
-            if _empty_param_value(current.get("value")):
-                choices = static_param_choices(declared)
-                if choices:
-                    multiple = _param_multiple(declared)
-                    current["value"] = [choices[0]["value"]] if multiple else choices[0]["value"]
+            if cleared:
+                current["value"] = submitted_item.get("value")
+            else:
+                if _empty_param_value(current.get("value")) and declared.get("default") not in (None, ""):
+                    current["value"] = declared.get("default")
+                if _empty_param_value(current.get("value")):
+                    choices = static_param_choices(declared)
+                    if choices:
+                        multiple = _param_multiple(declared)
+                        current["value"] = [choices[0]["value"]] if multiple else choices[0]["value"]
+        elif cleared:
+            current["value"] = submitted_item.get("value")
         elif _empty_param_value(current.get("value")):
-            current.pop("value", None)
+            if not _apply_saved_value(current, saved_values):
+                current.pop("value", None)
         params.append(current)
     failure = _align_option_values(params, declared_by_name, index, option_rows, utterance, fills, widget_id)
     if failure:
@@ -3007,16 +3129,19 @@ def _submitted_config(config: dict) -> dict:
 
 def _inherit_omitted_source(config: dict, item: dict, stored_widgets) -> bool:
     """只在对上当前组件、且提案没写数据源时，用这张卡原来的数据源做校验。显式提交的值不回退。"""
-    if "dataSource" in config and config.get("dataSource") is not None:
-        return False
     stored = _stored_widget(stored_widgets, item)
-    if stored is None:
-        return False
-    source = stored.get("dataSource")
-    if source in (None, ""):
-        return False
-    config["dataSource"] = source
-    return True
+    inherited = False
+    if "dataSource" not in config or config.get("dataSource") is None:
+        source = stored.get("dataSource") if isinstance(stored, dict) else None
+        if source not in (None, ""):
+            config["dataSource"] = source
+            inherited = True
+    if isinstance(stored, dict) and _same_saved_source(stored.get("dataSource"), config.get("dataSource")):
+        stored_config = stored.get("valueConfig") if isinstance(stored.get("valueConfig"), dict) else stored
+        for key in ("dimensionField", "valueField", "selectedFields"):
+            if config.get(key) in (None, "", []) and stored_config.get(key) not in (None, "", []):
+                config[key] = stored_config.get(key)
+    return inherited
 
 
 def _partial_same_binding(stored, source_id, chart_type) -> bool:
@@ -3094,6 +3219,7 @@ def _take_datasource_widget(
     stored_widgets=None,
 ) -> dict | None:
     _drop_retired_topn(config)
+    normalize_widget_field_shapes(config)
     submitted = _submitted_config(config)
     _inherit_omitted_source(config, item, stored_widgets)
     source = _brief_for_datasource(by_id, config.get("dataSource"))
@@ -3398,14 +3524,18 @@ def _build_prepared_proposal(
     for failed, item in deferred:
         pending = failed.get("pending") or [{}]
         detail = pending[0] if isinstance(pending[0], dict) else {}
-        state["skipped"].append(
-            {
-                "i": item.get("i") or item.get("id"),
-                "name": item.get("name"),
-                "reason": failed.get("reason") or "rejected",
-                "missing": detail.get("missing") or detail.get("fields"),
-            }
-        )
+        skip = {
+            "i": item.get("i") or item.get("id"),
+            "name": item.get("name"),
+            "reason": failed.get("reason") or "rejected",
+            "missing": detail.get("missing") or detail.get("fields"),
+        }
+        field = detail.get("field") or ((detail.get("fields") or [None])[0] if isinstance(detail.get("fields"), list) else None)
+        if field:
+            skip["field"] = field
+        if detail.get("allowedFields"):
+            skip["allowedFields"] = detail.get("allowedFields")
+        state["skipped"].append(skip)
     return _pack_prepared_proposal(proposal, briefs, by_id, state)
 
 
@@ -3483,10 +3613,20 @@ def _saved_source_entries(raw) -> list[dict]:
     return sources
 
 
+def _canvas_geometry(item: dict) -> dict:
+    geometry = {}
+    for key in ("x", "y", "w", "h"):
+        value = item.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        geometry[key] = value
+    return geometry
+
+
 def _canvas_widget_entry(item: dict) -> dict:
-    """短名单和完整快照都收成同一份：编号、名称、图表类型、数据源、已存参数。不带整份编辑配置。"""
+    """短名单和完整快照都收成同一份：编号、名称、几何基线、图表类型、数据源、已存参数。不带整份编辑配置。"""
     name = item.get("name") if isinstance(item.get("name"), str) else ""
-    entry = {"i": item["i"], "name": name.strip()}
+    entry = {"i": item["i"], "name": name.strip(), **_canvas_geometry(item)}
     config = item.get("valueConfig") if isinstance(item.get("valueConfig"), dict) else {}
     chart = item.get("chartType") if isinstance(item.get("chartType"), str) else config.get("chartType")
     if isinstance(chart, str) and chart:
@@ -3504,6 +3644,10 @@ def _canvas_widget_entry(item: dict) -> dict:
     sources = _saved_source_entries(raw_sources)
     if sources:
         entry["sources"] = sources
+    for key in ("dimensionField", "valueField"):
+        value = item.get(key) if item.get(key) not in (None, "") else config.get(key)
+        if isinstance(value, str) and value:
+            entry[key] = value
     return entry
 
 
@@ -3575,8 +3719,20 @@ def _with_locked_mode(targets: dict, page_context) -> dict:
     return {**targets, "mode": mode}
 
 
+def _copy_canvas_identity(targets: dict, source: dict) -> None:
+    revision = source.get("canvasRevision")
+    if isinstance(revision, int) and not isinstance(revision, bool):
+        targets["canvasRevision"] = revision
+    epoch = source.get("sessionEpoch")
+    if isinstance(epoch, str) and epoch:
+        targets["sessionEpoch"] = epoch
+    request_turn = source.get("requestTurn")
+    if isinstance(request_turn, int) and not isinstance(request_turn, bool):
+        targets["requestTurn"] = request_turn
+
+
 def dashboard_canvas_targets(page_context) -> dict | None:
-    """从本轮页面状态抽出组件编号、名称、数据源和已存参数。
+    """从本轮页面状态抽出组件编号、名称、几何基线、数据源和已存参数。
 
     完整快照超过页面文字预算时会被换成提示句。短名单一直保留，优先用它。
     只读面的 mode 一并带上，编辑和查看不带，避免两份快照只因模式不同就对不上。
@@ -3588,11 +3744,17 @@ def dashboard_canvas_targets(page_context) -> dict | None:
             targets["dashboardId"] = compact["dashboardId"]
             if isinstance(compact.get("lastWrite"), dict):
                 targets["lastWrite"] = compact["lastWrite"]
+        _copy_canvas_identity(targets, compact)
         return _with_locked_mode(targets, page_context)
     snapshot = _canvas_from_section(page_context, "dashboard-edit-state")
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("layout"), list):
         return None
-    return _with_locked_mode(_targets_from_layout(snapshot.get("layout")), page_context)
+    targets = _targets_from_layout(snapshot.get("layout"))
+    _copy_canvas_identity(targets, snapshot)
+    compact = _canvas_from_section(page_context, "dashboard-canvas-targets")
+    if isinstance(compact, dict):
+        _copy_canvas_identity(targets, compact)
+    return _with_locked_mode(targets, page_context)
 
 
 def _canvas_entries(raw) -> list[dict]:
@@ -3880,20 +4042,33 @@ def _retarget_canvas_proposal(proposal: dict, canvas: dict, utterance: str) -> d
     unknown_widget_edits = [
         item
         for item in layout
-        if isinstance(item, dict) and item.get("removed") is not True and _entry_id(item) not in widget_ids and _entry_id(item) not in group_ids
+        if isinstance(item, dict)
+        and item.get("removed") is not True
+        and _entry_id(item) not in widget_ids
+        and _entry_id(item) not in group_ids
+        and item.get("itemType") != "group"
+        and item.get("type") != "group"
     ]
     if unknown_widget_edits:
-        allow_utterance = _ADD_WIDGET_RE.search(user_utterance(utterance)) is None
-        assigned = _assign_ids(
-            unknown_widget_edits,
-            widgets,
-            utterance if allow_utterance else "",
-            taken_widgets,
-            pair_unnamed=False,
-            allow_new=True,
-        )
-        if _write_assigned_ids(unknown_widget_edits, assigned, require=_has_chart_type) == "miss":
-            return _canvas_miss(widgets, groups)
+        canvas_names = {_compact_name(item.get("name")) for item in widgets if _compact_name(item.get("name"))}
+        pending = []
+        for item in unknown_widget_edits:
+            name = _compact_name(item.get("name"))
+            if name and name not in canvas_names and _has_chart_type(item):
+                continue
+            pending.append(item)
+        if pending:
+            allow_utterance = _ADD_WIDGET_RE.search(user_utterance(utterance)) is None
+            assigned = _assign_ids(
+                pending,
+                widgets,
+                utterance if allow_utterance else "",
+                taken_widgets,
+                pair_unnamed=False,
+                allow_new=True,
+            )
+            if _write_assigned_ids(pending, assigned, require=_has_chart_type) == "miss":
+                return _canvas_miss(widgets, groups)
 
     moved = _moved_group_ids(proposal.get("groups"), next_groups)
     for item in layout:
@@ -4678,11 +4853,7 @@ _ROLE_KEYS = {
 
 
 def widget_specs() -> dict[str, dict]:
-    specs = {}
-    for item in load_widget_capabilities().get("widgets") or []:
-        if isinstance(item, dict) and item.get("type"):
-            specs[str(item["type"])] = item
-    return specs
+    return catalog_widget_specs()
 
 
 def compact_text(text: str) -> str:
@@ -4702,10 +4873,6 @@ def user_utterance(message: str) -> str:
     return text
 
 
-def is_widget_removal(message: str) -> bool:
-    return bool(_REMOVE_RE.search(user_utterance(message)))
-
-
 _DEFERRED_RE = re.compile(r"字段|筛选|单位|小数|阈值|精度|换算|值映射")
 _UNSUPPORTED_RE = re.compile(r"分组|刷新周期|刷新间隔|另存|导出|网络拓扑|关联拓扑|场景组件|仪表盘改名|盘名")
 _BUILD_RE = re.compile(r"搭盘|搭一个|搭建|搞一个|帮我.*仪表盘|加一张|加个|再加|新建.*仪表盘|创建.*仪表盘")
@@ -4721,7 +4888,6 @@ _IMPLICIT_WIDGET_GOAL_RE = re.compile(
 _BUILD_NEGATION_RE = re.compile(r"(?:不想|不要|无需|别).{0,6}(?:搭建|创建|新建|新增|增加|生成|制作|配置)")
 _SPLIT_RE = re.compile(r"加一张|加个|再加|搭一个|(?:新建|新增|增加|创建).*仪表盘")
 _EDIT_RE = re.compile(r"改成|改为|换成|调成|调整|改名|标题|布局|每行|一行|宽度|高度|并排|挪到|移到|交换|删除|去掉|移除")
-_REVISE_RE = _EDIT_RE
 _CHART_ALIASES = (
     ("事件时间线", "eventTimeline"),
     ("时间线", "eventTimeline"),
@@ -4742,14 +4908,14 @@ _CHART_ALIASES = (
     ("表格", "table"),
     ("卡片", "cardList"),
 )
-_TITLE_RE = re.compile(r"把(?P<src>.+?)的?(?:标题|名字)(?:改成|改为|换成)(?P<dst>.+)")
-_DESC_RE = re.compile(r"把(?P<src>.+?)的说明(?:改成|改为|换成)(?P<dst>.+)")
-_CHART_RE = re.compile(r"把(?P<src>.+?)(?:改成|换成|改为)(?P<chart>事件时间线|时间线|事件表格|卡片列表|节点关系图|关系拓扑|柱状图|柱状|折线图|折线|饼图|雷达图|雷达|多值指标|多值|单值指标|单值|排行|TopN|表格|卡片)")
-_MOVE_RE = re.compile(r"把(?P<src>.+?)(?:挪到|移到)(?P<place>上面|下面|底部|左边|右边)")
-_SIDE_RE = re.compile(r"把(?P<a>.+?)和(?P<b>.+?)并排")
-_SWAP_RE = re.compile(r"交换(?P<a>.+?)和(?P<b>.+)")
-_WIDTH_ONE_RE = re.compile(r"把(?P<src>.+?)的?宽度(?:改成|改为|为|到)(?P<size>\d+)")
-_HEIGHT_ONE_RE = re.compile(r"把(?P<src>.+?)的?高度(?:改成|改为|为|到)(?P<size>\d+)")
+
+
+def _chart_type_from_text(text: str) -> str:
+    folded = str(text or "")
+    for label, chart_type in _CHART_ALIASES:
+        if label.lower() in folded.lower():
+            return chart_type
+    return ""
 
 
 def _creates_new_dashboard(utterance: str) -> bool:
@@ -4816,174 +4982,3 @@ def preserve_placed_widgets(layout: list[dict]) -> list[dict]:
         else:
             omitted.append(item)
     return fit_layout_to_grid(placed, columns) + omitted
-
-
-def _trim_clause(text: str) -> str:
-    return re.sub(r"(吗|吧|了|啊|呀)+$", "", str(text or "").strip(" ，。！？、"))
-
-
-def _match_widgets(layout: list[dict], needle: str) -> list[dict]:
-    compact_needle = compact_text(_trim_clause(needle))
-    if len(compact_needle) < 1:
-        return []
-    matched = []
-    for item in layout:
-        if not isinstance(item, dict):
-            continue
-        name = compact_text(str(item.get("name") or ""))
-        widget_id = compact_text(str(item.get("i") or ""))
-        if name and (name in compact_needle or compact_needle in name):
-            matched.append(item)
-        elif widget_id and widget_id in compact_needle:
-            matched.append(item)
-    return matched
-
-
-def _one_widget(layout: list[dict], needle: str) -> tuple[dict | None, str]:
-    matched = _match_widgets(layout, needle)
-    if len(matched) == 1:
-        return matched[0], ""
-    if not matched:
-        return None, "没有找到要改的组件，请说出组件标题。"
-    names = "、".join(str(item.get("name") or item.get("i")) for item in matched)
-    return None, f"匹配到多个组件（{names}），请说出完整标题。"
-
-
-def _chart_type_from_text(text: str) -> str:
-    folded = str(text or "")
-    for label, chart_type in _CHART_ALIASES:
-        if label.lower() in folded.lower():
-            return chart_type
-    return ""
-
-
-def _small_positive_int(value: str) -> int | None:
-    text = str(value or "").strip()
-    if text.isdigit():
-        number = int(text)
-        return number if 1 <= number <= 12 else None
-    digits = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-    if text in digits:
-        return digits[text]
-    if text == "十":
-        return 10
-    if text.startswith("十") and text[1:] in digits:
-        return 10 + digits[text[1:]]
-    return None
-
-
-def _apply_uniform_layout(layout: list[dict], message: str) -> list[dict] | None:
-    from apps.operation_analysis.services.dashboard_widget_draft import pack_widgets
-
-    compact = compact_text(user_utterance(message))
-    per_row_match = re.search(r"(?:每行|一行)(?:放|展示|显示|排|摆)?(?P<count>\d{1,2}|[一二两三四五六七八九十]{1,3})(?:个|列)", compact)
-    width_match = re.search(r"宽(?:度)?(?:改为|改成|为|到)?(\d+)", compact)
-    height_match = re.search(r"高(?:度)?(?:改为|改成|为|到)?(\d+)", compact)
-    single_width = _WIDTH_ONE_RE.search(user_utterance(message))
-    single_height = _HEIGHT_ONE_RE.search(user_utterance(message))
-    if single_width and not re.search(r"布局|每行", single_width.group("src")):
-        width_match = None
-    if single_height and not re.search(r"布局|每行", single_height.group("src")):
-        height_match = None
-    per_row = _small_positive_int(per_row_match.group("count")) if per_row_match else None
-    width = int(width_match.group(1)) if width_match else None
-    height = int(height_match.group(1)) if height_match else None
-    if per_row:
-        width = width or max(1, 12 // max(1, per_row))
-    if not width and height is None:
-        return None
-    if width:
-        per = max(1, 12 // max(1, width))
-        packed = pack_widgets(layout, per_row=per)
-        if height is not None:
-            packed = [{**item, "h": height} for item in packed]
-        return packed
-    return [{**item, "h": height} for item in layout]
-
-
-def revise_dashboard_proposal(proposal: dict | None, message: str) -> dict:  # noqa: C901
-    """在当前画布上改标题、说明、布局、图表类型或删除。认不出目标时返回 reply。"""
-    from apps.operation_analysis.services.dashboard_widget_draft import widget_matches_removal
-
-    if not isinstance(proposal, dict):
-        return {"reply": "还看不到当前画布，不能改组件。"}
-    layout = [dict(item) for item in (proposal.get("layout") or []) if isinstance(item, dict)]
-    utterance = user_utterance(message)
-    reply = ""
-    if _REMOVE_RE.search(utterance):
-        matched = [item for item in layout if widget_matches_removal(item, message)]
-        if not matched:
-            return {"reply": "没有找到要去掉的组件，请说出图上的标题。"}
-        if len(matched) > 1:
-            names = "、".join(str(item.get("name") or item.get("i")) for item in matched)
-            return {"reply": f"匹配到多个组件（{names}），请说出完整标题。"}
-        layout = [item for item in layout if item not in matched]
-    title_match = _TITLE_RE.search(utterance)
-    if title_match:
-        widget, reply = _one_widget(layout, title_match.group("src"))
-        if widget:
-            widget["name"] = _trim_clause(title_match.group("dst"))
-    desc_match = _DESC_RE.search(utterance)
-    if desc_match and not reply:
-        widget, reply = _one_widget(layout, desc_match.group("src"))
-        if widget:
-            widget["description"] = _trim_clause(desc_match.group("dst"))
-    chart_match = _CHART_RE.search(utterance)
-    if chart_match and not reply:
-        widget, reply = _one_widget(layout, chart_match.group("src"))
-        chart_type = _chart_type_from_text(chart_match.group("chart"))
-        if widget and chart_type:
-            config = dict(widget.get("valueConfig") or {})
-            config["chartType"] = chart_type
-            widget["valueConfig"] = config
-    for pattern, key in ((_WIDTH_ONE_RE, "w"), (_HEIGHT_ONE_RE, "h")):
-        found = pattern.search(utterance)
-        if not found or reply or re.search(r"布局|每行", found.group("src")):
-            continue
-        widget, reply = _one_widget(layout, found.group("src"))
-        if widget:
-            widget[key] = int(found.group("size"))
-    uniform = None if reply else _apply_uniform_layout(layout, message)
-    if uniform is not None:
-        layout = uniform
-    move_match = _MOVE_RE.search(utterance)
-    if move_match and not reply:
-        widget, reply = _one_widget(layout, move_match.group("src"))
-        if widget:
-            place = move_match.group("place")
-            bottom = max((int(item.get("y") or 0) + int(item.get("h") or 3) for item in layout), default=0)
-            if place in {"下面", "底部"}:
-                widget["y"] = bottom
-                widget["x"] = 0
-            elif place == "上面":
-                widget["y"] = 0
-            elif place == "左边":
-                widget["x"] = 0
-            elif place == "右边":
-                widget["x"] = max(0, 12 - int(widget.get("w") or 4))
-    side_match = _SIDE_RE.search(utterance)
-    if side_match and not reply:
-        left, left_reply = _one_widget(layout, side_match.group("a"))
-        right, right_reply = _one_widget(layout, side_match.group("b"))
-        reply = left_reply or right_reply
-        if left and right:
-            right["x"] = int(left.get("x") or 0) + int(left.get("w") or 4)
-            right["y"] = left.get("y") or 0
-    swap_match = _SWAP_RE.search(utterance)
-    if swap_match and not reply:
-        first, first_reply = _one_widget(layout, swap_match.group("a"))
-        second, second_reply = _one_widget(layout, swap_match.group("b"))
-        reply = first_reply or second_reply
-        if first and second:
-            for key in ("x", "y", "w", "h"):
-                first[key], second[key] = second.get(key), first.get(key)
-    if reply:
-        return {"reply": reply}
-    if layout == [dict(item) for item in (proposal.get("layout") or []) if isinstance(item, dict)] and not _REMOVE_RE.search(utterance):
-        if _REVISE_RE.search(utterance):
-            return {"reply": "没有识别出要改的标题、布局或图表，请说得更具体一些。"}
-    return {
-        "schemaVersion": proposal.get("schemaVersion") or SCHEMA_VERSION,
-        "layout": layout,
-        "filters": proposal.get("filters") or [],
-    }

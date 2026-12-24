@@ -102,6 +102,7 @@ TOOL_FAILURE_AUTHZ = "authz"
 TOOL_FAILURE_CONFIG = "config"
 TOOL_FAILURE_INTERNAL = "internal"
 TOOL_FAILURE_OTHER = "other"
+TOOL_FAILURE_REPAIRABLE = "repairable"
 
 # 与 chat.plannedStep.abortedByCredentials 同一句。配置正则认不出它。
 CHAT_VAULT_STOP_ZH = "步骤因凭据、权限或配置失败已中止"
@@ -147,6 +148,41 @@ _CONFIG_FAILURE_RE = re.compile(
 )
 
 
+def _tool_failure_payload(content: Any) -> dict | None:
+    if isinstance(content, dict):
+        return content
+    if not isinstance(content, str):
+        return None
+    text = content.strip()
+    candidates = [text]
+    marker = "执行失败:"
+    if marker in text:
+        candidates.append(text.split(marker, 1)[1].strip())
+    for item in candidates:
+        if not item.startswith("{"):
+            continue
+        try:
+            payload = json.loads(item)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(payload, dict):
+            return payload
+    return None
+
+
+def tool_failure_class(content: Any) -> str:
+    payload = _tool_failure_payload(content)
+    if not payload:
+        return ""
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    value = data.get("failureClass") or payload.get("failureClass")
+    return str(value) if value else ""
+
+
+def is_repairable_tool_failure(content: Any) -> bool:
+    return tool_failure_class(content) == TOOL_FAILURE_REPAIRABLE
+
+
 def _tool_failure_text(content: Any) -> str:
     if content is None:
         return ""
@@ -161,15 +197,12 @@ def classify_tool_failure_kind(content: Any, status: str = "") -> str:
     """把工具/技能脚本失败分成凭据/权限/配置/其它，供外层决定是否重规划。"""
     if is_control_guidance(content):
         return TOOL_FAILURE_OTHER
+    if is_repairable_tool_failure(content):
+        return TOOL_FAILURE_OTHER
     # 这句现有中止文案不匹配配置正则。先认它，避免落成其它类型后继续重规划。
     if chat_vault_stop_in(_tool_failure_text(content)):
         return TOOL_FAILURE_CONFIG
-    payload = content
-    if isinstance(content, str):
-        try:
-            payload = json.loads(content)
-        except (ValueError, TypeError):
-            payload = None
+    payload = _tool_failure_payload(content)
     if str(status or "").lower() != "error" and isinstance(payload, dict) and payload.get("success") is True and not is_tool_result_failure(payload):
         return TOOL_FAILURE_OTHER
     text = _tool_failure_text(content)
@@ -206,7 +239,7 @@ def is_non_replanable_tool_failure(content: Any, status: str = "") -> bool:
 
     技能脚本失败常带 [OPSPILOT_SKILL_RESULT]，仍按同一套分型；扫包/成功/改命令提示除外。
     """
-    if is_control_guidance(content):
+    if is_control_guidance(content) or is_repairable_tool_failure(content):
         return False
     return classify_tool_failure_kind(content, status) in {
         TOOL_FAILURE_AUTHN,
@@ -244,7 +277,7 @@ _SUBSTITUTE_PLAN_MARKERS = ("uvx", "白名单内的命令", "替代执行方案"
 
 def is_missing_tool_params_failure(content: Any, status: str = "") -> bool:
     """工具/校验因查询必填参数缺失失败，应问用户而不是换工具或编 CLI。"""
-    if is_non_replanable_tool_failure(content, status):
+    if is_non_replanable_tool_failure(content, status) or is_repairable_tool_failure(content):
         return False
     text = _tool_failure_text(content)
     if not text:

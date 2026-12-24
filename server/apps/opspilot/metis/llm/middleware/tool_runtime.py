@@ -250,56 +250,6 @@ def repeated_or_search_denial(request: Any) -> ToolMessage | None:
     return None
 
 
-_PREPARE_TOOLS = frozenset({"prepare_dashboard_proposal", "prepare_screen_proposal"})
-_WRITE_SCOPE_ATTEMPTS = 2
-
-
-def _proposal_fingerprint(args: Any) -> str:
-    proposal = args.get("proposal") if isinstance(args, dict) else None
-    if not isinstance(proposal, dict):
-        return ""
-    return json.dumps(proposal, ensure_ascii=False, sort_keys=True, default=str)
-
-
-def _is_write_scope_result(content: str) -> bool:
-    return '"reason": "write_scope"' in content or '"reason":"write_scope"' in content
-
-
-def write_scope_retry_denial(request: Any) -> ToolMessage | None:
-    """同一份越界方案不再提交。两次仍对不上授权时停止，并让模型向用户说明差在哪。"""
-    call = getattr(request, "tool_call", None) or {}
-    name = str(call.get("name") or "")
-    if name not in _PREPARE_TOOLS:
-        return None
-    prior_args: dict[str, Any] = {}
-    failures = 0
-    repeated = False
-    current = _proposal_fingerprint(call.get("args") or {})
-    for message in _request_messages(request):
-        if isinstance(message, AIMessage):
-            for previous in message.tool_calls or []:
-                if previous.get("name") == name:
-                    prior_args[str(previous.get("id") or "")] = previous.get("args") or {}
-            continue
-        if not _is_finished_tool_result(message) or str(getattr(message, "name", "") or "") != name:
-            continue
-        content = str(getattr(message, "content", "") or "")
-        if not _is_write_scope_result(content):
-            continue
-        failures += 1
-        if current and _proposal_fingerprint(prior_args.get(str(getattr(message, "tool_call_id", "") or ""), {})) == current:
-            repeated = True
-    if not repeated and failures < _WRITE_SCOPE_ATTEMPTS:
-        return None
-    reason = "这份方案已经因为超出授权被拒绝过。" if repeated else "方案已经两次超出本轮授权。"
-    return ToolMessage(
-        content=(f"{POLICY_RESULT_MARKER} {reason}不要再调用 {name}。" "向用户说明差在哪个组件或字段，并询问下一步，不要说已经改好。"),
-        tool_call_id=str(call.get("id") or ""),
-        name=name,
-        status="error",
-    )
-
-
 def terminal_success_denial(request: Any) -> ToolMessage | None:
     """工具结果已声明不要再次调用时，同名工具不再执行，参数变了也一样。"""
     call = getattr(request, "tool_call", None) or {}
@@ -542,12 +492,7 @@ class ToolVisibilityMiddleware(AgentMiddleware):
         denied = self._deny_invisible_tool(request)
         if denied is not None:
             return denied
-        repeated = (
-            terminal_success_denial(request)
-            or write_scope_retry_denial(request)
-            or repeated_successful_tool_denial(request)
-            or repeated_or_search_denial(request)
-        )
+        repeated = terminal_success_denial(request) or repeated_successful_tool_denial(request) or repeated_or_search_denial(request)
         if repeated is not None:
             return repeated
         return handler(request)
@@ -556,12 +501,7 @@ class ToolVisibilityMiddleware(AgentMiddleware):
         denied = self._deny_invisible_tool(request)
         if denied is not None:
             return denied
-        repeated = (
-            terminal_success_denial(request)
-            or write_scope_retry_denial(request)
-            or repeated_successful_tool_denial(request)
-            or repeated_or_search_denial(request)
-        )
+        repeated = terminal_success_denial(request) or repeated_successful_tool_denial(request) or repeated_or_search_denial(request)
         if repeated is not None:
             return repeated
         return await handler(request)

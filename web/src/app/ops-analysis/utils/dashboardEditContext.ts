@@ -97,7 +97,7 @@ const savedSources = (raw: unknown) => {
 };
 
 /**
- * 完整快照超过页面文字预算时会被整段换成提示句。删改仍然需要每张卡的编号、数据源和已存参数，
+ * 完整快照超过页面文字预算时会被整段换成提示句。删改仍然需要每张卡的编号、几何基线、数据源和已存参数，
  * 所以这些字段单独放在一条短段落里，不随快照一起被丢掉。不带整份编辑配置。
  */
 export const buildDashboardCanvasTargetsSection = (
@@ -105,6 +105,7 @@ export const buildDashboardCanvasTargetsSection = (
   mode?: DashboardEditSnapshotInput['mode'],
   dashboardId?: string | number,
   lastWrite?: CanvasWriteReceipt,
+  identity?: { canvasRevision: number; sessionEpoch: string; requestTurn?: number },
 ): AiContextSection => {
   const widgets: Record<string, unknown>[] = [];
   const groups: { i: string; name: string }[] = [];
@@ -116,6 +117,9 @@ export const buildDashboardCanvasTargetsSection = (
       continue;
     }
     const widget: Record<string, unknown> = { i: item.i, name };
+    for (const key of ['x', 'y', 'w', 'h'] as const) {
+      if (typeof item[key] === 'number' && Number.isFinite(item[key])) widget[key] = item[key];
+    }
     const config = isRecord(item.valueConfig) ? item.valueConfig as Record<string, unknown> : undefined;
     if (config) {
       if (typeof config.chartType === 'string' && config.chartType) widget.chartType = config.chartType;
@@ -127,10 +131,17 @@ export const buildDashboardCanvasTargetsSection = (
       if (params.length) widget.params = params;
       const sources = savedSources(config.sources);
       if (sources.length) widget.sources = sources;
+      if (typeof config.dimensionField === 'string' && config.dimensionField) widget.dimensionField = config.dimensionField;
+      if (typeof config.valueField === 'string' && config.valueField) widget.valueField = config.valueField;
     }
     widgets.push(widget);
   }
   const body: Record<string, unknown> = { widgets, groups, dashboardId, lastWrite };
+  if (identity) {
+    body.canvasRevision = identity.canvasRevision;
+    body.sessionEpoch = identity.sessionEpoch;
+    if (identity.requestTurn != null) body.requestTurn = identity.requestTurn;
+  }
   if (mode === 'share' || mode === 'homepage' || mode === 'playback' || mode === 'render') {
     body.mode = mode;
   }

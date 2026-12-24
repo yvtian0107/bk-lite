@@ -1,5 +1,5 @@
 /**
- * 对话回执和页面共用的本轮结果。文案只走固定词条，不把内部 reason 拼进句子。
+ * 对话回执和页面共用的本轮结果。核对和跳过留在对话里，页面不为此弹提示。
  */
 
 export type AnalysisSurface = 'dashboard' | 'screen';
@@ -11,6 +11,7 @@ export interface AnalysisTurnMessage {
 export interface AnalysisTurnPresentation {
   write: boolean;
   proposalId?: string;
+  taskSeq?: number;
   messages: AnalysisTurnMessage[];
 }
 
@@ -25,6 +26,7 @@ export interface CanvasWriteReceipt {
   proposalId: string;
   outcome: 'applied' | 'partial' | 'noop' | 'refused';
   corrections?: CanvasWriteCorrection[];
+  appliedIds?: Array<{ submittedId?: string; appliedId: string }>;
 }
 
 type CanvasId = string | number | undefined;
@@ -36,21 +38,33 @@ export const createCanvasWrites = () => {
   return {
     begin(id: CanvasId, proposalId?: string) {
       const ticket = ++generation;
-      last = undefined;
       const isCurrent = () => ticket === generation;
       return {
         isCurrent,
-        finish(outcome: CanvasWriteReceipt['outcome'], corrections?: CanvasWriteCorrection[]) {
-          if (isCurrent() && proposalId && id != null) {
-            last = {
-              id,
-              receipt: {
-                proposalId,
-                outcome,
-                ...(corrections?.length ? { corrections } : {}),
-              },
-            };
+        finish(
+          outcome: CanvasWriteReceipt['outcome'],
+          corrections?: CanvasWriteCorrection[],
+          appliedIds?: CanvasWriteReceipt['appliedIds'],
+        ) {
+          if (!isCurrent() || !proposalId || id == null) return;
+          const previous = last && last.id === id ? last.receipt : undefined;
+          if (
+            previous
+            && previous.proposalId === proposalId
+            && previous.outcome !== 'refused'
+            && outcome === 'refused'
+          ) {
+            return;
           }
+          last = {
+            id,
+            receipt: {
+              proposalId,
+              outcome,
+              ...(corrections?.length ? { corrections } : {}),
+              ...(appliedIds?.length ? { appliedIds } : {}),
+            },
+          };
         },
       };
     },
@@ -86,12 +100,9 @@ const readTurn = (payload: Record<string, unknown> | null) => {
     outcome: typeof turn.outcome === 'string' ? turn.outcome : '',
     review: typeof turn.review === 'string' ? turn.review : '',
     proposalId: typeof turn.proposalId === 'string' ? turn.proposalId : undefined,
+    taskSeq: typeof turn.taskSeq === 'number' ? turn.taskSeq : undefined,
     surface: turn.surface,
   };
-};
-
-const pushUnique = (messages: AnalysisTurnMessage[], key: string) => {
-  if (!messages.some((item) => item.key === key)) messages.push({ key });
 };
 
 export const presentAnalysisTurn = (
@@ -102,8 +113,9 @@ export const presentAnalysisTurn = (
   const turn = readTurn(payload);
   const messages: AnalysisTurnMessage[] = [];
   const proposalId = turn?.proposalId;
+  const taskSeq = turn?.taskSeq;
   if (options.locked) {
-    return { write: false, messages, proposalId };
+    return { write: false, messages, proposalId, taskSeq };
   }
   const refused = !payload || payload.ok === false || (turn && (
     (turn.surface != null && turn.surface !== options.surface)
@@ -111,9 +123,7 @@ export const presentAnalysisTurn = (
     || (turn.outcome === 'prepared' && !proposalId)
   ));
   if (refused) {
-    return { write: false, messages, proposalId };
+    return { write: false, messages, proposalId, taskSeq };
   }
-  if (turn?.review === 'unchecked') pushUnique(messages, 'dashboard.aiTurnUnchecked');
-  if (turn?.review === 'advisory') pushUnique(messages, 'dashboard.aiTurnAdvisory');
-  return { write: true, messages, proposalId };
+  return { write: true, messages, proposalId, taskSeq };
 };

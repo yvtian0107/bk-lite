@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage
 
 from apps.operation_analysis.services.analysis_ai_harness import classify_analysis_turn
 from apps.opspilot.metis.llm.agent.tool_execution_planner import ToolExecutionPlanner
+from apps.opspilot.services.skill_channel_chat_service import _remember_dashboard_canvas, _remember_screen_canvas
 
 SEARCH = "search_data_sources"
 DASHBOARD = "prepare_dashboard_proposal"
@@ -80,12 +81,48 @@ async def test_screen_write_steps_include_the_capability_tool():
     settled = await _replay("把 CPU 标题改成故障", [SEARCH, ASK], [SCREEN], extra=canvas, names=names)
     assert capability in settled[-1] and SCREEN in settled[-1]
     built = await _replay("新建一个 CPU 折线图", [SEARCH], extra=canvas, names=names)
-    assert capability in built[0] and SEARCH in built[0]
+    assert SEARCH in built[0]
+    assert capability not in built[0]
     assert capability in built[-1] and SCREEN in built[-1]
     redesigned = await _replay("重新设计这张大屏", [SEARCH], extra=canvas, names=names)
     assert capability in redesigned[-1] and SCREEN in redesigned[-1]
     dashboard = {"dashboard_canvas": {"dashboardId": 7}}
-    assert await _replay("把 CPU 标题改成故障", [SEARCH, ASK], extra=dashboard, names=names) == [[DASHBOARD]]
+    dashboard_capability = "describe_dashboard_capability"
+    dashboard_names = (*ANALYSIS, capability, dashboard_capability, "describe_datasource_capability")
+    dashboard_steps = await _replay("把 CPU 标题改成故障", [SEARCH, ASK], extra=dashboard, names=dashboard_names)
+    assert dashboard_capability in dashboard_steps[-1] and DASHBOARD in dashboard_steps[-1]
+    assert capability not in dashboard_steps[-1]
+    screen_steps = await _replay("把 CPU 标题改成故障", [SEARCH, ASK], [SCREEN], extra=canvas, names=dashboard_names)
+    assert capability in screen_steps[-1] and SCREEN in screen_steps[-1]
+    assert dashboard_capability not in screen_steps[-1]
+
+
+@pytest.mark.parametrize(
+    "surface,canvas_id,label,rows_key,compact_key,prepare",
+    [("dashboard", 109, "仪表盘", "layout", "widgets", DASHBOARD), ("screen", 47, "大屏", "items", "items", SCREEN)],
+)
+async def test_page_context_ingest_and_planner_keep_the_current_surface(surface, canvas_id, label, rows_key, compact_key, prepare):
+    """完整编辑态或仅有短名单时，两个采集器也只能识别当前画布。"""
+    identity = {f"{surface}Id": canvas_id, "mode": "edit", "canvasRevision": 1, "sessionEpoch": "epoch", "requestTurn": 1}
+    compact = {**identity, compact_key: []}
+    capability = f"describe_{surface}_capability"
+    other = "screen" if surface == "dashboard" else "dashboard"
+    names = (*ANALYSIS, "describe_screen_capability", "describe_dashboard_capability")
+    for full in (True, False):
+        sections = [{"id": f"{surface}-canvas-targets", "content": json.dumps(compact)}]
+        if full:
+            sections.append({"id": f"{surface}-edit-state", "content": json.dumps({**identity, rows_key: []})})
+        page = {"sections": sections}
+        params = {}
+        _remember_dashboard_canvas(params, page)
+        _remember_screen_canvas(params, page)
+        assert params[f"{surface}_canvas"][f"{surface}Id"] == canvas_id
+        assert f"{other}_canvas" not in params, params
+        steps = await _replay(f"帮我做一个 CMDB 模型概览{label}", [SEARCH], [capability], [prepare], extra=params, names=names)
+        invoked = {tool for step in steps for tool in step}
+        assert prepare in invoked and capability in invoked, (params, steps)
+        assert f"prepare_{other}_proposal" not in invoked and f"describe_{other}_capability" not in invoked, (params, steps)
+        assert "edit_state_too_long" not in params
 
 
 async def test_settled_revise_collapses_to_the_current_canvas_tool():
@@ -114,6 +151,14 @@ async def test_unrelated_tool_plan_is_not_forced_to_ask_or_use_analysis():
     for names in (("search_logs", ASK), (*ANALYSIS, "search_logs")):
         assert await _replay("改一下", ["search_logs"], names=names) == [["search_logs"]]
         assert await _replay("把日志标题改成故障", ["search_logs"], names=names) == [["search_logs"]]
+
+
+async def test_unlisted_chart_wording_keeps_the_planned_screen_prepare_tool():
+    canvas = {"screen_canvas": {"screenId": 7, "selectedId": "pie"}}
+    steps = await _replay("把这个图换一种更适合展示占比的形式", [SCREEN], extra=canvas)
+    assert any(SCREEN in step for step in steps)
+    blocked = await _replay("先别改", [SCREEN], extra=canvas)
+    assert all(SCREEN not in step for step in blocked)
 
 
 async def test_gateway_fallback_is_reused_during_real_planner_retry():

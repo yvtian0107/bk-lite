@@ -214,6 +214,9 @@ def resolve_dashboard_data_origin(
     conversation_key="",
     editing_dashboard_id=None,
     edit_state_too_long=False,
+    canvas_id=None,
+    surface="",
+    task_seq=None,
     _internal_auth=None,
 ):
     from apps.operation_analysis.services.dashboard_datasource_acquisition import actor_for_user_info
@@ -231,4 +234,7 @@ def resolve_dashboard_data_origin(
         conversation_key=conversation_key or "",
         editing_dashboard_id=editing_dashboard_id,
         edit_state_too_long=edit_state_too_long is True,
+        canvas_id=canvas_id,
+        surface=surface or "",
+        task_seq=task_seq,
     )

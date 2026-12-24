@@ -13,6 +13,9 @@ export type ScreenContextMode = 'view' | 'edit' | 'share' | 'playback';
 export interface ScreenEditSnapshotInput {
   screenId?: string | number;
   lastWrite?: CanvasWriteReceipt;
+  canvasRevision?: number;
+  sessionEpoch?: string;
+  requestTurn?: number;
   name?: string;
   mode?: ScreenContextMode;
   viewSets: ScreenViewSets;
@@ -76,6 +79,9 @@ export const screenContextSections = (input: ScreenEditSnapshotInput): AiContext
       kind: isScreenWidgetItem(item) ? 'widget' : item.kind,
       name: itemName(item),
     };
+    for (const key of ['x', 'y', 'w', 'h'] as const) {
+      if (typeof item[key] === 'number' && Number.isFinite(item[key])) entry[key] = item[key];
+    }
     if (isScreenWidgetItem(item)) {
       entry.chartType = item.chartType;
       const dataSource = item.valueConfig?.dataSource;
@@ -84,6 +90,12 @@ export const screenContextSections = (input: ScreenEditSnapshotInput): AiContext
       }
       const params = savedParams(item.valueConfig?.dataSourceParams);
       if (params.length) entry.params = params;
+      if (typeof item.valueConfig?.dimensionField === 'string' && item.valueConfig.dimensionField) {
+        entry.dimensionField = item.valueConfig.dimensionField;
+      }
+      if (typeof item.valueConfig?.valueField === 'string' && item.valueConfig.valueField) {
+        entry.valueField = item.valueConfig.valueField;
+      }
     }
     return [entry];
   });
@@ -103,6 +115,9 @@ export const screenContextSections = (input: ScreenEditSnapshotInput): AiContext
         mode: input.mode || 'view',
         items: targets,
         lastWrite: input.lastWrite,
+        ...(input.canvasRevision != null ? { canvasRevision: input.canvasRevision } : {}),
+        ...(input.sessionEpoch ? { sessionEpoch: input.sessionEpoch } : {}),
+        ...(input.requestTurn != null ? { requestTurn: input.requestTurn } : {}),
         ...(input.selectedItemId ? { selectedItemId: input.selectedItemId } : {}),
       }),
     },
