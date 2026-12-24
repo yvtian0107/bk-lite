@@ -239,7 +239,21 @@ const valueOk = (expected: unknown, before: unknown, after: unknown) => {
     if (left == null || right == null) return false;
     return expected.compare === 'gt' ? right > left : right < left;
   }
-  return after === expected;
+  return sameGrantValue(after, expected);
+};
+
+const sameGrantValue = (left: unknown, right: unknown): boolean => {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((item, index) => sameGrantValue(item, right[index]));
+  }
+  if (isRecord(left) && isRecord(right)) {
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    if (leftKeys.length !== rightKeys.length) return false;
+    return leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && sameGrantValue(left[key], right[key]));
+  }
+  return false;
 };
 
 const cloneNode = (item: object) => JSON.parse(JSON.stringify(item)) as Record<string, unknown>;

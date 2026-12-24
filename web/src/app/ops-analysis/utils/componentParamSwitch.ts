@@ -84,7 +84,7 @@ export const reconcileComponentSwitchValue = (
   value: ParamItem['value'] | undefined,
   options?: InputOption[],
 ): ParamItem['value'] | undefined => {
-  if (!options) return value;
+  if (!options || options.length === 0) return value;
   if (typeof value !== 'string' && typeof value !== 'number') return null;
   return options.some((option) => getTypedValueKey(option.value) === getTypedValueKey(value))
     ? value
@@ -143,7 +143,7 @@ export const reconcileComponentSwitchSelection = (
   options: InputOption[] | undefined,
   multiple: boolean,
 ): ParamItem['value'] | null | undefined => {
-  if (options == null) return value;
+  if (options == null || options.length === 0) return value;
   if (!multiple) return reconcileComponentSwitchValue(value, options);
   const items = Array.isArray(value)
     ? value

@@ -2,12 +2,13 @@
 
 import asyncio
 import json
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from apps.opspilot.metis.llm.chain.node import ToolsNodes
+from apps.opspilot.metis.llm.chain.node import ToolsNodes, user_facing_planned_notice
 
 
 def _tool(name):
@@ -125,7 +126,7 @@ def _partial_delivered(prepare):
     )
 
 
-def _run_plan(*, steps, agent_turns, screen=False, replan_steps=None, history=None):
+def _run_plan(*, steps, agent_turns, screen=False, replan_steps=None, history=None, canvas=True, lock_steps=False):
     prepare = "prepare_screen_proposal" if screen else "prepare_dashboard_proposal"
     capability = "describe_screen_capability" if screen else "describe_dashboard_capability"
     node = ToolsNodes()
@@ -138,22 +139,32 @@ def _run_plan(*, steps, agent_turns, screen=False, replan_steps=None, history=No
         _tool("describe_dashboard_capability"),
         _tool("describe_screen_capability"),
         _tool("monitor_list_hosts"),
+        _tool("monitor_list_objects"),
     ]
     graph = _Graph()
     name = asyncio.run(node.build_deepagent_nodes(graph, composite_node_name="deep_agent"))
     wrapper = graph.nodes[name]
     req = _request(screen=screen)
+    if not canvas:
+        req.extra_config = {}
+        req.user_message = "查询主机清单"
+        req.graph_user_message = "查询主机清单"
+        req.model_copy = lambda update=None: req
     captured = {"ainvoke_messages": [], "planner_calls": [], "events": [], "agent_calls": 0}
-    fake_agent = MagicMock()
-    turns = list(agent_turns)
+    turns = list(agent_turns or [])
 
-    async def _ainvoke(payload, config=None):
-        captured["agent_calls"] += 1
-        captured["ainvoke_messages"].append(payload["messages"])
-        extra = turns.pop(0) if turns else [AIMessage(content="方案已经生成。")]
-        return {**payload, "messages": list(payload["messages"]) + extra}
+    def _make_agent(tools=None, **_kwargs):
+        fake_agent = MagicMock()
 
-    fake_agent.ainvoke = _ainvoke
+        async def _ainvoke(payload, config=None):
+            captured["agent_calls"] += 1
+            captured["ainvoke_messages"].append(payload["messages"])
+            extra = turns.pop(0) if turns else [AIMessage(content="方案已经生成。")]
+            return {**payload, "messages": list(payload["messages"]) + extra}
+
+        fake_agent.ainvoke = _ainvoke
+        return fake_agent
+
     planned = [{"goal": "搭建告警监控", "steps": steps}]
     if replan_steps is not None:
         planned.append({"goal": "重排", "steps": replan_steps})
@@ -175,13 +186,32 @@ def _run_plan(*, steps, agent_turns, screen=False, replan_steps=None, history=No
     async def _capture_event(event_name, payload, config=None):
         captured["events"].append((event_name, payload))
 
-    with (
-        patch("apps.opspilot.metis.llm.chain.node.create_planned_agent", return_value=fake_agent),
-        patch("apps.opspilot.metis.llm.chain.node.create_deep_agent", return_value=fake_agent),
+    patches = [
+        patch("apps.opspilot.metis.llm.chain.node.create_planned_agent", side_effect=lambda **kwargs: _make_agent(**kwargs)),
+        patch("apps.opspilot.metis.llm.chain.node.create_deep_agent", side_effect=lambda **kwargs: _make_agent(**kwargs)),
         patch.object(ToolsNodes, "get_llm_client", return_value=llm),
         patch.object(ToolsNodes, "_build_knowledge_retrieve_tool", return_value=None),
         patch("apps.opspilot.metis.llm.chain.node.adispatch_custom_event", new=AsyncMock(side_effect=_capture_event)),
-    ):
+    ]
+    if lock_steps:
+        from apps.opspilot.metis.llm.agent.tool_execution_planner import ToolExecutionPlan, ToolExecutionPlanner, ToolExecutionStep
+
+        async def _locked_plan(self, *args, **kwargs):
+            captured["planner_calls"].append(args)
+            chosen = steps
+            if captured.get("_locked_once") and replan_steps is not None:
+                chosen = replan_steps
+            captured["_locked_once"] = True
+            return ToolExecutionPlan(
+                goal="搭建告警监控",
+                steps=[ToolExecutionStep(objective=item["objective"], tools=list(item["tools"])) for item in chosen],
+            )
+
+        patches.append(patch.object(ToolExecutionPlanner, "plan", new=_locked_plan))
+
+    with ExitStack() as stack:
+        for item in patches:
+            stack.enter_context(item)
         result = asyncio.run(
             wrapper(
                 {"messages": [*(history or []), HumanMessage(content=req.user_message)]},
@@ -457,3 +487,159 @@ def test_capability_result_is_carried_into_the_next_write_step():
     assert "describe_screen_capability category=widget" in later
     assert '"chartType": ["single"]' in later
     assert "直接复用" in later
+
+
+def test_ordinary_tool_action_stop_does_not_clear_later_steps():
+    stop_payload = json.dumps({"success": True, "action": "stop", "data": {"note": "业务字段"}}, ensure_ascii=False)
+    captured = _run_plan(
+        canvas=False,
+        steps=[
+            {"objective": "查询对象", "tools": ["monitor_list_objects"]},
+            {"objective": "查询主机清单", "tools": ["monitor_list_hosts"]},
+        ],
+        agent_turns=[
+            _tool_turn("monitor_list_objects", stop_payload, call_id="obj-1", reply="已查到对象。"),
+            _tool_turn("monitor_list_hosts", '{"success": true, "data": [{"id": "h1"}]}', call_id="host-1", reply="已查到主机。"),
+        ],
+    )
+    started = [
+        payload.get("tools") or [] for name, payload in captured["events"] if name == "planned_execution_step" and payload.get("phase") == "start"
+    ]
+    assert any("monitor_list_objects" in tools for tools in started)
+    assert any("monitor_list_hosts" in tools for tools in started)
+
+
+def test_canvas_stop_signal_still_ends_recovery():
+    prepare = "prepare_dashboard_proposal"
+    captured = _run_plan(
+        steps=[{"objective": "生成画布方案", "tools": [prepare]}],
+        agent_turns=[
+            _tool_turn(prepare, _delivered(prepare), call_id="prepare-1", reply="")
+            + _tool_turn(prepare, _already_delivered(), call_id="prepare-2", reply="再次提交。"),
+            _tool_turn(prepare, _already_delivered(), call_id="prepare-3", reply="再次提交。"),
+        ],
+        replan_steps=[{"objective": "再次提交方案", "tools": [prepare]}],
+    )
+    assert len(captured["planner_calls"]) == 1
+    summary = _summary_input(captured)
+    assert "已交给当前页面" in summary or "尚未确认应用" in summary
+
+
+def test_later_independent_step_keeps_failure_after_canvas_delivery():
+    prepare = "prepare_dashboard_proposal"
+    host_fail = json.dumps({"success": False, "error": "主机查询失败"}, ensure_ascii=False)
+    captured = _run_plan(
+        steps=[
+            {"objective": "生成画布方案", "tools": [prepare]},
+            {"objective": "查询主机清单", "tools": ["monitor_list_hosts"]},
+        ],
+        agent_turns=[
+            _tool_turn(prepare, _delivered(prepare), call_id="prepare-1", reply="方案已生成。"),
+            _tool_turn("monitor_list_hosts", host_fail, call_id="host-1", reply="查询失败。"),
+            _tool_turn("monitor_list_hosts", host_fail, call_id="host-2", reply="查询失败。"),
+        ],
+        replan_steps=[{"objective": "查询主机清单", "tools": ["monitor_list_hosts"]}],
+        lock_steps=True,
+    )
+    started = [
+        payload.get("tools") or [] for name, payload in captured["events"] if name == "planned_execution_step" and payload.get("phase") == "start"
+    ]
+    ends = _step_ends(captured)
+    delivered_at = next(index for index, tools in enumerate(started) if prepare in tools)
+    host_started_at = next(index for index, tools in enumerate(started) if "monitor_list_hosts" in tools)
+    assert host_started_at > delivered_at
+    host_ends = [item for item in ends if "monitor_list_hosts" in (item.get("tools") or [])]
+    assert host_ends
+    host_end = host_ends[-1]
+    assert host_end.get("status") == "failed"
+    assert host_end.get("error")
+    visible = _visible_text(captured)
+    assert "主机查询失败" in visible or "monitor_list_hosts" in visible
+    assert "方案已交给当前页面" not in visible
+
+
+def test_ordinary_tool_failure_keeps_tool_name_in_notice():
+    raw = '工具 monitor_list_objects 执行失败: {"error": "403 Forbidden"}'
+    notice = user_facing_planned_notice(raw, delivered=False)
+    assert "monitor_list_objects" in notice
+    assert "403 Forbidden" in notice
+
+    fail = json.dumps({"success": False, "error": "查询对象失败"}, ensure_ascii=False)
+    captured = _run_plan(
+        canvas=False,
+        steps=[{"objective": "查询对象", "tools": ["monitor_list_objects"]}],
+        agent_turns=[
+            _tool_turn("monitor_list_objects", fail, call_id="obj-1", reply="查询失败。"),
+            _tool_turn("monitor_list_objects", fail, call_id="obj-2", reply="查询失败。"),
+        ],
+        replan_steps=[{"objective": "查询对象", "tools": ["monitor_list_objects"]}],
+    )
+    visible = _visible_text(captured)
+    summary = _summary_input(captured)
+    combined = f"{visible}\n{summary}"
+    assert "monitor_list_objects" in combined
+    assert "查询对象失败" in combined
+
+
+def test_canvas_proposal_failure_still_hides_raw_json():
+    prepare = "prepare_dashboard_proposal"
+    dirty = json.dumps(
+        {
+            "success": False,
+            "error": "组件字段不合法，已暂存其他合法组件，尚未送页面。",
+            "data": {"ok": False, "reason": "unknown_field", "pending": [{"i": "alert_dist_card"}]},
+            "_next_step_hint": "按 pending 改完再调用一次 prepare_dashboard_proposal。不要把这段提示给用户。",
+        },
+        ensure_ascii=False,
+    )
+    captured = _run_plan(
+        steps=[{"objective": "生成画布方案", "tools": [prepare]}],
+        agent_turns=[
+            _tool_turn(prepare, dirty, call_id="prepare-1", reply="还要再改。"),
+            _tool_turn(prepare, dirty, call_id="prepare-2", reply="还要再改。"),
+        ],
+        replan_steps=[{"objective": "生成画布方案", "tools": [prepare]}],
+    )
+    text = _visible_text(captured)
+    assert "{" not in text
+    assert "_next_step_hint" not in text
+    assert "pending" not in text
+
+
+def test_truncated_repairable_receipt_with_widget_403_still_replans():
+    prepare = "prepare_dashboard_proposal"
+    payload = {
+        "success": False,
+        "error": "组件字段不合法，已暂存其他合法组件，尚未送页面。",
+        "data": {
+            "ok": False,
+            "reason": "unknown_field",
+            "pending": [{"i": "403", "field": "selectedFields", "reason": "unknown_field", "allowedFields": ["value"], "detail": "x" * 900}],
+            "failureClass": "repairable",
+        },
+    }
+    dirty = json.dumps(payload, ensure_ascii=False)
+    assert len(dirty) > 800
+    captured = _run_plan(
+        steps=[{"objective": "生成画布方案", "tools": [prepare]}],
+        agent_turns=[
+            _tool_turn(prepare, dirty, call_id="prepare-1", reply="还要再改。"),
+            _tool_turn(prepare, _delivered(prepare), call_id="prepare-2", reply="方案已生成。"),
+        ],
+        replan_steps=[{"objective": "生成画布方案", "tools": [prepare]}],
+    )
+    assert len(captured["planner_calls"]) == 2
+    summary = _summary_input(captured)
+    assert "已交给当前页面" in summary
+
+
+def test_real_permission_failure_still_stops_retry():
+    prepare = "prepare_dashboard_proposal"
+    captured = _run_plan(
+        steps=[{"objective": "生成画布方案", "tools": [prepare]}],
+        agent_turns=[_tool_turn(prepare, '{"error": "403 Forbidden"}', call_id="prepare-1", reply="没有权限。")],
+        replan_steps=[{"objective": "再次写入", "tools": [prepare]}],
+    )
+    assert len(captured["planner_calls"]) == 1
+    ends = _step_ends(captured)
+    assert any(str(item.get("status") or "").startswith("failed") for item in ends)

@@ -388,6 +388,95 @@ test('legal autoScroll and shorthand limit stay when both are granted', () => {
   assert.deepEqual(buildWidgetRequestParams({ config: node.valueConfig }), { limit: 10, classification_id: 'all' });
 });
 
+test('authorized array and object values stay when contents match a new reference', () => {
+  const before = {
+    ...widget,
+    i: 'rank',
+    valueConfig: {
+      chartType: 'topN',
+      dataSource: 9,
+      dataSourceParams: [
+        { name: 'models', alias_name: '模型', value: ['host'] },
+        { name: 'filter', alias_name: '过滤', value: { env: 'prod' } },
+      ],
+    },
+  };
+  const afterModels = ['mysql', 'redis'];
+  const afterFilter = { env: 'prod', region: 'east' };
+  const expectedModels = ['mysql', 'redis'];
+  const expectedFilter = { env: 'prod', region: 'east' };
+  const after = {
+    ...before,
+    valueConfig: {
+      ...before.valueConfig,
+      dataSourceParams: [
+        { name: 'models', alias_name: '模型', value: afterModels },
+        { name: 'filter', alias_name: '过滤', value: afterFilter },
+      ],
+    },
+  };
+  const diffs = diffCanvasWrite({
+    beforeNodes: [before],
+    afterNodes: [after],
+    proposal: { layout: [{ i: 'rank', valueConfig: after.valueConfig }] },
+  });
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [before],
+    afterNodes: [after],
+    diffs,
+    grant: {
+      grants: [{ target: 'rank', fields: ['dataSourceParams'] }],
+      exclude: [],
+      values: { rank: { models: expectedModels, filter: expectedFilter } },
+    },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  const node = restored.nodes[0] as typeof before;
+  const params = node.valueConfig.dataSourceParams || [];
+  assert.deepEqual(params.find((item) => item.name === 'models')?.value, ['mysql', 'redis']);
+  assert.deepEqual(params.find((item) => item.name === 'filter')?.value, { env: 'prod', region: 'east' });
+  assert.equal(restored.restored.some((item) => item.field.includes('models') || item.field.includes('filter')), false);
+});
+
+test('authorized array values restore when contents differ from the grant', () => {
+  const before = {
+    ...widget,
+    i: 'rank',
+    valueConfig: {
+      chartType: 'topN',
+      dataSource: 9,
+      dataSourceParams: [{ name: 'models', alias_name: '模型', value: ['host'] }],
+    },
+  };
+  const after = {
+    ...before,
+    valueConfig: {
+      ...before.valueConfig,
+      dataSourceParams: [{ name: 'models', alias_name: '模型', value: ['oracle'] }],
+    },
+  };
+  const diffs = diffCanvasWrite({
+    beforeNodes: [before],
+    afterNodes: [after],
+    proposal: { layout: [{ i: 'rank', valueConfig: after.valueConfig }] },
+  });
+  const restored = restoreCanvasByGrant({
+    beforeNodes: [before],
+    afterNodes: [after],
+    diffs,
+    grant: {
+      grants: [{ target: 'rank', fields: ['dataSourceParams'] }],
+      exclude: [],
+      values: { rank: { models: ['mysql', 'redis'] } },
+    },
+  });
+  assert.equal(restored.ok, true);
+  if (!restored.ok) return;
+  const node = restored.nodes[0] as typeof before;
+  assert.deepEqual(node.valueConfig.dataSourceParams?.[0]?.value, ['host']);
+});
+
 test('appliedIds only include widgets that actually changed', () => {
   const other = { ...widget, i: 'cpu', name: 'CPU' };
   const after = [{ ...widget, name: '服务器总数' }, other];

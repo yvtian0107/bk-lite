@@ -960,7 +960,9 @@ def canvas_delivery_notice(messages) -> str:
     return notice
 
 
-def tool_result_requests_stop(content) -> bool:
+def tool_result_requests_stop(content, name="") -> bool:
+    if str(name or "") not in _CANVAS_WRITE_FLOW_TOOLS:
+        return False
     payload = _tool_result_payload(content)
     if not isinstance(payload, dict):
         return False
@@ -976,9 +978,22 @@ def tool_result_requests_stop(content) -> bool:
     return False
 
 
-def user_facing_planned_notice(notice: str, *, delivered: bool, facts: str = "") -> str:
+def planned_notice_is_canvas_related(notice: str, messages=None) -> bool:
+    if canvas_proposal_delivered(messages):
+        return True
+    for message in messages or []:
+        if isinstance(message, ToolMessage) and str(getattr(message, "name", "") or "") in _CANVAS_WRITE_FLOW_TOOLS:
+            return True
+    text = str(notice or "")
+    return any(tool in text for tool in _CANVAS_WRITE_FLOW_TOOLS)
+
+
+def user_facing_planned_notice(notice: str, *, delivered: bool, facts: str = "", canvas_related: bool = False) -> str:
     if delivered:
         return facts or _CANVAS_DELIVERED_NOTICE
+    if not canvas_related:
+        text = str(notice or "").strip()
+        return text or "这一步没有完成。请稍后重试。"
     lines = []
     for raw_line in str(notice or "").splitlines():
         piece = _TOOL_FAIL_PREFIX_RE.sub("", raw_line.strip())
@@ -4155,9 +4170,14 @@ class ToolsNodes(
                         flushed = _flush_analysis_hold_message(deep_config)
                         if flushed is not None:
                             collected_output_messages.append(flushed)
-                        visible = [*collected_output_messages, *(messages or [])]
+                        visible = [*([flushed] if flushed is not None else []), *(messages or [])]
                         delivered = canvas_proposal_delivered(visible)
-                        notice = user_facing_planned_notice(notice, delivered=delivered, facts=canvas_delivery_notice(visible))
+                        notice = user_facing_planned_notice(
+                            notice,
+                            delivered=delivered,
+                            facts=canvas_delivery_notice(visible),
+                            canvas_related=planned_notice_is_canvas_related(notice, visible),
+                        )
                         await _emit_step_boundary(
                             "planned_execution_step",
                             _step_end_payload(
@@ -4649,12 +4669,17 @@ class ToolsNodes(
                             )
                             step_finished = True
                             break
-                        stop_receipts = [receipt for _, receipt in step_receipts if tool_result_requests_stop(receipt.content)]
+                        stop_receipts = [receipt for _, receipt in step_receipts if tool_result_requests_stop(receipt.content, receipt.name)]
                         if delivered_here or stop_receipts:
-                            visible = [*collected_output_messages, *step_messages]
-                            delivered = canvas_proposal_delivered(visible)
+                            visible = list(step_messages)
+                            delivered = delivered_here or canvas_proposal_delivered(visible)
                             stop_notice = str(stop_receipts[-1].content) if stop_receipts else canvas_delivery_notice(visible)
-                            notice = user_facing_planned_notice(stop_notice, delivered=delivered, facts=canvas_delivery_notice(visible))
+                            notice = user_facing_planned_notice(
+                                stop_notice,
+                                delivered=delivered,
+                                facts=canvas_delivery_notice(visible),
+                                canvas_related=True,
+                            )
                             _collect_output_messages(step_messages)
                             completed_steps.append(CompletedExecutionStep(objective=step.objective, result=notice))
                             await _emit_step_boundary(
@@ -4702,7 +4727,7 @@ class ToolsNodes(
                                 agent_state = _compact_agent_state_with_summaries(overflow=True)
                                 step_finished = True
                                 break
-                            if unrecoverable_failure or is_non_replanable_tool_failure(failure):
+                            if unrecoverable_failure:
                                 _collect_output_messages(step_messages)
                                 await _abort_unrecoverable_step(failure, extra_messages=step_messages)
                                 break

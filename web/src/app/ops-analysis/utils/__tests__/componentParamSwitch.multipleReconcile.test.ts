@@ -30,7 +30,20 @@ describe('reconcileComponentParamValue multiple', () => {
     expect(reconcileComponentParamValue('2', OPTIONS)).toBe('2');
     expect(reconcileComponentParamValue('missing', OPTIONS)).toBeNull();
     expect(reconcileComponentSwitchValue('missing', OPTIONS)).toBeNull();
-    expect(reconcileComponentSwitchValue('1', [])).toBeNull();
+    expect(reconcileComponentSwitchValue('1', [])).toBe('1');
+  });
+
+  test('选项成功返回空列表时组件切换保留已选值，选项恢复后仍保持', () => {
+    expect(reconcileComponentSwitchValue('room-1', [])).toBe('room-1');
+    expect(reconcileComponentSwitchSelection('room-1', [], false)).toBe('room-1');
+    expect(reconcileComponentSwitchSelection(['1', '2'], [], true)).toEqual(['1', '2']);
+    const restored: InputOption[] = [
+      { label: '机房 1', value: 'room-1' },
+      { label: '机房 2', value: 'room-2' },
+    ];
+    expect(reconcileComponentSwitchValue('room-1', restored)).toBe('room-1');
+    expect(reconcileComponentSwitchSelection('room-1', restored, false)).toBe('room-1');
+    expect(reconcileComponentSwitchValue('room-1', [{ label: '机房 2', value: 'room-2' }])).toBeNull();
   });
 
   test('内容相同的参数值视为没变，避免空数组再写进表单', () => {
