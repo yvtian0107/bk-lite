@@ -959,6 +959,10 @@ class DataSourceAPIModelViewSet(AuthViewSet):
         current_team = self._validate_current_team_permission(request)
         if not can_access_datasource_in_org(instance, current_team):
             return _build_error_response(oa_message("messages.datasource_access_denied", "无权访问当前数据源"), status.HTTP_403_FORBIDDEN)
+        if not getattr(instance, "is_build_in", False):
+            from apps.operation_analysis.services.data_permission import require_datasource_operate
+
+            require_datasource_operate(request, instance)
 
         try:
             limit = _normalize_preview_limit(request.data.get("limit"))
@@ -1087,6 +1091,10 @@ class DataSourceAPIModelViewSet(AuthViewSet):
         current_team = self._validate_current_team_permission(request)
         if not can_access_datasource_in_org(instance, current_team):
             return _build_error_response(oa_message("messages.datasource_access_denied", "无权访问当前数据源"), status.HTTP_403_FORBIDDEN)
+        if not getattr(instance, "is_build_in", False):
+            from apps.operation_analysis.services.data_permission import require_datasource_operate
+
+            require_datasource_operate(request, instance)
 
         source_type = request.data.get("source_type") or instance.source_type
         try:
@@ -1129,6 +1137,10 @@ class DataSourceAPIModelViewSet(AuthViewSet):
         current_team = self._validate_current_team_permission(request)
         if not can_access_datasource_in_org(instance, current_team):
             return _build_error_response(oa_message("messages.datasource_access_denied", "无权访问当前数据源"), status.HTTP_403_FORBIDDEN)
+        if not getattr(instance, "is_build_in", False):
+            from apps.operation_analysis.services.data_permission import require_datasource_operate
+
+            require_datasource_operate(request, instance)
 
         body = request.data if isinstance(request.data, dict) else {}
         incoming_config = body.get("connection_config")
@@ -1183,6 +1195,10 @@ class DataSourceAPIModelViewSet(AuthViewSet):
         current_team = self._validate_current_team_permission(request)
         if not can_access_datasource_in_org(instance, current_team):
             return _build_error_response(oa_message("messages.datasource_access_denied", "无权访问当前数据源"), status.HTTP_403_FORBIDDEN)
+        if not getattr(instance, "is_build_in", False):
+            from apps.operation_analysis.services.data_permission import require_datasource_operate
+
+            require_datasource_operate(request, instance)
         if instance.source_type != DataSourceAPIModel.SOURCE_TYPE_EXCEL:
             return _build_error_response(oa_message("messages.excel_submit_only", "仅 Excel 数据源支持提交文件处理"), status.HTTP_400_BAD_REQUEST)
 
@@ -1295,6 +1311,10 @@ class DataSourceAPIModelViewSet(AuthViewSet):
         current_team = self._validate_current_team_permission(request)
         if not can_access_datasource_in_org(instance, current_team):
             return _build_error_response(oa_message("messages.datasource_access_denied", "无权访问当前数据源"), status.HTTP_403_FORBIDDEN)
+        if not getattr(instance, "is_build_in", False):
+            from apps.operation_analysis.services.data_permission import require_datasource_operate
+
+            require_datasource_operate(request, instance)
         if instance.source_type != DataSourceAPIModel.SOURCE_TYPE_EXCEL:
             return _build_error_response(oa_message("messages.excel_retry_only", "仅 Excel 数据源支持重试处理"), status.HTTP_400_BAD_REQUEST)
 
@@ -1424,7 +1444,7 @@ class DataSourceAPIModelViewSet(AuthViewSet):
                 {"detail": oa_message("messages.builtin_datasource_update_denied", "内置数据源不允许通过普通接口修改")},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        if not instance.is_build_in:
+        if not getattr(instance, "is_build_in", False):
             from apps.operation_analysis.services.data_permission import require_datasource_operate
 
             require_datasource_operate(request, instance)

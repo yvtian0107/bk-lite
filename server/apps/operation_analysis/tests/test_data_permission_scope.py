@@ -389,6 +389,11 @@ def test_screen_display_grant_requires_org_and_operate(authenticated_user, monke
         format="json",
     )
     assert _denied(other_org)
+    _patch_rules(monkeypatch, {"directory.screen": _instance_grant(other.id, ["View", "Operate"])})
+    other_pause = client.post(f"/api/v1/operation_analysis/api/screen/{other.id}/display_grant/pause/", {}, format="json")
+    other_resume = client.post(f"/api/v1/operation_analysis/api/screen/{other.id}/display_grant/resume/", {}, format="json")
+    assert other_pause.status_code == status.HTTP_403_FORBIDDEN
+    assert other_resume.status_code == status.HTTP_403_FORBIDDEN
 
 
 def test_datasource_rules_apply_to_management_but_not_canvas_fetch(authenticated_user, monkeypatch):
@@ -442,6 +447,10 @@ def test_datasource_rules_apply_to_management_but_not_canvas_fetch(authenticated
     assert edit.status_code == status.HTTP_403_FORBIDDEN
     delete = client.delete(f"/api/v1/operation_analysis/api/data_source/{allowed.id}/")
     assert delete.status_code == status.HTTP_403_FORBIDDEN
+    preview = client.post(f"/api/v1/operation_analysis/api/data_source/{allowed.id}/preview/", {}, format="json")
+    test_connection = client.post(f"/api/v1/operation_analysis/api/data_source/{allowed.id}/test_connection/", {}, format="json")
+    assert preview.status_code == status.HTTP_403_FORBIDDEN
+    assert test_connection.status_code == status.HTTP_403_FORBIDDEN
 
     connections = {item["id"] for item in _items(client.get("/api/v1/operation_analysis/api/data_connection/"))}
     assert connection.id in connections
