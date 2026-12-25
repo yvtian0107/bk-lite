@@ -103,6 +103,8 @@ def _destroy_subscribable_canvas(viewset, request, *, resource_type: str, log_ac
 
     instance = viewset.get_object()
     _raise_if_builtin(instance, "删除")
+    if hasattr(viewset, "_ensure_canvas_operate"):
+        viewset._ensure_canvas_operate(request, instance)
     name = instance.name
     with transaction.atomic():
         adapter = get_canvas_report_adapter(resource_type)
@@ -118,7 +120,12 @@ def _destroy_subscribable_canvas(viewset, request, *, resource_type: str, log_ac
 
 
 def _copy_canvas_response(viewset, request, *, log_action: str):
+    from apps.operation_analysis.services.canvas.copy_service import _ensure_source_visible
+
     source = viewset.get_object()
+    _ensure_source_visible(viewset, request, source)
+    if hasattr(viewset, "_ensure_canvas_operate"):
+        viewset._ensure_canvas_operate(request, source)
     instance = copy_canvas(viewset=viewset, request=request, source=source)
     response = Response(viewset.get_serializer(instance).data, status=201)
     log_ops_analysis_success(request, response, "create", log_action.format(name=instance.name))
@@ -150,6 +157,8 @@ def _create_canvas_share_response(viewset, request, *, resource_type, resource_l
 
     space_id = viewset._parse_current_team_cookie(request)
     resource = viewset.get_object()
+    if hasattr(viewset, "_ensure_canvas_operate") and not getattr(resource, "is_build_in", False):
+        viewset._ensure_canvas_operate(request, resource)
     try:
         result = create_or_get_share(
             resource_type=resource_type,
@@ -193,6 +202,9 @@ def _partial_update_with_auth(viewset, request, *args, **kwargs):
     instance = viewset.get_object()
     if getattr(instance, "is_build_in", False):
         return partial_update_groups_with_auth(viewset, request, instance)
+
+    if hasattr(viewset, "_ensure_canvas_operate"):
+        viewset._ensure_canvas_operate(request, instance)
 
     user = getattr(request, "user", None)
     data = request.data
@@ -240,11 +252,9 @@ def _execute_with_clean_validation_error(handler):
 
 class BuiltinVisibleMixin:
     """
-    运营分析目录/画布：可见性仅按组织归属过滤。
+    运营分析目录/轮播：可见性仅按组织归属过滤。
 
-    功能动作（查看/编辑/删除）仍由 HasPermission 功能权限控制；
-    不依赖系统管理实例数据权限或 created_by。
-    内置对象 retrieve 仍可直接返回序列化结果。
+    目录只作为分组，不单独配置目录实例权限。
     """
 
     def get_queryset_by_permission(self, request, queryset, permission_key=None):
@@ -278,6 +288,62 @@ class BuiltinVisibleMixin:
             serializer = self.get_serializer(instance)
             return Response(serializer.data)
         return super().retrieve(request, *args, **kwargs)
+
+
+class CanvasDataPermissionMixin:
+    """画布：实例规则 ∪ 整组织授权；内置画布保持既定可见；不保留创建人豁免。"""
+
+    def get_queryset_by_permission(self, request, queryset, permission_key=None):
+        permitted = AuthViewSet.get_queryset_by_permission(self, request, queryset, permission_key)
+        _ct, _ic, _of, org_query = self.filter_by_group(queryset, request, request.user)
+        builtins = queryset.filter(org_query, is_build_in=True)
+        return (permitted | builtins).distinct()
+
+    def get_has_permission(self, user, instance, current_team, is_list=False, is_check=False, include_children=False):
+        if not is_list and getattr(instance, "is_build_in", False):
+            # 内置画布保持既定组织可见；目录编辑者改 groups 仍走组织校验。
+            org_field = getattr(self, "ORGANIZATION_FIELD", "groups")
+            org_value = getattr(instance, org_field, []) or []
+            try:
+                team_id = int(current_team)
+            except (TypeError, ValueError):
+                return False
+            return team_id in org_value or not org_value
+        return AuthViewSet.get_has_permission(
+            self,
+            user,
+            instance,
+            current_team,
+            is_list=is_list,
+            is_check=is_check,
+            include_children=include_children,
+        )
+
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if getattr(instance, "is_build_in", False):
+            serializer = self.get_serializer(instance)
+            return Response(serializer.data)
+        return super().retrieve(request, *args, **kwargs)
+
+    def _ensure_canvas_operate(self, request, instance):
+        from apps.operation_analysis.services.data_permission import require_operate
+
+        if getattr(instance, "is_build_in", False):
+            return
+        require_operate(request, instance, self.permission_key)
+
+    def update(self, request, *args, **kwargs):
+        self._ensure_canvas_operate(request, self.get_object())
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        self._ensure_canvas_operate(request, self.get_object())
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        self._ensure_canvas_operate(request, self.get_object())
+        return super().destroy(request, *args, **kwargs)
 
 
 class DirectoryModelViewSet(BuiltinVisibleMixin, AuthViewSet):
@@ -354,9 +420,13 @@ def _import_update_canvas(viewset, request):
 
     instance = viewset.get_object()
     _raise_if_builtin(instance, "编辑")
+    if hasattr(viewset, "_ensure_canvas_operate"):
+        viewset._ensure_canvas_operate(request, instance)
     access_error = viewset._validate_update_access(request, instance, {})
     if access_error is not None:
-        return access_error
+        from rest_framework.exceptions import PermissionDenied
+
+        raise PermissionDenied(oa_message("messages.canvas_edit_denied", "无权编辑该画布"))
 
     serializer = ImportUpdateRequestSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
@@ -394,7 +464,7 @@ class CanvasImportUpdateMixin:
         return _import_update_canvas(self, request)
 
 
-class DashboardModelViewSet(CanvasImportUpdateMixin, BuiltinVisibleMixin, AuthViewSet):
+class DashboardModelViewSet(CanvasImportUpdateMixin, CanvasDataPermissionMixin, AuthViewSet):
     """
     仪表盘
     """
@@ -471,7 +541,7 @@ class DashboardModelViewSet(CanvasImportUpdateMixin, BuiltinVisibleMixin, AuthVi
         )
 
 
-class TopologyModelViewSet(CanvasImportUpdateMixin, BuiltinVisibleMixin, AuthViewSet):
+class TopologyModelViewSet(CanvasImportUpdateMixin, CanvasDataPermissionMixin, AuthViewSet):
     """
     拓扑图
     """
@@ -546,7 +616,7 @@ class TopologyModelViewSet(CanvasImportUpdateMixin, BuiltinVisibleMixin, AuthVie
         )
 
 
-class ArchitectureModelViewSet(CanvasImportUpdateMixin, BuiltinVisibleMixin, AuthViewSet):
+class ArchitectureModelViewSet(CanvasImportUpdateMixin, CanvasDataPermissionMixin, AuthViewSet):
     """
     架构图
     """
@@ -654,7 +724,7 @@ class ArchitectureModelViewSet(CanvasImportUpdateMixin, BuiltinVisibleMixin, Aut
         return Response(ArchitectureMonitorLinkService.resolve(request, request.query_params.get("monitor_id")))
 
 
-class CanvasModelViewSet(CanvasImportUpdateMixin, BuiltinVisibleMixin, AuthViewSet):
+class CanvasModelViewSet(CanvasImportUpdateMixin, CanvasDataPermissionMixin, AuthViewSet):
     """
     新增画布类型的轻量共享 ViewSet。
     现有 Dashboard/Topology/Architecture 保持原样，避免本次变更扩大行为面。
@@ -771,6 +841,7 @@ class ScreenModelViewSet(CanvasModelViewSet):
                 return Response(serialize_grant(screen.display_grant))
             except ScreenDisplayGrant.DoesNotExist:
                 return Response(empty_grant())
+        self._ensure_canvas_operate(request, screen)
         try:
             grant = create_grant(
                 screen=screen,
@@ -797,6 +868,7 @@ class ScreenModelViewSet(CanvasModelViewSet):
         from apps.operation_analysis.services.share_audit import log_share_access
 
         screen, _space_id = self._display_screen(request)
+        self._ensure_canvas_operate(request, screen)
         try:
             grant = pause_grant(screen=screen)
         except ShareLinkInvalid:
@@ -810,6 +882,7 @@ class ScreenModelViewSet(CanvasModelViewSet):
         from apps.operation_analysis.services.share_audit import log_share_access
 
         screen, _space_id = self._display_screen(request)
+        self._ensure_canvas_operate(request, screen)
         try:
             grant = resume_grant(screen=screen)
         except ShareLinkInvalid as exc:
@@ -829,6 +902,7 @@ class ScreenModelViewSet(CanvasModelViewSet):
         from apps.operation_analysis.services.share_audit import log_share_access
 
         screen, space_id = self._display_screen(request)
+        self._ensure_canvas_operate(request, screen)
         try:
             grant = regenerate_grant(
                 screen=screen,

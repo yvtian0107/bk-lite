@@ -7,6 +7,7 @@ from django.db import transaction
 from rest_framework import serializers, status
 from rest_framework.exceptions import APIException
 
+from apps.core.utils.permission_utils import grant_team_permissions, union_grant_permissions
 from apps.core.utils.serializers import AuthSerializer
 from apps.operation_analysis.constants.canvas_refresh import CANVAS_REFRESH_INTERVAL_MS
 from apps.operation_analysis.constants.import_export import ObjectType
@@ -35,7 +36,20 @@ def with_canvas_refresh_interval_kwargs(extra_kwargs: dict) -> dict:
     return {**extra_kwargs, "refresh_interval": CANVAS_REFRESH_INTERVAL_KWARGS}
 
 
-class DirectoryModelSerializer(BaseFormatTimeSerializer, AuthSerializer):
+class GroupsAuthPermissionMixin:
+    """运营分析对象用 groups 而不是 team 计算实例 permissions。"""
+
+    def get_permissions(self, instance):
+        team_permissions = grant_team_permissions(self.auth_team, getattr(instance, "groups", None) or [])
+        explicit = self.rule_map.get(instance.id)
+        if explicit is not None:
+            return union_grant_permissions(team_permissions, explicit) or list(explicit)
+        if team_permissions:
+            return team_permissions
+        return ["View", "Operate"]
+
+
+class DirectoryModelSerializer(GroupsAuthPermissionMixin, BaseFormatTimeSerializer, AuthSerializer):
     permission_key = "directory"
 
     @staticmethod
@@ -113,6 +127,9 @@ class DirectoryModelSerializer(BaseFormatTimeSerializer, AuthSerializer):
             "build_in_key": {"read_only": True},
         }
 
+    def get_permissions(self, instance):
+        return ["View", "Operate"]
+
     def to_representation(self, instance):
         return apply_directory_representation(super().to_representation(instance), instance, self.context)
 
@@ -180,7 +197,9 @@ class CanvasRefreshIntervalSerializerMixin:
         return value
 
 
-class CanvasObjectSerializer(DirectoryChainVisibilityMixin, BuiltinPermissionMixin, BaseFormatTimeSerializer, AuthSerializer):
+class CanvasObjectSerializer(
+    DirectoryChainVisibilityMixin, BuiltinPermissionMixin, GroupsAuthPermissionMixin, BaseFormatTimeSerializer, AuthSerializer
+):
     class Meta:
         fields = "__all__"
         extra_kwargs = {

@@ -823,7 +823,7 @@ def test_backend_export_rejects_when_all_requested_objects_are_filtered(authenti
 
 
 @pytest.mark.django_db
-def test_backend_export_allows_creator_visible_topology_without_instance_rule(authenticated_user, monkeypatch):
+def test_backend_export_denies_creator_visible_topology_without_instance_rule(authenticated_user, monkeypatch):
     authenticated_user.permission = {"ops-analysis": {"view-View"}}
     topology = Topology.objects.create(
         name="creator-visible-topology",
@@ -849,13 +849,9 @@ def test_backend_export_allows_creator_visible_topology_without_instance_rule(au
     response = ImportExportViewSet.as_view({"post": "export_objects"})(request)
     response.render()
     payload = json.loads(response.rendered_content)
-    data = _unwrap_payload(payload)
-    parsed = yaml.safe_load(data["yaml_content"])
 
-    assert response.status_code == status.HTTP_200_OK
-    assert payload["result"] is True
-    assert parsed["meta"]["object_counts"]["topologies"] == 1
-    assert parsed["topologies"][0]["name"] == "creator-visible-topology"
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert payload["result"] is False
 
 
 @pytest.mark.django_db

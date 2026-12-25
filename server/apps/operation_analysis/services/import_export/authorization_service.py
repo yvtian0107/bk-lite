@@ -414,6 +414,26 @@ class ImportExportAuthorizationService:
                             ),
                         )
                     )
+                    continue
+
+                if (
+                    existing
+                    and action == ConflictAction.OVERWRITE.value
+                    and not cls.can_operate_existing_object(request, object_type, existing, current_team)
+                ):
+                    denied_permissions.append(
+                        cls.build_permission_error(
+                            object_type,
+                            item,
+                            [required_permission],
+                            oa_message(
+                                "messages.import_item_existing_denied",
+                                "{object_type} '{name}' 无权访问现有对象且缺少重命名所需权限",
+                                object_type=object_type.value,
+                                name=item.name,
+                            ),
+                        )
+                    )
 
         if denied_permissions:
             raise PermissionDenied(
@@ -535,6 +555,32 @@ class ImportExportAuthorizationService:
         return existing.id in allowed_instance_ids
 
     @classmethod
+    def can_operate_existing_object(cls, request, object_type: ObjectType, existing, current_team: int | None) -> bool:
+        if getattr(request.user, "is_superuser", False):
+            return True
+        if getattr(existing, "is_build_in", False):
+            return False
+        if not cls.can_access_existing_object(request, object_type, existing, current_team):
+            return False
+        permission_key = cls.EXPORT_PERMISSION_MAP[object_type].get("permission_key")
+        if not permission_key:
+            return True
+        from apps.core.utils.permission_utils import grant_team_ids
+
+        permission_data = cls._get_permission_data(request, permission_key, current_team)
+        if current_team in set(grant_team_ids(permission_data.get("team", []), "Operate")):
+            return True
+        for item in permission_data.get("instance", []) or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                if int(item.get("id")) == int(existing.id) and "Operate" in (item.get("permission") or []):
+                    return True
+            except (TypeError, ValueError):
+                continue
+        return False
+
+    @classmethod
     def _filter_ids_by_scope(
         cls,
         request,
@@ -560,11 +606,6 @@ class ImportExportAuthorizationService:
         if model is not None:
             builtin_ids = model.objects.filter(id__in=object_ids, is_build_in=True).values_list("id", flat=True)
             allowed_ids.update(builtin_ids)
-
-        created_by = getattr(request.user, "username", None)
-        if created_by and model is not None:
-            creator_ids = model.objects.filter(id__in=object_ids, created_by=created_by).values_list("id", flat=True)
-            allowed_ids.update(creator_ids)
 
         return [object_id for object_id in object_ids if object_id in allowed_ids]
 

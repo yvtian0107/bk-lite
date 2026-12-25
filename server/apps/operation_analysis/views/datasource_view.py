@@ -18,11 +18,7 @@ from apps.core.utils.trend_granularity import TREND_GROUP_BY_AUTO_REST_APIS
 from apps.core.utils.viewset_utils import AuthViewSet
 from apps.operation_analysis.common.audit_log import get_response_name, log_ops_analysis_success
 from apps.operation_analysis.common.datasource_security import LEGACY_RAW_MONITOR_QUERY_ERROR, is_legacy_raw_monitor_query
-from apps.operation_analysis.common.datasource_visibility import (
-    can_access_datasource_in_org,
-    expand_datasource_org_query,
-    is_builtin_globally_visible,
-)
+from apps.operation_analysis.common.datasource_visibility import can_access_datasource_in_org, expand_datasource_org_query
 from apps.operation_analysis.common.get_nats_source_data import (
     NATS_SOURCE_DATASOURCE_NOT_SELECTED,
     NATS_SOURCE_DATASOURCE_UNLINKED,
@@ -853,9 +849,7 @@ class DataSourceAPIModelViewSet(AuthViewSet):
 
         if not can_access_datasource_in_org(instance, current_team):
             return _build_error_response(oa_message("messages.datasource_access_denied", "无权访问当前数据源"), status.HTTP_403_FORBIDDEN)
-        if render_scoped and not is_builtin_globally_visible(instance):
-            if not self.get_has_permission(request.user, instance, current_team, is_check=True):
-                return _build_error_response(oa_message("messages.datasource_access_denied", "无权访问当前数据源"), status.HTTP_403_FORBIDDEN)
+        # 画布取数只校验组织与画布查看链路，不叠加数据源数据权限规则。
 
         try:
             params = _resolve_request_params(instance, dict(request.data))
@@ -1407,6 +1401,9 @@ class DataSourceAPIModelViewSet(AuthViewSet):
             include_all_builtins=bool(getattr(request.user, "is_superuser", False)),
         )
         queryset = queryset.filter(query, is_active=True).order_by(self.ORDERING_FIELD)
+        from apps.operation_analysis.services.data_permission import filter_datasource_queryset
+
+        queryset = filter_datasource_queryset(request, queryset)
         if ids:
             queryset = queryset.filter(id__in=ids)
         return self._list(queryset)
@@ -1427,6 +1424,10 @@ class DataSourceAPIModelViewSet(AuthViewSet):
                 {"detail": oa_message("messages.builtin_datasource_update_denied", "内置数据源不允许通过普通接口修改")},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        if not instance.is_build_in:
+            from apps.operation_analysis.services.data_permission import require_datasource_operate
+
+            require_datasource_operate(request, instance)
         if instance.is_build_in and visibility_only:
             if not getattr(request.user, "is_superuser", False):
                 return Response(
@@ -1453,6 +1454,9 @@ class DataSourceAPIModelViewSet(AuthViewSet):
 
         if not can_access_datasource_in_org(instance, current_team):
             return Response({"detail": oa_message("messages.datasource_delete_denied", "无权删除该数据源")}, status=403)
+        from apps.operation_analysis.services.data_permission import require_datasource_operate
+
+        require_datasource_operate(request, instance)
 
         instance.delete()
         response = Response(status=204)

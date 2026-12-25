@@ -43,6 +43,9 @@ def get_operation_analysis_module_list():
                 {"name": "dashboard", "display_name": "仪表盘"},
                 {"name": "topology", "display_name": "拓扑图"},
                 {"name": "architecture", "display_name": "架构图"},
+                {"name": "screen", "display_name": "大屏"},
+                {"name": "report", "display_name": "报表"},
+                {"name": "networkTopology", "display_name": "网络拓扑"},
             ],
         },
         {"name": PERMISSION_DATASOURCE, "display_name": "数据源", "children": []},
@@ -105,8 +108,12 @@ def _bounded_dashboard_proposal(proposal):
 
 @nats_client.register
 def search_dashboard_data_sources(requirements, team_id, user_info=None, utterance="", conversation_key="", _internal_auth=None):
-    from apps.operation_analysis.services.dashboard_proposal_service import list_visible_briefs, option_list_briefs, search_briefs
-    from apps.operation_analysis.services.dashboard_proposal_service import utterance_supplies_origin
+    from apps.operation_analysis.services.dashboard_proposal_service import (
+        list_visible_briefs,
+        option_list_briefs,
+        search_briefs,
+        utterance_supplies_origin,
+    )
 
     verified_team = verify_dashboard_request(_internal_auth, team_id, "search_dashboard_data_sources", user_info)
     items = _dashboard_requirements(requirements)
@@ -120,8 +127,7 @@ def search_dashboard_data_sources(requirements, team_id, user_info=None, utteran
         if option_sources:
             payload["optionSources"] = option_sources
     if not catalog and not payload["candidates"] and not utterance_supplies_origin(spoken):
-        from apps.operation_analysis.services.dashboard_datasource_acquisition import actor_for_user_info
-        from apps.operation_analysis.services.dashboard_datasource_acquisition import note_unusable_datasource_search
+        from apps.operation_analysis.services.dashboard_datasource_acquisition import actor_for_user_info, note_unusable_datasource_search
 
         note_unusable_datasource_search(
             actor=actor_for_user_info(user_info if isinstance(user_info, dict) else {}),
