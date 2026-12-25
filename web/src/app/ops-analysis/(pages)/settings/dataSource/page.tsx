@@ -13,6 +13,7 @@ import {
   type DataSourceSourceType,
 } from '@/app/ops-analysis/types/dataSource';
 import { useDataSourceApi } from '@/app/ops-analysis/api/dataSource';
+import { hasInstanceOperate } from '@/app/ops-analysis/utils/canvasDirectoryCopy';
 import { useImportExportApi } from '@/app/ops-analysis/api/importExport';
 import { ImportModal } from '@/app/ops-analysis/components/importExport';
 import { useLocalizedTime } from '@/hooks/useLocalizedTime';
@@ -349,7 +350,7 @@ const Datasource: React.FC = () => {
                 </Button>
               </PermissionWrapper>
             )
-          ) : (
+          ) : hasInstanceOperate(row.permissions) ? (
             <PermissionWrapper requiredPermissions={['Edit']}>
               <Button
                 type="link"
@@ -357,6 +358,16 @@ const Datasource: React.FC = () => {
                 onClick={() => handleEdit('edit', row)}
               >
                 {t('common.edit')}
+              </Button>
+            </PermissionWrapper>
+          ) : (
+            <PermissionWrapper requiredPermissions={['View']}>
+              <Button
+                type="link"
+                size="small"
+                onClick={() => handleEdit('view', row)}
+              >
+                {t('common.view')}
               </Button>
             </PermissionWrapper>
           )}
@@ -370,7 +381,7 @@ const Datasource: React.FC = () => {
               {t('common.export')}
             </Button>
           </PermissionWrapper>
-          {!isBuiltinDatasource(row) ? (
+          {!isBuiltinDatasource(row) && hasInstanceOperate(row.permissions) ? (
             <PermissionWrapper requiredPermissions={['Delete']}>
               <Button type="link" size="small" danger onClick={() => handleDelete(row)}>
                 {t('common.delete')}

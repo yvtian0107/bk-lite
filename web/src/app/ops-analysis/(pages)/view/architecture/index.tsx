@@ -33,6 +33,7 @@ import {
   canPersistCanvasRefreshInterval,
   normalizeCanvasRefreshInterval,
 } from '@/app/ops-analysis/utils/canvasRefreshInterval';
+import { hasInstanceOperate } from '@/app/ops-analysis/utils/canvasDirectoryCopy';
 import { useCanvasShareAction } from '@/app/ops-analysis/hooks/useCanvasShareAction';
 import { flattenCollections } from '@isoflow/isopacks/dist/utils';
 import {
@@ -710,7 +711,9 @@ const Architecture = forwardRef<ArchitectureRef, ArchitectureProps>(
     const canPersistRefreshInterval = canPersistCanvasRefreshInterval({
       shareMode,
       isBuiltIn: Boolean(selectedArchitecture?.is_build_in),
-      hasEditPermission: hasPermission(['EditChart']),
+      hasEditPermission:
+        hasPermission(['EditChart']) &&
+        hasInstanceOperate(selectedArchitecture?.permissions),
     });
     const { effectiveRefreshInterval, handleFrequencyChange } =
       useCanvasPeriodicRefresh({

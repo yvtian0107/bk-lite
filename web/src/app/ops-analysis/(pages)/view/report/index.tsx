@@ -50,6 +50,7 @@ import {
   canPersistCanvasRefreshInterval,
   normalizeCanvasRefreshInterval,
 } from '@/app/ops-analysis/utils/canvasRefreshInterval';
+import { hasInstanceOperate } from '@/app/ops-analysis/utils/canvasDirectoryCopy';
 import type { CanvasRuntimeRefreshCause } from '@/app/ops-analysis/utils/canvasRefreshTimer';
 import { usePdfExport } from '@/app/ops-analysis/hooks/usePdfExport';
 import { prepareReportPrintLayout } from '@/app/ops-analysis/utils/prepareDashboardPrintLayout';
@@ -432,7 +433,9 @@ const Report = forwardRef<ReportRef, ReportProps>(({
   const canPersistRefreshInterval = canPersistCanvasRefreshInterval({
     shareMode,
     isBuiltIn: Boolean(selectedReport?.is_build_in),
-    hasEditPermission: hasPermission(['EditChart']),
+    hasEditPermission:
+      hasPermission(['EditChart']) &&
+      hasInstanceOperate(selectedReport?.permissions),
   });
 
   const { effectiveRefreshInterval, handleFrequencyChange } =
@@ -764,7 +767,10 @@ const Report = forwardRef<ReportRef, ReportProps>(({
       onSearch={handleFilterSearch}
       onReset={handleFilterSearch}
       onApplyInitial={setAppliedFilterValues}
-      canEditCanvas={hasPermission(['EditChart'])}
+      canEditCanvas={
+        hasPermission(['EditChart']) &&
+        hasInstanceOperate(selectedReport?.permissions)
+      }
       popupZIndex={isFullscreen ? 1200 : undefined}
     />
   ) : null;

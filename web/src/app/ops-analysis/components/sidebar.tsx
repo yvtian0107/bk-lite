@@ -54,6 +54,7 @@ import {
   collectDirectoryExpandKeys,
   filterGroupTreeByAllowedIds,
   getSidebarCanvasMenuKeys,
+  hasInstanceOperate,
   isBuiltinCanvasGroupEditable,
   isBuiltinDirectory,
   retainAllowedGroupIds,
@@ -767,6 +768,12 @@ const Sidebar = forwardRef<SidebarRef, SidebarProps>(
       const carouselAction = addToCarouselAction(item);
       if (carouselAction) {
         items.push(carouselAction);
+      }
+      if (isCanvasType(item.type) && !hasInstanceOperate(item.permissions)) {
+        return withHomepageActions(
+          item,
+          items.filter((entry) => entry.key === 'export'),
+        );
       }
       return withHomepageActions(item, items);
     };

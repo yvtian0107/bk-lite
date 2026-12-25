@@ -67,27 +67,39 @@ export const buildDirectoryEditPayload = (
   };
 };
 
+export const hasInstanceOperate = (permissions?: string[] | null): boolean => {
+  if (!permissions) {
+    return true;
+  }
+  return permissions.includes('Operate');
+};
+
+const VIEW_ONLY_CANVAS_MENU_KEYS = new Set(['export']);
+
 export const getSidebarCanvasMenuKeys = (
   item: {
     type: DirectoryType;
     is_build_in?: boolean;
+    permissions?: string[];
   },
   options?: { canEditCatalogue?: boolean },
 ): string[] => {
   if (!isCanvasType(item.type)) {
     return [];
   }
+  let keys: string[];
   if (item.is_build_in && isBuiltinCanvasGroupEditable(item)) {
     const resourceKeys = ['copy', 'export'];
-    if (options?.canEditCatalogue) {
-      return ['editGroup', ...resourceKeys];
-    }
-    return resourceKeys;
+    keys = options?.canEditCatalogue ? ['editGroup', ...resourceKeys] : resourceKeys;
+  } else if (item.is_build_in) {
+    keys = ['copy', 'export', 'edit', 'delete'];
+  } else {
+    keys = ['edit', 'delete', 'copy', 'export', 'importUpdate'];
   }
-  if (item.is_build_in) {
-    return ['copy', 'export', 'edit', 'delete'];
+  if (!hasInstanceOperate(item.permissions)) {
+    return keys.filter((key) => VIEW_ONLY_CANVAS_MENU_KEYS.has(key));
   }
-  return ['edit', 'delete', 'copy', 'export', 'importUpdate'];
+  return keys;
 };
 
 /** 编辑已有画布时只保留目录链内的组织，不把当前组织补回去。 */

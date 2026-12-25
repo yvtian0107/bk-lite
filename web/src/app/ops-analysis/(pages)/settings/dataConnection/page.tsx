@@ -10,6 +10,7 @@ import OpsAnalysisSettingsListShell from '@/app/ops-analysis/components/ops-anal
 import { useTranslation } from '@/utils/i18n';
 import { DataConnectionItem } from '@/app/ops-analysis/types/dataConnection';
 import { useDataConnectionApi } from '@/app/ops-analysis/api/dataConnection';
+import { hasInstanceOperate } from '@/app/ops-analysis/utils/canvasDirectoryCopy';
 import { useLocalizedTime } from '@/hooks/useLocalizedTime';
 
 const DataConnectionPage: React.FC = () => {
@@ -226,6 +227,7 @@ const DataConnectionPage: React.FC = () => {
       width: 100,
       render: (value: boolean, row: DataConnectionItem) => (
         <PermissionWrapper requiredPermissions={['Edit']}>
+          {hasInstanceOperate(row.permissions) ? (
           <Switch
             size="small"
             checked={!!value}
@@ -233,6 +235,7 @@ const DataConnectionPage: React.FC = () => {
             disabled={togglingId !== null && togglingId !== row.id}
             onChange={(checked) => handleToggleActive(row, checked)}
           />
+          ) : null}
         </PermissionWrapper>
       ),
     },
@@ -258,6 +261,8 @@ const DataConnectionPage: React.FC = () => {
       fixed: 'right' as const,
       render: (_: unknown, row: DataConnectionItem) => (
         <div className="space-x-4">
+          {hasInstanceOperate(row.permissions) ? (
+            <>
           <PermissionWrapper requiredPermissions={['Edit']}>
             <Button
               type="link"
@@ -288,6 +293,8 @@ const DataConnectionPage: React.FC = () => {
               {t('common.delete')}
             </Button>
           </PermissionWrapper>
+            </>
+          ) : null}
         </div>
       ),
     },

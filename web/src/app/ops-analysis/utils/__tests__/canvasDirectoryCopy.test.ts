@@ -120,6 +120,9 @@ describe('canvas copy menu', () => {
       'export',
       'importUpdate',
     ]);
+    expect(
+      getSidebarCanvasMenuKeys({ type: 'dashboard', permissions: ['View'] }),
+    ).toEqual(['export']);
     expect(getSidebarCanvasMenuKeys({ type: 'dashboard', is_build_in: true })).toEqual([
       'copy',
       'export',

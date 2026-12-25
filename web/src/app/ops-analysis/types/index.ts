@@ -13,6 +13,7 @@ export interface DirItem {
   desc?: string;
   groups?: number[];
   is_build_in?: boolean;
+  permissions?: string[];
 }
 
 export interface SidebarProps {

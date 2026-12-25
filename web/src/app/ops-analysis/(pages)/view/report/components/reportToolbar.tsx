@@ -13,6 +13,7 @@ import {
 import type { DirItem } from '@/app/ops-analysis/types';
 import Icon from '@/components/icon';
 import PermissionWrapper from '@/components/permission';
+import { hasInstanceOperate } from '@/app/ops-analysis/utils/canvasDirectoryCopy';
 import TimeSelector from '@/components/time-selector';
 import { useTranslation } from '@/utils/i18n';
 
@@ -71,6 +72,7 @@ const ReportToolbar: React.FC<ReportToolbarProps> = ({
   onOpenSubscriptions,
 }) => {
   const { t } = useTranslation();
+  const canOperate = hasInstanceOperate(selectedReport?.permissions);
   const iconButtonClassName =
     'h-8 w-8 min-w-8 px-0! flex items-center justify-center';
 
@@ -181,7 +183,7 @@ const ReportToolbar: React.FC<ReportToolbarProps> = ({
               className="rounded-full!"
             />
           </Tooltip>
-          {onOpenShare && (
+          {onOpenShare && canOperate && (
             <Tooltip title={t('dashboard.share')}>
               <Button
                 type="text"
@@ -206,6 +208,7 @@ const ReportToolbar: React.FC<ReportToolbarProps> = ({
             </Tooltip>
           )}
           <PermissionWrapper requiredPermissions={['EditChart']}>
+            {canOperate ? (
             <Tooltip title={t('common.edit')}>
               <Button
                 type="text"
@@ -218,6 +221,7 @@ const ReportToolbar: React.FC<ReportToolbarProps> = ({
                 className="rounded-full!"
               />
             </Tooltip>
+            ) : null}
           </PermissionWrapper>
         </>
       )}

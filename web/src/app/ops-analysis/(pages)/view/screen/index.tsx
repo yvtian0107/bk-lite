@@ -24,6 +24,7 @@ import useBtnPermissions from "@/hooks/usePermissions";
 import { useCanvasPeriodicRefresh } from "@/app/ops-analysis/hooks/useCanvasPeriodicRefresh";
 import { canvasPeriodicRefreshEnabled } from "@/app/ops-analysis/utils/canvasPlaybackRefresh";
 import { canPersistCanvasRefreshInterval, normalizeCanvasRefreshInterval } from "@/app/ops-analysis/utils/canvasRefreshInterval";
+import { hasInstanceOperate } from "@/app/ops-analysis/utils/canvasDirectoryCopy";
 import type { CanvasRuntimeRefreshCause } from "@/app/ops-analysis/utils/canvasRefreshTimer";
 import { useCanvasShareAction } from "@/app/ops-analysis/hooks/useCanvasShareAction";
 import {
@@ -917,7 +918,9 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
   const canPersistRefreshInterval = canPersistCanvasRefreshInterval({
     shareMode,
     isBuiltIn: Boolean(selectedScreen?.is_build_in),
-    hasEditPermission: hasPermission(["EditChart"]),
+    hasEditPermission:
+      hasPermission(["EditChart"]) &&
+      hasInstanceOperate(selectedScreen?.permissions),
   });
 
   const { effectiveRefreshInterval, handleFrequencyChange } =
@@ -1638,7 +1641,10 @@ const Screen = forwardRef<ScreenRef, ScreenProps>(({
       }}
       onApplyInitial={queryState.setAppliedFilterValues}
       prefixContent={namespaceSelectorElement}
-      canEditCanvas={hasPermission(["EditChart"])}
+      canEditCanvas={
+        hasPermission(["EditChart"]) &&
+        hasInstanceOperate(selectedScreen?.permissions)
+      }
     />
   ) : null;
   const dataConfigItem = pendingViewConfigItem || currentViewConfigItem;

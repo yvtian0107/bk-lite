@@ -88,6 +88,7 @@ import { useCanvasPeriodicRefresh } from '@/app/ops-analysis/hooks/useCanvasPeri
 import { canvasPeriodicRefreshEnabled } from '@/app/ops-analysis/utils/canvasPlaybackRefresh';
 import { relabelApplicationTopologyFilters } from '@/app/ops-analysis/utils/applicationTopologyCanvasFilter';
 import { canPersistCanvasRefreshInterval } from '@/app/ops-analysis/utils/canvasRefreshInterval';
+import { hasInstanceOperate } from '@/app/ops-analysis/utils/canvasDirectoryCopy';
 import type { CanvasRuntimeRefreshCause } from '@/app/ops-analysis/utils/canvasRefreshTimer';
 import {
   UnifiedFilterBar,
@@ -1220,6 +1221,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       otherConfig,
       savedRefreshInterval,
       selectedDashboardId: selectedDashboard?.data_id,
+      selectedDashboardPermissions: selectedDashboard?.permissions,
       dashboardName: selectedDashboard?.name,
       selectedOrganizationId,
       appliedNamespaceId,
@@ -1236,6 +1238,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
       otherConfig,
       savedRefreshInterval,
       selectedDashboardId: selectedDashboard?.data_id,
+      selectedDashboardPermissions: selectedDashboard?.permissions,
       dashboardName: selectedDashboard?.name,
       selectedOrganizationId,
       appliedNamespaceId,
@@ -1251,6 +1254,7 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
         if (!claimToolCall(appliedToolCallsRef.current, result.toolCallId)) return;
         const current = applyProposalRef.current;
         if (current.shareMode) return;
+        if (!hasInstanceOperate(current.selectedDashboardPermissions)) return;
         const action = readDashboardApplyAction(result.content);
         if (!action || !proposalTargetsDashboard(action.dashboardId, current.selectedDashboardId)) return;
         void (async () => {
@@ -1467,7 +1471,9 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
     const canPersistRefreshInterval = canPersistCanvasRefreshInterval({
       shareMode,
       isBuiltIn: Boolean(selectedDashboard?.is_build_in),
-      hasEditPermission: hasPermission(['EditChart']),
+      hasEditPermission:
+        hasPermission(['EditChart']) &&
+        hasInstanceOperate(selectedDashboard?.permissions),
     });
 
     const { effectiveRefreshInterval, handleFrequencyChange } =
@@ -2375,7 +2381,10 @@ const Dashboard = forwardRef<DashboardRef, DashboardProps>(
         onApplyInitial={setAppliedFilterValues}
         prefixContent={namespaceSelectorElement}
         popupZIndex={isFullscreen ? 1200 : undefined}
-        canEditCanvas={hasPermission(['EditChart'])}
+        canEditCanvas={
+          hasPermission(['EditChart']) &&
+          hasInstanceOperate(selectedDashboard?.permissions)
+        }
       />
     );
 

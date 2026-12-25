@@ -17,6 +17,7 @@ export interface DataConnectionItem {
   endpoint_summary?: string;
   created_at?: string;
   updated_at?: string;
+  permissions?: string[];
 }
 
 export interface DataConnectionOperateModalProps {
