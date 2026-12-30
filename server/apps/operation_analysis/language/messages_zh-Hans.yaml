@@ -159,6 +159,7 @@ messages:
   canvas_view_denied: "无权查看该画布"
   canvas_edit_denied: "无权编辑该画布"
   referenced_datasource_missing: "画布引用的数据源不存在: {ids}"
+  referenced_datasource_out_of_org: "画布引用的数据源不存在或不属于当前组织: {ids}"
   referenced_datasource_denied: "无权查看画布引用的数据源: {datasource_id}"
   email_channel_required: "报告订阅必须指定邮件通道"
   email_channel_type: "所选通道不是邮件类型"

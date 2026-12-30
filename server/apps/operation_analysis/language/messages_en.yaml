@@ -159,6 +159,7 @@ messages:
   canvas_view_denied: "You do not have permission to view this canvas"
   canvas_edit_denied: "You do not have permission to edit this canvas"
   referenced_datasource_missing: "Datasources referenced by the canvas do not exist: {ids}"
+  referenced_datasource_out_of_org: "Datasources referenced by the canvas do not exist or do not belong to the current organization: {ids}"
   referenced_datasource_denied: "You do not have permission to view a datasource referenced by the canvas: {datasource_id}"
   email_channel_required: "A report subscription requires an email channel"
   email_channel_type: "The selected channel is not an email channel"
