@@ -158,7 +158,84 @@
   "monitor": {
     "tabs": {
       "all": "All instances",
-      "recent": "Recently viewed"
+      "recent": "Recently viewed",
+      "alerts": "Alerts"
+    },
+    "alerts": {
+      "tabs": {
+        "active": "Active alerts",
+        "history": "Historical alerts"
+      },
+      "mine": "My alerts",
+      "empty": "No alerts currently",
+      "loadFailed": "Unable to load alerts",
+      "detailTitle": "Alert details",
+      "detailLoadFailed": "Unable to load alert details",
+      "detailForbidden": "You do not have permission to view this alert",
+      "detailMissing": "This alert does not exist or was deleted",
+      "detailTabs": {
+        "detail": "Details",
+        "events": "Events"
+      },
+      "status": {
+        "new": "New",
+        "recovered": "Auto recovered",
+        "closed": "Manually closed"
+      },
+      "level": {
+        "critical": "Critical",
+        "error": "Error",
+        "warning": "Warning",
+        "info": "Info",
+        "noData": "No Data"
+      },
+      "fields": {
+        "name": "Alert name",
+        "level": "Severity",
+        "status": "Status",
+        "firstAlertTime": "First alert time",
+        "duration": "Duration",
+        "assetType": "Asset type",
+        "asset": "Asset",
+        "handler": "Handler",
+        "policyName": "Policy name",
+        "dimensions": "Dimensions",
+        "noticeSetting": "Notification setting",
+        "noticeResult": "Notification result",
+        "value": "Value"
+      },
+      "notified": "Notified",
+      "unnotified": "Not notified",
+      "noticeState": {
+        "success": "Success",
+        "failed": "Failed",
+        "partial": "Partial success",
+        "none": "Not notified"
+      },
+      "snapshot": "Metric snapshot",
+      "openInstance": "Open monitor instance",
+      "noEvents": "No events",
+      "eventLoadFailed": "Unable to load events",
+      "actions": {
+        "claim": "Claim",
+        "assign": "Assign",
+        "reassign": "Reassign",
+        "close": "Close"
+      },
+      "claimConfirm": "Claim this alert? After claiming you will become its handler.",
+      "closeConfirm": "Are you sure you want to close this item? Closed data cannot be recovered.",
+      "assignTitle": "Assign handlers",
+      "reassignTitle": "Reassign handlers",
+      "assignHint": "Select handlers from the alert organization",
+      "reassignHint": "Select new handlers from the alert organization",
+      "searchAssignee": "Search handlers",
+      "assigneeLoadFailed": "Unable to load handlers",
+      "claimSuccess": "Claimed",
+      "assignSuccess": "Assigned",
+      "reassignSuccess": "Reassigned",
+      "closeSuccess": "Closed",
+      "actionFailed": "The action failed. Refresh and try again.",
+      "submitting": "Submitting..."
     },
     "objectTree": "Monitor objects",
     "selectObject": "Choose by category",

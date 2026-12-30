@@ -158,7 +158,84 @@
   "monitor": {
     "tabs": {
       "all": "全部实例",
-      "recent": "最近查看"
+      "recent": "最近查看",
+      "alerts": "告警"
+    },
+    "alerts": {
+      "tabs": {
+        "active": "活跃告警",
+        "history": "历史告警"
+      },
+      "mine": "我的告警",
+      "empty": "当前没有告警",
+      "loadFailed": "告警加载失败",
+      "detailTitle": "告警详情",
+      "detailLoadFailed": "告警详情加载失败",
+      "detailForbidden": "没有查看此告警的权限",
+      "detailMissing": "告警不存在或已删除",
+      "detailTabs": {
+        "detail": "详情",
+        "events": "事件"
+      },
+      "status": {
+        "new": "新",
+        "recovered": "自动恢复",
+        "closed": "手动关闭"
+      },
+      "level": {
+        "critical": "严重",
+        "error": "错误",
+        "warning": "警告",
+        "info": "提示",
+        "noData": "无数据"
+      },
+      "fields": {
+        "name": "告警名称",
+        "level": "级别",
+        "status": "状态",
+        "firstAlertTime": "首次告警时间",
+        "duration": "持续时间",
+        "assetType": "资产类型",
+        "asset": "资产",
+        "handler": "处理人",
+        "policyName": "策略名称",
+        "dimensions": "维度",
+        "noticeSetting": "通知设置",
+        "noticeResult": "通知结果",
+        "value": "值"
+      },
+      "notified": "已通知",
+      "unnotified": "未通知",
+      "noticeState": {
+        "success": "成功",
+        "failed": "失败",
+        "partial": "部分成功",
+        "none": "未通知"
+      },
+      "snapshot": "指标快照",
+      "openInstance": "打开对应监控实例",
+      "noEvents": "暂无事件",
+      "eventLoadFailed": "事件加载失败",
+      "actions": {
+        "claim": "认领",
+        "assign": "分派",
+        "reassign": "转派",
+        "close": "关闭"
+      },
+      "claimConfirm": "确认认领该告警？认领后你将成为该告警的处理人。",
+      "closeConfirm": "确定要关闭此项目吗？关闭后数据无法恢复。",
+      "assignTitle": "分派处理人",
+      "reassignTitle": "转派处理人",
+      "assignHint": "从告警所属组织选择处理人",
+      "reassignHint": "从告警所属组织选择新的处理人",
+      "searchAssignee": "搜索处理人",
+      "assigneeLoadFailed": "处理人加载失败",
+      "claimSuccess": "认领成功",
+      "assignSuccess": "分派成功",
+      "reassignSuccess": "转派成功",
+      "closeSuccess": "关闭成功",
+      "actionFailed": "操作失败，请刷新后重试",
+      "submitting": "提交中..."
     },
     "objectTree": "监控对象",
     "selectObject": "按分类选择",

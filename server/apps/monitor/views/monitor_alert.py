@@ -119,6 +119,49 @@ class AlertPermissionMixin:
             permission_map[policy_obj.id] = permissions
         return permission_map
 
+    def _attach_alert_policy_fields(self, request, results):
+        """与 list 相同：补齐 policy、policy_permission、instance_id_values。"""
+        _policy_ids = [alert["policy_id"] for alert in results if alert["policy_id"]]
+        policies = list(MonitorPolicy.objects.filter(id__in=_policy_ids).prefetch_related("policyorganization_set"))
+        policy_dict = {policy.id: policy for policy in policies}
+        rule_by_policy = {rule.policy_id: rule for rule in PolicyGroupRule.objects.filter(policy_id__in=_policy_ids).select_related("group")}
+        policy_permission_map = self._build_policy_permission_map(request, policies)
+        data_team_ids = self._get_data_scope(request).data_team_ids
+
+        for alert in results:
+            policy_id = alert["policy_id"]
+            policy_obj = policy_dict.get(policy_id)
+            if policy_id in policy_permission_map:
+                alert["policy_permission"] = policy_permission_map[policy_id]
+            elif policy_obj:
+                alert["policy_permission"] = PermissionConstants.DEFAULT_PERMISSION
+            else:
+                alert["policy_permission"] = []
+
+            alert["instance_id_values"] = list(parse_instance_id(alert["monitor_instance_id"]))
+            alert["policy"] = (
+                MonitorPolicySerializer(
+                    policy_obj,
+                    context={
+                        "data_team_ids": data_team_ids,
+                        "filter_organizations": True,
+                    },
+                ).data
+                if policy_obj
+                else None
+            )
+            if alert["policy"] is not None:
+                rule = rule_by_policy.get(policy_id)
+                alert["policy"]["policy_group"] = (
+                    {
+                        "id": rule.group.id,
+                        "name": rule.group.name,
+                        "rule_id": rule.id,
+                    }
+                    if rule is not None
+                    else None
+                )
+
 
 class MonitorAlertViewSet(
     AlertPermissionMixin,
@@ -174,47 +217,7 @@ class MonitorAlertViewSet(
         page_data = queryset[start:end]
         serializer = self.get_serializer(page_data, many=True)
         results = serializer.data
-
-        _policy_ids = [alert["policy_id"] for alert in results if alert["policy_id"]]
-        policies = list(MonitorPolicy.objects.filter(id__in=_policy_ids).prefetch_related("policyorganization_set"))
-        policy_dict = {policy.id: policy for policy in policies}
-        rule_by_policy = {rule.policy_id: rule for rule in PolicyGroupRule.objects.filter(policy_id__in=_policy_ids).select_related("group")}
-        policy_permission_map = self._build_policy_permission_map(request, policies)
-        data_team_ids = self._get_data_scope(request).data_team_ids
-
-        for alert in results:
-            policy_id = alert["policy_id"]
-            policy_obj = policy_dict.get(policy_id)
-            if policy_id in policy_permission_map:
-                alert["policy_permission"] = policy_permission_map[policy_id]
-            elif policy_obj:
-                alert["policy_permission"] = PermissionConstants.DEFAULT_PERMISSION
-            else:
-                alert["policy_permission"] = []
-
-            alert["instance_id_values"] = list(parse_instance_id(alert["monitor_instance_id"]))
-            alert["policy"] = (
-                MonitorPolicySerializer(
-                    policy_obj,
-                    context={
-                        "data_team_ids": data_team_ids,
-                        "filter_organizations": True,
-                    },
-                ).data
-                if policy_obj
-                else None
-            )
-            if alert["policy"] is not None:
-                rule = rule_by_policy.get(policy_id)
-                alert["policy"]["policy_group"] = (
-                    {
-                        "id": rule.group.id,
-                        "name": rule.group.name,
-                        "rule_id": rule.id,
-                    }
-                    if rule is not None
-                    else None
-                )
+        self._attach_alert_policy_fields(request, results)
 
         enrich_alerts_notice_users_display(results)
         enrich_alerts_handlers_display(results)
@@ -318,7 +321,16 @@ class MonitorAlertViewSet(
 
     def retrieve(self, request, *args, **kwargs):
         # 详情自己 new 了序列化器，不走 get_serializer，渠道明细要在这里打开。
-        return self._handler_action_response(self.get_object(), include_notice_channels=True)
+        # 策略字段与 list 同源补齐，原有字段和 include_notice_channels 保持不变。
+        alert = self.get_object()
+        data = MonitorAlertSerializer(
+            alert,
+            context={"include_notice_channels": True},
+        ).data
+        enrich_alerts_notice_users_display([data])
+        enrich_alerts_handlers_display([data])
+        self._attach_alert_policy_fields(request, [data])
+        return Response(data)
 
     def _handler_action_response(self, alert, *, include_notice_channels=False):
         data = MonitorAlertSerializer(

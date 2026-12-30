@@ -21,10 +21,23 @@ export interface AvailabilityFacts {
   customMenusByClient: Partial<Record<BusinessClient, CustomMenuSelection>>;
 }
 
+export interface MonitorAccess {
+  instanceView: boolean;
+  alertView: boolean;
+  alertOperate: boolean;
+}
+
 export interface ResolvedAvailability {
   visibleModules: MobileModuleKey[];
   operations: Record<MobileModuleKey, string[]>;
+  monitorAccess: MonitorAccess;
 }
+
+export const EMPTY_MONITOR_ACCESS: MonitorAccess = {
+  instanceView: false,
+  alertView: false,
+  alertOperate: false,
+};
 
 export const BUSINESS_MODULE_ORDER = ['todo', 'monitor', 'assets', 'apps'] as const;
 export type BusinessModuleKey = (typeof BUSINESS_MODULE_ORDER)[number];
@@ -126,6 +139,7 @@ export function resolveAvailability(facts: AvailabilityFacts): ResolvedAvailabil
     profile: [],
   };
   const visibleModules: MobileModuleKey[] = [];
+  let monitorAccess: MonitorAccess = { ...EMPTY_MONITOR_ACCESS };
 
   for (const moduleKey of BUSINESS_MODULE_ORDER) {
     const { client, menuName } = MODULE_CONFIG[moduleKey];
@@ -139,6 +153,23 @@ export function resolveAvailability(facts: AvailabilityFacts): ResolvedAvailabil
       ? customSelection.menus
       : facts.staticMenus;
     const filteredMenus = filterMenusByPermission(permissionMap, menuSource, client);
+
+    if (moduleKey === 'monitor') {
+      const instanceMenu = findMenu(filteredMenus, 'view_list');
+      const alertOperations = permissionMap.get('alert_list') || [];
+      const instanceView = Boolean(instanceMenu);
+      const alertView = alertOperations.includes('View');
+      if (!instanceView && !alertView) continue;
+      monitorAccess = {
+        instanceView,
+        alertView,
+        alertOperate: alertOperations.includes('Operate'),
+      };
+      visibleModules.push(moduleKey);
+      operations[moduleKey] = instanceMenu?.operation || [];
+      continue;
+    }
+
     const targetMenu = findMenu(filteredMenus, menuName);
 
     if (!targetMenu) continue;
@@ -150,7 +181,29 @@ export function resolveAvailability(facts: AvailabilityFacts): ResolvedAvailabil
   }
 
   visibleModules.push('profile');
-  return { visibleModules, operations };
+  return { visibleModules, operations, monitorAccess };
+}
+
+export function monitorRootTabs(access: MonitorAccess): Array<'recent' | 'all' | 'alerts'> {
+  if (access.instanceView && access.alertView) return ['recent', 'all', 'alerts'];
+  if (access.alertView) return ['alerts'];
+  if (access.instanceView) return ['recent', 'all'];
+  return [];
+}
+
+export function canOpenMonitorPath(pathname: string, access: MonitorAccess): boolean {
+  if (pathname === '/monitor/alerts' || pathname.startsWith('/monitor/alerts/')) {
+    return access.alertView;
+  }
+  if (
+    pathname === '/monitor/detail'
+    || pathname.startsWith('/monitor/detail/')
+    || pathname === '/monitor/instances'
+    || pathname.startsWith('/monitor/instances/')
+  ) {
+    return access.instanceView;
+  }
+  return access.instanceView || access.alertView;
 }
 
 export function resolveSafeModule(

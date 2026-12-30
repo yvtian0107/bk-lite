@@ -203,9 +203,11 @@ function MonitorDetailContent() {
 
   const returnTab = params.get('returnTab') || '';
   const backParams = new URLSearchParams({ objectId: String(objectId), objectName });
-  const backHref = returnTab === 'recent'
-    ? '/monitor'
-    : objectId ? `/monitor?${backParams.toString()}` : '/monitor';
+  const backHref = returnTab === 'alerts'
+    ? '/monitor?tab=alerts'
+    : returnTab === 'recent'
+      ? '/monitor'
+      : objectId ? `/monitor?${backParams.toString()}` : '/monitor';
   const reportedLabel = lastReportedAt
     ? formatAccountDateTime(new Date(lastReportedAt * 1000).toISOString(), preferences)
     : '--';
