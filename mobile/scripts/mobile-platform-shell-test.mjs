@@ -298,6 +298,39 @@ test('我的页可用性失败不展示 Banner，账号失败仅头像区局部�
   assert.doesNotMatch(styles, /\.availabilityBanner\s*\{/);
 });
 
+test('监控 Tab 在 view_list 或 alert_list 任一查看权时露出，并保留细粒度权限', async () => {
+  const { resolveAvailability, monitorRootTabs, canOpenMonitorPath } = await loadTypeScriptModule('src/platform/availability/model.ts');
+
+  const instanceOnly = resolveAvailability(fullFacts());
+  assert.equal(instanceOnly.visibleModules.includes('monitor'), true);
+  assert.deepEqual(instanceOnly.monitorAccess, { instanceView: true, alertView: false, alertOperate: false });
+  assert.deepEqual(monitorRootTabs(instanceOnly.monitorAccess), ['recent', 'all']);
+  assert.equal(canOpenMonitorPath('/monitor/detail', instanceOnly.monitorAccess), true);
+  assert.equal(canOpenMonitorPath('/monitor/alerts/detail', instanceOnly.monitorAccess), false);
+
+  const bothFacts = fullFacts();
+  bothFacts.userMenusByClient.monitor = [{ name: 'group', children: [
+    { name: 'view_list', operation: ['View'] },
+    { name: 'alert_list', operation: ['View', 'Operate'] },
+  ] }];
+  const both = resolveAvailability(bothFacts);
+  assert.deepEqual(both.monitorAccess, { instanceView: true, alertView: true, alertOperate: true });
+  assert.deepEqual(monitorRootTabs(both.monitorAccess), ['recent', 'all', 'alerts']);
+
+  const alertOnlyFacts = fullFacts();
+  alertOnlyFacts.userMenusByClient.monitor = permissionTree('alert_list', ['View']);
+  const alertOnly = resolveAvailability(alertOnlyFacts);
+  assert.equal(alertOnly.visibleModules.includes('monitor'), true);
+  assert.deepEqual(alertOnly.monitorAccess, { instanceView: false, alertView: true, alertOperate: false });
+  assert.deepEqual(monitorRootTabs(alertOnly.monitorAccess), ['alerts']);
+  assert.equal(canOpenMonitorPath('/monitor/detail', alertOnly.monitorAccess), false);
+  assert.equal(canOpenMonitorPath('/monitor/alerts/detail', alertOnly.monitorAccess), true);
+
+  const noneFacts = fullFacts();
+  noneFacts.userMenusByClient.monitor = permissionTree('strategy_list', ['View']);
+  assert.equal(resolveAvailability(noneFacts).visibleModules.includes('monitor'), false);
+});
+
 test('桌面鼠标下拉刷新先锁定纵向意图，再按阈值触发', async () => {
   const {
     DESKTOP_PULL_THRESHOLD,

@@ -1217,6 +1217,132 @@
 }
 .metricRetryIcon:active { opacity: .76; }
 .metricRetryIcon:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.alertFilterBar {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  align-items: center;
+  padding: 0 12px 0 0;
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border-1);
+}
+.alertFilterBar :global(.adm-tabs) { flex: 1; min-width: 0; }
+.alertMineToggle {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 0 10px;
+  color: var(--color-text-2);
+  font-size: var(--font-size-secondary);
+  background: var(--color-fill-2);
+  border: 0;
+  border-radius: 999px;
+}
+.alertMineToggle[data-active='true'] {
+  color: var(--color-primary);
+  background: var(--color-primary-bg);
+}
+.alertList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+.alertCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 12px 14px;
+  color: inherit;
+  text-align: left;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border-2);
+  border-radius: 10px;
+}
+.alertCardTopline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.alertLevel { font-size: var(--font-size-secondary); font-weight: 650; color: var(--color-fail); }
+.alertLevel[data-level='warning'] { color: var(--color-warning); }
+.alertLevel[data-level='critical'] { color: var(--color-fail); }
+.alertStatus { font-size: var(--font-size-secondary); color: var(--color-text-3); }
+.alertTitle { font-size: var(--font-size-body); font-weight: 650; overflow-wrap: anywhere; }
+.alertMeta { font-size: var(--font-size-secondary); color: var(--color-text-3); }
+.alertDetailScroll { flex: 1; min-height: 0; overflow-y: auto; }
+.alertDetailTabs { padding: 0 16px; background: var(--color-bg); border-bottom: 1px solid var(--color-border-1); }
+.alertDetailCard {
+  margin: 12px;
+  padding: 4px 0 12px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border-1);
+  border-radius: 12px;
+}
+.alertDetailGrid { display: flex; flex-direction: column; }
+.alertDetailRow {
+  display: grid;
+  grid-template-columns: minmax(88px, 34%) minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--color-border-1);
+}
+.alertDetailLabel { color: var(--color-text-3); font-size: var(--font-size-secondary); }
+.alertDetailValue { color: var(--color-text-1); font-size: var(--font-size-body); overflow-wrap: anywhere; }
+.alertInstanceLink {
+  display: inline-flex;
+  margin: 12px 16px 0;
+  color: var(--color-primary);
+  text-decoration: none;
+}
+.alertSnapshotBlock { padding: 12px 16px 0; }
+.alertSnapshotTitle { margin: 0 0 8px; font-size: var(--font-size-subtitle); }
+.alertSnapshotChart { width: 100%; height: 220px; }
+.alertEventItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-border-1);
+  font-size: var(--font-size-secondary);
+  color: var(--color-text-2);
+}
+.alertActionBar {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  background: var(--color-bg);
+  border-top: 1px solid var(--color-border-1);
+}
+.alertActionButton {
+  flex: 1;
+  min-height: 40px;
+  color: var(--color-bg);
+  background: var(--color-primary);
+  border: 0;
+  border-radius: 10px;
+}
+.alertActionButton:disabled { opacity: .5; }
+.alertPicker {
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+  background: var(--color-bg);
+  border-radius: 16px 16px 0 0;
+}
+.alertPickerHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.alertPickerHint { margin: 0 0 8px; color: var(--color-text-3); font-size: var(--font-size-secondary); }
+.alertPickerList { max-height: 46vh; overflow-y: auto; margin: 8px 0 12px; }
+.alertPickerRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 44px;
+}
 .pluginSwitch[data-static='true']:active { opacity: 1; }
 .treeToggle:active, .objectButton:active, .instanceRow:active, .recentRow:active, .objectChip:active, .objectRailAll:active, .groupToggle:active, .pickerRow:active, .pluginSwitch:active, .pill:active, .rangeSegBtn:active, .retry:active, .metricRetryIcon:active, .metricSheetNav:active, .columnFilter:active, .statusFilterOption:active, .statusFilterReset:active, .statusFilterConfirm:active { opacity: .76; }
 .treeToggle:focus-visible, .objectButton:focus-visible, .instanceRow:focus-visible, .recentRow:focus-visible, .objectChip:focus-visible, .groupToggle:focus-visible, .pickerRow:focus-visible, .pluginSwitch:focus-visible, .pill:focus-visible, .rangeSegBtn:focus-visible, .retry:focus-visible, .metricRetryIcon:focus-visible, .metricSheetNav:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }

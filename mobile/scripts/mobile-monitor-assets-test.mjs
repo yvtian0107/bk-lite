@@ -1378,6 +1378,94 @@ test('详情返回时按账号与团队恢复列表数据与滚动位置；独�
   assert.match(auth, /clearMobileViewCache\(\)/);
 });
 
+test('监控告警列表按 4A 使用 7 天历史窗口和 my_alert，动作只认 policy_permission', async () => {
+  const {
+    availableMonitorAlertActions,
+    buildMonitorAlertListQuery,
+    canSubmitMonitorAlertHandlers,
+    extractMonitorAlertSnapshotSeries,
+    MONITOR_ALERT_HISTORY_WINDOW_MS,
+  } = await loadModel('src/features/monitor/alert-model.ts');
+
+  const now = Date.parse('2026-12-30T00:00:00.000Z');
+  assert.deepEqual(buildMonitorAlertListQuery('active', 1, false, now), {
+    page: 1,
+    page_size: 20,
+    status_in: 'new',
+  });
+  const history = buildMonitorAlertListQuery('history', 2, true, now);
+  assert.equal(history.status_in, 'recovered,closed');
+  assert.equal(history.my_alert, 1);
+  assert.equal(history.created_at_before, '2026-12-30T00:00:00.000Z');
+  assert.equal(history.created_at_after, new Date(now - MONITOR_ALERT_HISTORY_WINDOW_MS).toISOString());
+  assert.equal(MONITOR_ALERT_HISTORY_WINDOW_MS, 7 * 24 * 60 * 60 * 1000);
+
+  const actor = { id: 7, username: 'bob' };
+  assert.deepEqual(availableMonitorAlertActions({
+    status: 'new', handlers: [], policyPermission: ['Operate'],
+  }, actor, true), ['claim', 'assign', 'close']);
+  assert.deepEqual(availableMonitorAlertActions({
+    status: 'new', handlers: ['7'], policyPermission: ['Operate'],
+  }, actor, true), ['reassign', 'close']);
+  assert.deepEqual(availableMonitorAlertActions({
+    status: 'new', handlers: ['8'], policyPermission: ['Operate'],
+  }, actor, true), []);
+  assert.deepEqual(availableMonitorAlertActions({
+    status: 'new', handlers: [], policyPermission: ['View'],
+  }, actor, true), []);
+  assert.deepEqual(availableMonitorAlertActions({
+    status: 'closed', handlers: [], policyPermission: ['Operate'],
+  }, actor, true), []);
+  assert.deepEqual(availableMonitorAlertActions({
+    status: 'new', handlers: [], policyPermission: ['Operate'],
+  }, actor, false), []);
+  assert.equal(canSubmitMonitorAlertHandlers([]), false);
+  assert.equal(canSubmitMonitorAlertHandlers(['bob']), true);
+
+  const series = extractMonitorAlertSnapshotSeries([
+    { raw_data: { values: [[1, '2'], [2, null]] } },
+    { raw_data: { series: { a: { values: [[3, '4']] } } } },
+  ]);
+  assert.equal(series.length, 2);
+  assert.equal(extractMonitorAlertSnapshotSeries([{ raw_data: {} }]).length, 0);
+});
+
+test('监控告警入口、详情路由和处置不越界到待办、告警中心、资产或日志', async () => {
+  const [page, panel, detail, adapter, model, access] = await Promise.all([
+    readProjectFile('src/app/monitor/page.tsx'),
+    readProjectFile('src/features/monitor/alerts-panel.tsx'),
+    readProjectFile('src/app/monitor/alerts/detail/page.tsx'),
+    readProjectFile('src/features/monitor/alert-adapter.ts'),
+    readProjectFile('src/features/monitor/alert-model.ts'),
+    readProjectFile('src/platform/availability/model.ts'),
+  ]);
+
+  assert.match(page, /set\('tab', 'alerts'\)/);
+  assert.match(page, /tabParam === 'alerts'/);
+  assert.match(page, /monitorRootTabs/);
+  assert.match(page, /MonitorAlertsPanel/);
+  assert.match(panel, /monitor\.alerts\.empty/);
+  assert.match(panel, /my_alert|buildMonitorAlertListQuery/);
+  assert.match(panel, /\/monitor\/alerts\/detail\?id=/);
+  assert.match(detail, /monitor\.alerts\.detailTitle/);
+  assert.match(detail, /availableMonitorAlertActions/);
+  assert.match(detail, /monitorAccess\.alertOperate/);
+  assert.match(detail, /listMonitorObjects/);
+  assert.match(detail, /if \(!monitorAccess\.instanceView \|\| !detail\.monitorInstanceId\) return;/);
+  assert.match(detail, /user_all|listMonitorAlertAssignees/);
+  assert.match(detail, /claimConfirm/);
+  assert.match(detail, /closeConfirm/);
+  assert.match(adapter, /\/monitor\/api\/monitor_alert\//);
+  assert.match(adapter, /\/monitor\/api\/system_mgmt\/user_all\//);
+  assert.match(adapter, /page_size: -1/);
+  assert.doesNotMatch(adapter, /\/core\/api\/user_group\/user_list\//);
+  assert.doesNotMatch(adapter, /\/alerts\/api\//);
+  assert.doesNotMatch(detail, /\/todo|\/assets|\/log|alarm/);
+  assert.doesNotMatch(panel, /\/todo|\/assets\/|\/log/);
+  assert.match(model, /policyPermission\.includes\('Operate'\)/);
+  assert.match(access, /alert_list/);
+});
+
 test('a superseded mobile response cannot overwrite the active result or cancel another list', async () => {
   const { createLatestRequest } = await loadModel('src/utils/latestRequest.ts');
   const catalog = createLatestRequest();

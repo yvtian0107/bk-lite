@@ -17,8 +17,10 @@ import { useLocale } from '@/context/locale';
 import { useTranslation } from '@/utils/i18n';
 import { loadAvailabilityFacts } from './adapter';
 import {
+  EMPTY_MONITOR_ACCESS,
   MOBILE_MODULE_ORDER,
   MODULE_ROOTS,
+  canOpenMonitorPath,
   moduleForPath,
   resolveAvailability,
   resolveSafeModule,
@@ -32,6 +34,7 @@ interface MobileAvailabilityContextValue {
   status: AvailabilityStatus;
   visibleModules: MobileModuleKey[];
   canAccess: (module: MobileModuleKey, operation?: string) => boolean;
+  monitorAccess: ResolvedAvailability['monitorAccess'];
   resolveSafeRoot: (preferred?: MobileModuleKey | null) => string;
   rememberModule: (module: MobileModuleKey) => void;
   lastModule: MobileModuleKey | null;
@@ -47,6 +50,7 @@ const EMPTY_AVAILABILITY: ResolvedAvailability = {
     apps: [],
     profile: [],
   },
+  monitorAccess: EMPTY_MONITOR_ACCESS,
 };
 
 const MobileAvailabilityContext = createContext<MobileAvailabilityContextValue | null>(null);
@@ -139,6 +143,14 @@ export function MobileAvailabilityProvider({ children }: { children: ReactNode }
   const canAccess = useCallback((module: MobileModuleKey, operation?: string) => {
     if (!availability.visibleModules.includes(module)) return false;
     if (!operation || module === 'profile') return true;
+    if (module === 'monitor') {
+      if (operation === 'View') {
+        return availability.monitorAccess.instanceView || availability.monitorAccess.alertView;
+      }
+      if (operation === 'AlertView') return availability.monitorAccess.alertView;
+      if (operation === 'AlertOperate') return availability.monitorAccess.alertOperate;
+      if (operation === 'InstanceView') return availability.monitorAccess.instanceView;
+    }
     return availability.operations[module].includes(operation);
   }, [availability]);
 
@@ -159,11 +171,13 @@ export function MobileAvailabilityProvider({ children }: { children: ReactNode }
     status,
     visibleModules: availability.visibleModules,
     canAccess,
+    monitorAccess: availability.monitorAccess,
     resolveSafeRoot,
     rememberModule,
     lastModule,
     refresh,
   }), [
+    availability.monitorAccess,
     availability.visibleModules,
     canAccess,
     lastModule,
@@ -192,15 +206,16 @@ export function MobileAccessGate({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { t } = useTranslation();
-  const { status, canAccess, resolveSafeRoot } = useMobileAvailability();
+  const { status, canAccess, monitorAccess, resolveSafeRoot } = useMobileAvailability();
   const routeModule = moduleForPath(pathname);
   const isBusinessRoute = routeModule !== null && routeModule !== 'profile';
-  const allowed = routeModule === null || canAccess(routeModule);
+  const allowed = routeModule === null
+    || (canAccess(routeModule) && (routeModule !== 'monitor' || canOpenMonitorPath(pathname, monitorAccess)));
 
   useEffect(() => {
     if (!isBusinessRoute || status === 'loading' || status === 'idle') return;
     if (status === 'error' || !allowed) router.replace(resolveSafeRoot());
-  }, [allowed, isBusinessRoute, resolveSafeRoot, router, status]);
+  }, [allowed, isBusinessRoute, monitorAccess, resolveSafeRoot, router, status]);
 
   if (isBusinessRoute && (status !== 'ready' || !allowed)) {
     return <MobileAppLoading label={t('common.loading')} />;

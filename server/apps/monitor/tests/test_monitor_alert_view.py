@@ -297,6 +297,84 @@ class TestGetEvents:
         assert body["results"][0]["action"] == ""
 
 
+class TestAlertRetrievePolicyFields:
+    def test_retrieve_includes_list_policy_fields_and_keeps_notice_channels(self, api_client, grant_all):
+        api_client.cookies["current_team"] = "1"
+        policy = _policy(name="cpu-high", notice=True, threshold=[{"method": ">", "value": 80, "level": "warning"}])
+        alert = _alert(
+            policy,
+            monitor_instance_id="('host-a',)",
+            status="new",
+            content="cpu high",
+            level="warning",
+        )
+
+        listing = api_client.get(
+            f"{BASE}/api/monitor_alert/",
+            {"status_in": "new", "page": 1, "page_size": 20},
+        )
+        detail = api_client.get(f"{BASE}/api/monitor_alert/{alert.id}/")
+
+        assert listing.status_code == 200
+        assert detail.status_code == 200
+        row = next(item for item in listing.json()["data"]["results"] if item["id"] == alert.id)
+        body = detail.json()["data"]
+        assert body["id"] == alert.id
+        assert body["content"] == "cpu high"
+        assert body["status"] == "new"
+        assert body["monitor_instance_id"] == "('host-a',)"
+        assert "notice_result" in body
+        assert "channels" in body["notice_result"]
+        assert "channels" not in row["notice_result"]
+        assert body["policy"]["id"] == policy.id
+        assert body["policy"]["name"] == "cpu-high"
+        assert body["policy"]["monitor_object"] == policy.monitor_object_id
+        assert body["policy"]["notice"] is True
+        assert body["policy"]["threshold"] == [{"method": ">", "value": 80, "level": "warning"}]
+        assert body["policy"] == row["policy"]
+        assert body["policy_permission"] == row["policy_permission"]
+        assert body["instance_id_values"] == row["instance_id_values"]
+        assert body["instance_id_values"] == ["host-a"]
+
+    def test_retrieve_degrades_when_policy_missing(self, api_client, grant_all):
+        api_client.cookies["current_team"] = "1"
+        policy = _policy()
+        alert = _alert(policy, monitor_instance_id="h1", status="new")
+        MonitorAlert.objects.filter(pk=alert.pk).update(policy_id=policy.id + 99999)
+
+        listing = api_client.get(
+            f"{BASE}/api/monitor_alert/",
+            {"status_in": "new", "page": 1, "page_size": 20},
+        )
+        detail = api_client.get(f"{BASE}/api/monitor_alert/{alert.id}/")
+
+        assert listing.status_code == 200
+        assert detail.status_code == 200
+        row = next(item for item in listing.json()["data"]["results"] if item["id"] == alert.id)
+        body = detail.json()["data"]
+        assert row["policy"] is None
+        assert row["policy_permission"] == []
+        assert body["policy"] is None
+        assert body["policy_permission"] == []
+        assert body["instance_id_values"] == row["instance_id_values"]
+        assert body["id"] == alert.id
+        assert body["status"] == "new"
+
+    def test_retrieve_hides_foreign_alert(self, api_client, grant_all):
+        api_client.cookies["current_team"] = "1"
+        policy = _policy()
+        alert = MonitorAlert.objects.create(
+            policy_id=policy.id,
+            organizations=[2],
+            monitor_instance_id="foreign",
+            status="new",
+        )
+
+        detail = api_client.get(f"{BASE}/api/monitor_alert/{alert.id}/")
+
+        assert detail.status_code == 404
+
+
 class TestGetRawData:
     def test_event_not_found(self, api_client, grant_all):
         api_client.cookies["current_team"] = "1"
