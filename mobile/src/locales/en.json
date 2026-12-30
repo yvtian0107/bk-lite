@@ -185,7 +185,9 @@
       "level": {
         "critical": "Critical",
         "error": "Error",
-        "warning": "Warning"
+        "warning": "Warning",
+        "info": "Info",
+        "noData": "No Data"
       },
       "fields": {
         "name": "Alert name",

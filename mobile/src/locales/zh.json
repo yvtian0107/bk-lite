@@ -185,7 +185,9 @@
       "level": {
         "critical": "严重",
         "error": "错误",
-        "warning": "警告"
+        "warning": "警告",
+        "info": "提示",
+        "noData": "无数据"
       },
       "fields": {
         "name": "告警名称",

@@ -56,6 +56,8 @@ function levelLabel(level: string, t: (key: string, fallback?: string) => string
   if (level === 'critical') return t('monitor.alerts.level.critical');
   if (level === 'error') return t('monitor.alerts.level.error');
   if (level === 'warning') return t('monitor.alerts.level.warning');
+  if (level === 'info') return t('monitor.alerts.level.info');
+  if (level === 'no_data' || level === 'nodata') return t('monitor.alerts.level.noData');
   return displayOrDash(level);
 }
 
@@ -415,12 +417,12 @@ function MonitorAlertDetailContent() {
       </div>
       {actions.length > 0 ? (
         <div className={styles.alertActionBar}>
-          {actions.map((action) => (
+          {actions.map((action, index) => (
             <button
               type="button"
               key={action}
               disabled={submitting}
-              className={styles.alertActionButton}
+              className={index === 0 ? styles.alertActionButton : `${styles.alertActionButton} ${styles.alertActionButtonSecondary}`}
               onClick={() => void handleAction(action)}
             >
               {action === 'claim'
@@ -442,7 +444,7 @@ function MonitorAlertDetailContent() {
                 ? t('monitor.alerts.reassignTitle')
                 : t('monitor.alerts.assignTitle')}
             </strong>
-            <button type="button" onClick={closePicker}>{t('common.cancel')}</button>
+            <button type="button" className={styles.alertPickerClose} onClick={closePicker}>{t('common.cancel')}</button>
           </div>
           <p className={styles.alertPickerHint}>
             {pickerAction === 'reassign'

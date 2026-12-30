@@ -52,6 +52,8 @@ function levelLabel(level: string, t: (key: string, fallback?: string) => string
   if (level === 'critical') return t('monitor.alerts.level.critical');
   if (level === 'error') return t('monitor.alerts.level.error');
   if (level === 'warning') return t('monitor.alerts.level.warning');
+  if (level === 'info') return t('monitor.alerts.level.info');
+  if (level === 'no_data' || level === 'nodata') return t('monitor.alerts.level.noData');
   return displayOrDash(level);
 }
 
