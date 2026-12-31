@@ -166,8 +166,12 @@ export function buildRelatedTopologyGraph(
   const centerId = String(payload.center_inst_uuid || '');
   const nodes = new Map<string, RelatedTopologyGraphNode>();
   const edges: RelatedTopologyGraphEdge[] = [];
+  const nodeDepths = new Map<string, number>();
   const srcRoot = asTree(payload.src_result);
   const dstRoot = asTree(payload.dst_result);
+  if (centerId) {
+    nodeDepths.set(centerId, 0);
+  }
 
   const ensureNode = (treeNode: RelatedTopologyTreeNode): string | null => {
     const id = String(treeNode.inst_uuid || '');
@@ -209,8 +213,15 @@ export function buildRelatedTopologyGraph(
     }
     const direction = side === 'src' ? 1 : -1;
     const node = nodes.get(id);
-    if (node && (id !== centerId || depth === 0)) {
+    if (node && id === centerId) {
+      node.x = 0;
+      node.y = 0;
+    } else if (
+      node
+      && (!nodeDepths.has(id) || depth < nodeDepths.get(id)!)
+    ) {
       node.x = direction * HORIZONTAL_GAP * depth;
+      nodeDepths.set(id, depth);
     }
     if (parentId && parentId !== id) {
       const edgeId = `${parentId}->${id}:${side}:${edges.length}`;

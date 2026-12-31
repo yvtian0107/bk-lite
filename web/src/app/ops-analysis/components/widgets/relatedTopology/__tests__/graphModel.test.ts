@@ -353,13 +353,89 @@ describe('buildRelatedTopologyGraph', () => {
     );
     const neighbors = graph.nodes.filter((node) => node.id === NEIGHBOR);
     expect(neighbors).toHaveLength(1);
-    expect(neighbors[0].x).not.toBe(0);
+    expect(neighbors[0].x).toBe(RELATED_TOPOLOGY_VISUAL.columnGap);
     expect(graph.edges).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ source: CENTER, target: NEIGHBOR }),
         expect.objectContaining({ source: NEIGHBOR, target: CENTER }),
       ]),
     );
+  });
+
+  it('keeps a closer downstream hop on the right when the same node is farther upstream', () => {
+    const MID = INTERFACE;
+    const graph = buildRelatedTopologyGraph(
+      payload({
+        src_result: {
+          inst_uuid: CENTER,
+          inst_name: 'core-host',
+          children: [
+            {
+              inst_uuid: NEIGHBOR,
+              inst_name: 'edge-switch',
+              children: [],
+            },
+          ],
+        },
+        dst_result: {
+          inst_uuid: CENTER,
+          inst_name: 'core-host',
+          children: [
+            {
+              inst_uuid: MID,
+              inst_name: 'iface',
+              children: [
+                {
+                  inst_uuid: NEIGHBOR,
+                  inst_name: 'edge-switch',
+                  children: [],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    const neighbor = graph.nodes.find((node) => node.id === NEIGHBOR)!;
+    expect(neighbor.x).toBe(RELATED_TOPOLOGY_VISUAL.columnGap);
+  });
+
+  it('moves a closer upstream hop to the left when the same node is farther downstream', () => {
+    const MID = INTERFACE;
+    const graph = buildRelatedTopologyGraph(
+      payload({
+        src_result: {
+          inst_uuid: CENTER,
+          inst_name: 'core-host',
+          children: [
+            {
+              inst_uuid: MID,
+              inst_name: 'iface',
+              children: [
+                {
+                  inst_uuid: NEIGHBOR,
+                  inst_name: 'edge-switch',
+                  children: [],
+                },
+              ],
+            },
+          ],
+        },
+        dst_result: {
+          inst_uuid: CENTER,
+          inst_name: 'core-host',
+          children: [
+            {
+              inst_uuid: NEIGHBOR,
+              inst_name: 'edge-switch',
+              children: [],
+            },
+          ],
+        },
+      }),
+    );
+    const neighbor = graph.nodes.find((node) => node.id === NEIGHBOR)!;
+    expect(neighbor.x).toBe(-RELATED_TOPOLOGY_VISUAL.columnGap);
   });
 
   it('uses English association fallbacks when asst_name is absent and no translator is passed', () => {
