@@ -474,6 +474,7 @@ test('相关告警按 50 分分组，limit 为 20，原因可中英映射', asyn
   assert.match(relatedPanel, /todo\.detailForbidden/);
   assert.match(relatedPanel, /common\.retry/);
   assert.match(relatedPanel, /onOpen\(item\.id\)/);
+  assert.match(relatedPanel, /isAlertPrimaryKey\(item\.id\)/);
   assert.doesNotMatch(relatedPanel, /alert_id|alertId/);
   assert.doesNotMatch(`${detail}\n${relatedPanel}`, /\/monitor\/|\/assets\/|\/workbench\//);
 
@@ -506,6 +507,38 @@ test('相关告警按 50 分分组，limit 为 20，原因可中英映射', asyn
   assert.match(relatedPanel, /status === 'forbidden' \|\| status === 'missing'/);
 });
 
+test('相关告警缺少合法主键时丢弃该项，不能打开 id=0', async () => {
+  const {
+    isAlertPrimaryKey,
+    mapRelatedAlertItem,
+    mapRelatedAlertsResult,
+  } = await loadModel();
+  const relatedPanel = await readProjectFile('src/features/todo/related-alerts.tsx');
+  const detail = await readProjectFile('src/app/todo/alerts/detail/page.tsx');
+
+  assert.equal(isAlertPrimaryKey(11), true);
+  assert.equal(isAlertPrimaryKey(0), false);
+  assert.equal(isAlertPrimaryKey(-3), false);
+  assert.equal(isAlertPrimaryKey(1.5), false);
+  assert.equal(mapRelatedAlertItem({ alert_id: 'missing' }).id, 0);
+
+  const mapped = mapRelatedAlertsResult({
+    related_count: 2,
+    maybe_related_count: 2,
+    items: [
+      { alert_id: 'missing-id', title: 'no pk', similarity_score: 80 },
+      { id: 0, alert_id: 'zero', title: 'zero', similarity_score: 80 },
+      { id: -3, alert_id: 'neg', title: 'neg', similarity_score: 40 },
+      { id: 1.5, alert_id: 'frac', title: 'frac', similarity_score: 40 },
+      { id: 11, alert_id: 'A-11', title: 'ok', similarity_score: 80 },
+      { id: '12', alert_id: 'A-12', title: 'ok-str', similarity_score: 20 },
+    ],
+  });
+  assert.deepEqual(mapped.items.map((item) => item.id), [11, 12]);
+  assert.match(relatedPanel, /if \(!isAlertPrimaryKey\(item\.id\)\) return;/);
+  assert.match(detail, /if \(!isAlertPrimaryKey\(relatedId\)\) return;/);
+});
+
 test('同页从告警 A 进入相关告警 B 会重置详情状态，返回栈按 query 回退', async () => {
   const detail = await readProjectFile('src/app/todo/alerts/detail/page.tsx');
   const relatedPanel = await readProjectFile('src/features/todo/related-alerts.tsx');
@@ -530,6 +563,19 @@ test('同页从告警 A 进入相关告警 B 会重置详情状态，返回栈�
   stack = reduceMobileRouteStack(stack, alertB, { popState: false });
   stack = reduceMobileRouteStack(stack, alertC, { popState: false });
   assert.deepEqual(stack, [todo, alertA, alertB, alertC]);
+
+  stack = reduceMobileRouteStack(stack, alertB, { popState: true });
+  assert.deepEqual(stack, [todo, alertA, alertB]);
+  stack = reduceMobileRouteStack(stack, alertA, { popState: true });
+  assert.deepEqual(stack, [todo, alertA]);
+  stack = reduceMobileRouteStack(stack, todo, { popState: true });
+  assert.deepEqual(stack, [todo]);
+
+  stack = reduceMobileRouteStack([], todo, { popState: false });
+  stack = reduceMobileRouteStack(stack, alertA, { popState: false });
+  stack = reduceMobileRouteStack(stack, alertB, { popState: false });
+  stack = reduceMobileRouteStack(stack, alertA, { popState: false });
+  assert.deepEqual(stack, [todo, alertA, alertB, alertA]);
 
   stack = reduceMobileRouteStack(stack, alertB, { popState: true });
   assert.deepEqual(stack, [todo, alertA, alertB]);
@@ -569,6 +615,9 @@ test('切告警时变更记录取消旧请求，处置中禁止相关跳转且�
   assert.match(detail, /const \[changeRequest\] = useState\(createLatestRequest\)/);
   assert.match(detail, /listAlertChanges\(targetId, signal\)/);
   assert.match(detail, /isStaleAlertScopedResponse/);
+  assert.match(detail, /listRelatedAlerts\(alert\.id, signal\)/);
+  assert.match(detail, /generation: relatedGenerationRef\.current, alertPk: currentIdRef\.current/);
+  assert.equal((detail.match(/isStaleAlertScopedResponse\(/g) || []).length, 4);
   assert.match(detail, /changeGenerationRef\.current \+= 1/);
   assert.match(detail, /changeRequest\.cancel\(\)/);
   assert.match(detail, /currentIdRef\.current/);

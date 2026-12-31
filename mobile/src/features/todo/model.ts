@@ -401,6 +401,10 @@ export function relatedMatchReasonKey(reason: string): RelatedMatchReasonKey | n
   return RELATED_MATCH_REASON_KEYS[reason as keyof typeof RELATED_MATCH_REASON_KEYS] ?? null;
 }
 
+export function isAlertPrimaryKey(id: unknown): id is number {
+  return typeof id === 'number' && Number.isInteger(id) && id > 0;
+}
+
 export function mapRelatedAlertItem(value: unknown): RelatedAlertItem {
   const item = asRecord(value);
   return {
@@ -416,7 +420,9 @@ export function mapRelatedAlertItem(value: unknown): RelatedAlertItem {
 
 export function mapRelatedAlertsResult(value: unknown): RelatedAlertsResult {
   const item = asRecord(value);
-  const items = Array.isArray(item.items) ? item.items.map(mapRelatedAlertItem) : [];
+  const items = Array.isArray(item.items)
+    ? item.items.map(mapRelatedAlertItem).filter((entry) => isAlertPrimaryKey(entry.id))
+    : [];
   return {
     relatedCount: asNumber(item.related_count),
     maybeRelatedCount: asNumber(item.maybe_related_count),

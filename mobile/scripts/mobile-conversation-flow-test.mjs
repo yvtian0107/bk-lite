@@ -426,10 +426,22 @@ test('会话页 replace 补 session_id 时返回栈替换当前项而不是再�
   const navigation = await readProjectFile('src/navigation/mobile-back.tsx');
   const { reduceMobileRouteStack, mobileRouteLocation } = await loadTsModule('src/navigation/route-stack.ts');
 
+  const sidebar = await readProjectFile('src/app/conversation/components/conversation-sidebar.tsx');
+  const { markNextMobileReplace, consumeMobileReplaceIntent } = await loadTsModule('src/navigation/replace-intent.ts');
+
   assert.match(conversation, /router\.replace\(newUrl\)/);
-  assert.match(navigation, /history\.replaceState/);
-  assert.match(navigation, /replace:\s*historyReplacePendingRef\.current/);
+  assert.match(conversation, /markNextMobileReplace\(newUrl\)/);
+  assert.match(sidebar, /markNextMobileReplace\(nextHref\)/);
+  assert.match(navigation, /markNextMobileReplace/);
+  assert.match(navigation, /consumeMobileReplaceIntent\(location\)/);
+  assert.doesNotMatch(navigation, /history\.pushState\s*=/);
+  assert.doesNotMatch(navigation, /history\.replaceState\s*=/);
+  assert.doesNotMatch(navigation, /historyReplacePendingRef/);
   assert.match(navigation, /useLayoutEffect/);
+
+  markNextMobileReplace('/conversation?session_id=session-1&bot_id=7');
+  assert.equal(consumeMobileReplaceIntent('/conversation?bot_id=7&session_id=session-1'), true);
+  assert.equal(consumeMobileReplaceIntent('/conversation?bot_id=7&session_id=session-1'), false);
 
   const workbench = mobileRouteLocation('/workbench');
   const withoutSession = mobileRouteLocation('/conversation', '?bot_id=7');

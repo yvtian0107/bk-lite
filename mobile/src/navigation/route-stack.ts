@@ -33,8 +33,7 @@ export function reduceMobileRouteStack(
     return [normalizedPathname];
   }
 
-  const previousRoute = stack.at(-2);
-  if (options.popState || previousRoute === location) {
+  if (options.popState) {
     const routeIndex = stack.lastIndexOf(location);
     return routeIndex >= 0 ? stack.slice(0, routeIndex + 1) : [location];
   }

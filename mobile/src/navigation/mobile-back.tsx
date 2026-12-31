@@ -19,6 +19,10 @@ import {
   normalizeMobilePathname,
   reduceMobileRouteStack,
 } from '@/navigation/route-stack';
+import {
+  consumeMobileReplaceIntent,
+  markNextMobileReplace,
+} from '@/navigation/replace-intent';
 
 interface MobileNavigationContextValue {
   back: (fallbackHref: string) => void;
@@ -53,7 +57,6 @@ function MobileNavigationProviderInner({ children }: { children: ReactNode }) {
   const router = useRouter();
   const routeStackRef = useRef<string[]>([]);
   const popStatePendingRef = useRef(false);
-  const historyReplacePendingRef = useRef(false);
   const location = mobileRouteLocation(pathname, searchParams.toString() ? `?${searchParams.toString()}` : '');
 
   useEffect(() => {
@@ -80,32 +83,19 @@ function MobileNavigationProviderInner({ children }: { children: ReactNode }) {
     const markPopState = () => {
       popStatePendingRef.current = true;
     };
-    const originalPushState = history.pushState.bind(history);
-    const originalReplaceState = history.replaceState.bind(history);
-    history.pushState = ((...args: Parameters<History['pushState']>) => {
-      historyReplacePendingRef.current = false;
-      return originalPushState(...args);
-    }) as History['pushState'];
-    history.replaceState = ((...args: Parameters<History['replaceState']>) => {
-      historyReplacePendingRef.current = true;
-      return originalReplaceState(...args);
-    }) as History['replaceState'];
 
     window.addEventListener('popstate', markPopState);
     return () => {
       window.removeEventListener('popstate', markPopState);
-      history.pushState = originalPushState;
-      history.replaceState = originalReplaceState;
     };
   }, []);
 
   useEffect(() => {
     routeStackRef.current = reduceMobileRouteStack(routeStackRef.current, location, {
       popState: popStatePendingRef.current,
-      replace: historyReplacePendingRef.current,
+      replace: consumeMobileReplaceIntent(location),
     });
     popStatePendingRef.current = false;
-    historyReplacePendingRef.current = false;
   }, [location]);
 
   const back = useCallback((fallbackHref: string) => {
@@ -117,6 +107,7 @@ function MobileNavigationProviderInner({ children }: { children: ReactNode }) {
 
     const fallbackPathname = getPathname(fallbackHref);
     routeStackRef.current = [fallbackPathname];
+    markNextMobileReplace(fallbackHref);
     router.replace(fallbackHref);
   }, [router]);
 
