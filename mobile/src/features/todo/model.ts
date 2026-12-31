@@ -88,8 +88,6 @@ export interface RelatedAlertItem {
 }
 
 export interface RelatedAlertsResult {
-  relatedCount: number;
-  maybeRelatedCount: number;
   items: RelatedAlertItem[];
 }
 
@@ -423,11 +421,7 @@ export function mapRelatedAlertsResult(value: unknown): RelatedAlertsResult {
   const items = Array.isArray(item.items)
     ? item.items.map(mapRelatedAlertItem).filter((entry) => isAlertPrimaryKey(entry.id))
     : [];
-  return {
-    relatedCount: asNumber(item.related_count),
-    maybeRelatedCount: asNumber(item.maybe_related_count),
-    items,
-  };
+  return { items };
 }
 
 export function groupRelatedAlerts(items: readonly RelatedAlertItem[]): RelatedAlertGroups {
