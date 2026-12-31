@@ -26,7 +26,9 @@ import {
 import { isScreenChartThemeMode, type OpsChartThemeMode } from '@/app/ops-analysis/utils/chartTheme';
 import {
   relatedTopologyCanvasStyle,
+  relatedTopologyEdgeMarker,
   relatedTopologyGraphChrome,
+  RELATED_TOPOLOGY_EDGE_Z_INDEX,
   RELATED_TOPOLOGY_VISUAL,
 } from './visual';
 
@@ -323,17 +325,13 @@ const RelatedTopologyGraphView = ({
           id: edge.id,
           source: edge.source,
           target: edge.target,
+          zIndex: RELATED_TOPOLOGY_EDGE_Z_INDEX,
           connector: { name: 'normal' },
           attrs: {
             line: {
               stroke: chrome.edgeStroke,
               strokeWidth: chrome.edgeStrokeWidth,
-              targetMarker: {
-                name: 'classic',
-                size: 6,
-                fill: chrome.edgeStroke,
-                stroke: 'none',
-              },
+              targetMarker: relatedTopologyEdgeMarker(chrome.edgeStroke),
             },
           },
           labels: edge.label
