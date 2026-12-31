@@ -196,7 +196,7 @@ export function buildRelatedTopologyGraph(
   const walk = (
     treeNode: RelatedTopologyTreeNode | null,
     depth: number,
-    direction: -1 | 1,
+    side: 'src' | 'dst',
     parentId: string | null,
   ) => {
     if (!treeNode) {
@@ -206,29 +206,30 @@ export function buildRelatedTopologyGraph(
     if (!id) {
       return;
     }
+    const direction = side === 'src' ? 1 : -1;
     const node = nodes.get(id);
     if (node && (id !== centerId || depth === 0)) {
       node.x = direction * HORIZONTAL_GAP * depth;
     }
     if (parentId && parentId !== id) {
-      const edgeId = `${parentId}->${id}:${direction}:${edges.length}`;
+      const edgeId = `${parentId}->${id}:${side}:${edges.length}`;
       edges.push({
         id: edgeId,
-        source: direction === -1 ? parentId : id,
-        target: direction === -1 ? id : parentId,
+        source: side === 'src' ? parentId : id,
+        target: side === 'src' ? id : parentId,
         label: resolveAssociationLabel(treeNode.asst_name, treeNode.asst_id, t),
       });
     }
     (treeNode.children || []).forEach((child) =>
-      walk(child, depth + 1, direction, id),
+      walk(child, depth + 1, side, id),
     );
   };
 
   if (srcRoot) {
-    walk(srcRoot, 0, -1, null);
+    walk(srcRoot, 0, 'src', null);
   }
   if (dstRoot) {
-    walk(dstRoot, 0, 1, null);
+    walk(dstRoot, 0, 'dst', null);
   }
 
   const positioned = layoutColumns(Array.from(nodes.values()), centerId, edges);
