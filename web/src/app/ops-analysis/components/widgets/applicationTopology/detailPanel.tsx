@@ -75,6 +75,23 @@ export function resolveApplicationTopologyDetailTab(input: {
   return input.tabs[0];
 }
 
+const TAB_LABEL_KEY: Record<ApplicationTopologyDetailTabKey, string> = {
+  cmdb: 'dashboard.applicationTopologyCmdbTab',
+  monitor: 'dashboard.applicationTopologyMonitorTab',
+  alerts: 'dashboard.applicationTopologyAlertTab',
+  processAlerts: 'dashboard.applicationTopologyProcessAlertTab',
+};
+
+export function resolveApplicationTopologyDetailTabLabelKey(
+  tab: ApplicationTopologyDetailTabKey,
+  tabs: ApplicationTopologyDetailTabKey[],
+): string {
+  if (tab === 'alerts' && tabs.includes('processAlerts')) {
+    return 'dashboard.applicationTopologyHostAlertTab';
+  }
+  return TAB_LABEL_KEY[tab];
+}
+
 interface ApplicationTopologyDetailPanelProps {
   node: ApplicationTopologyBandNode;
   process?: ApplicationTopologyProcess | null;
@@ -83,13 +100,6 @@ interface ApplicationTopologyDetailPanelProps {
   chartThemeMode?: OpsChartThemeMode;
   onClose: () => void;
 }
-
-const TAB_LABEL_KEY: Record<ApplicationTopologyDetailTabKey, string> = {
-  cmdb: 'dashboard.applicationTopologyCmdbTab',
-  monitor: 'dashboard.applicationTopologyMonitorTab',
-  alerts: 'dashboard.applicationTopologyHostAlertTab',
-  processAlerts: 'dashboard.applicationTopologyProcessAlertTab',
-};
 
 const ApplicationTopologyDetailPanel = ({
   node,
@@ -264,7 +274,10 @@ const ApplicationTopologyDetailPanel = ({
           <Tabs
             className="shrink-0 px-4 [&_.ant-tabs-nav]:mb-0 [&_.ant-tabs-nav]:before:shadow-none"
             activeKey={activeTab}
-            items={tabs.map((key) => ({ key, label: t(TAB_LABEL_KEY[key]) }))}
+            items={tabs.map((key) => ({
+              key,
+              label: t(resolveApplicationTopologyDetailTabLabelKey(key, tabs)),
+            }))}
             onChange={(value) => {
               setHeaderAction(null);
               setTab(value as ApplicationTopologyDetailTabKey);
