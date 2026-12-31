@@ -64,18 +64,42 @@ export function topoExpandButtonMatchesSide(
   return false;
 }
 
-export function resolveTopoExpandAnchors(isSrc: boolean): {
-  sourceAnchor: { name: 'left' | 'right'; args: { dx?: number; dy?: number } };
-  targetAnchor: { name: 'left' | 'right'; args: { dx?: number; dy?: number } };
-} {
+export interface TopoExpandAnchor {
+  name: 'left' | 'right';
+  args?: { dx?: number; dy?: number };
+}
+
+export interface TopoExpandEdgeEnd {
+  cell: string;
+  anchor: TopoExpandAnchor;
+}
+
+export function resolveTopoExpandEdge(input: {
+  isSrc: boolean;
+  isBidirectional: boolean;
+  parentId: string;
+  childId: string;
+}): { source: TopoExpandEdgeEnd; target: TopoExpandEdgeEnd } {
+  const { isSrc, isBidirectional, parentId, childId } = input;
   if (isSrc) {
     return {
-      sourceAnchor: { name: 'right', args: { dx: 7 } },
-      targetAnchor: { name: 'right', args: { dx: 7, dy: -10 } },
+      source: { cell: parentId, anchor: { name: 'right', args: { dx: 7 } } },
+      target: {
+        cell: childId,
+        anchor: isBidirectional
+          ? { name: 'left', args: { dy: -10 } }
+          : { name: 'left' },
+      },
     };
   }
   return {
-    sourceAnchor: { name: 'left', args: { dy: 7 } },
-    targetAnchor: { name: 'left', args: { dy: -10 } },
+    source: { cell: childId, anchor: { name: 'right' } },
+    target: {
+      cell: parentId,
+      anchor: {
+        name: 'left',
+        args: { dy: isBidirectional ? -10 : 7 },
+      },
+    },
   };
 }

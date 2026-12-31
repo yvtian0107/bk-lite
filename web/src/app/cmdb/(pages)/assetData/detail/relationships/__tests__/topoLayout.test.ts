@@ -3,8 +3,8 @@ import { resolveTopoEdgeEndpoints } from '../topoLevelIndex';
 import {
   TOPO_HORIZONTAL_GAP,
   resolveTopoChildPosition,
-  resolveTopoExpandAnchors,
   resolveTopoExpandButtons,
+  resolveTopoExpandEdge,
   resolveTopoLevelX,
   topoExpandButtonMatchesSide,
 } from '../topoLayout';
@@ -83,14 +83,55 @@ describe('CMDB fallback related topology layout', () => {
     });
   });
 
-  it('anchors expanded edges on the outward side of each node', () => {
-    expect(resolveTopoExpandAnchors(true)).toEqual({
-      sourceAnchor: { name: 'right', args: { dx: 7 } },
-      targetAnchor: { name: 'right', args: { dx: 7, dy: -10 } },
+  it('connects downstream expand edges on the facing inner sides', () => {
+    expect(
+      resolveTopoExpandEdge({
+        isSrc: true,
+        isBidirectional: false,
+        parentId: 'app',
+        childId: 'host-01',
+      }),
+    ).toEqual({
+      source: { cell: 'app', anchor: { name: 'right', args: { dx: 7 } } },
+      target: { cell: 'host-01', anchor: { name: 'left' } },
     });
-    expect(resolveTopoExpandAnchors(false)).toEqual({
-      sourceAnchor: { name: 'left', args: { dy: 7 } },
-      targetAnchor: { name: 'left', args: { dy: -10 } },
+
+    expect(
+      resolveTopoExpandEdge({
+        isSrc: true,
+        isBidirectional: true,
+        parentId: 'app',
+        childId: 'host-01',
+      }),
+    ).toEqual({
+      source: { cell: 'app', anchor: { name: 'right', args: { dx: 7 } } },
+      target: { cell: 'host-01', anchor: { name: 'left', args: { dy: -10 } } },
+    });
+  });
+
+  it('connects upstream expand edges on the facing inner sides', () => {
+    expect(
+      resolveTopoExpandEdge({
+        isSrc: false,
+        isBidirectional: false,
+        parentId: 'app',
+        childId: 'system',
+      }),
+    ).toEqual({
+      source: { cell: 'system', anchor: { name: 'right' } },
+      target: { cell: 'app', anchor: { name: 'left', args: { dy: 7 } } },
+    });
+
+    expect(
+      resolveTopoExpandEdge({
+        isSrc: false,
+        isBidirectional: true,
+        parentId: 'app',
+        childId: 'system',
+      }),
+    ).toEqual({
+      source: { cell: 'system', anchor: { name: 'right' } },
+      target: { cell: 'app', anchor: { name: 'left', args: { dy: -10 } } },
     });
   });
 });

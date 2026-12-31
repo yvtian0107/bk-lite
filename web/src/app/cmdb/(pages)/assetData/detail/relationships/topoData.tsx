@@ -13,8 +13,8 @@ import {
 import {
   TOPO_HORIZONTAL_GAP,
   resolveTopoChildPosition,
-  resolveTopoExpandAnchors,
   resolveTopoExpandButtons,
+  resolveTopoExpandEdge,
   resolveTopoLevelX,
   topoExpandButtonMatchesSide,
 } from './topoLayout';
@@ -306,15 +306,12 @@ export const InitNode: React.FC<TopoDataProps> = ({
             },
           });
 
-          const { sourceAnchor, targetAnchor } = resolveTopoExpandAnchors(isSrc);
-          const parentAnchorEnd = { cell: nodeId, anchor: sourceAnchor };
-          const childAnchorEnd = { cell: childId, anchor: targetAnchor };
-          const expandSource = isSrc
-            ? parentAnchorEnd
-            : (isBidirectional ? childAnchorEnd : { cell: childId, anchor: sourceAnchor });
-          const expandTarget = isSrc
-            ? (isBidirectional ? childAnchorEnd : childId)
-            : (isBidirectional ? { cell: nodeId, anchor: targetAnchor } : nodeId);
+          const { source: expandSource, target: expandTarget } = resolveTopoExpandEdge({
+            isSrc,
+            isBidirectional,
+            parentId: nodeId,
+            childId,
+          });
 
           // 收集边
           edgesToAdd.push(
