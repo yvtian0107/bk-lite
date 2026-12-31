@@ -456,7 +456,7 @@ describe('relatedNodeCardAppearance', () => {
     expect(quiet.body.fill).toBe('var(--color-bg-1)');
     expect(quiet.body.stroke).toBe('var(--color-border-1)');
     expect(quiet.body.fill).not.toBe(RELATED_TOPOLOGY_VISUAL.card.defaultBody.fill);
-    expect(quiet.body.strokeDasharray).toBeUndefined();
+    expect(quiet.body.strokeDasharray).toBe('none');
     expect(unmapped.body.fill).not.toBe(quiet.body.fill);
     expect(String(unmapped.body.fill)).not.toMatch(/success|green/i);
     expect(String(unmapped.body.stroke)).not.toMatch(/success|green/i);
@@ -531,6 +531,7 @@ describe('relatedNodeCardAppearance', () => {
       RELATED_TOPOLOGY_SCREEN_DARK_CHROME.unmappedFill,
     );
     expect(unmapped.body.strokeDasharray).toBe('4 3');
+    expect(center.body.strokeDasharray).toBe('none');
     expect(center.body.stroke).toBe(
       RELATED_TOPOLOGY_SCREEN_DARK_CHROME.cardActiveBody.stroke,
     );

@@ -132,7 +132,7 @@ export function relatedNodeCardAppearance(
         ...base,
         fill: chrome.unmappedFill,
         stroke: node.isCenter ? base.stroke : chrome.unmappedStroke,
-        strokeDasharray: node.isCenter ? undefined : '4 3',
+        strokeDasharray: node.isCenter ? 'none' : '4 3',
       },
     };
   }
@@ -143,6 +143,7 @@ export function relatedNodeCardAppearance(
     body: {
       ...base,
       ...(alertCardStroke(node.alertCount, node.maxLevel) || {}),
+      strokeDasharray: 'none',
     },
   };
 }

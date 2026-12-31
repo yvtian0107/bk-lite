@@ -204,6 +204,18 @@ const applyRelatedNodeSelection = (
     cell.setAttrs({
       body: {
         ...appearance.body,
+        strokeDasharray: appearance.body.strokeDasharray === '4 3' ? '4 3' : 'none',
+        cursor: 'pointer',
+      },
+      badge: {
+        opacity: appearance.badge ? 1 : 0,
+        fill: alertBadgeFill(item.maxLevel),
+        stroke: String(appearance.body.fill || chrome.cardDefaultBody.fill),
+        cursor: 'pointer',
+      },
+      badgeText: {
+        opacity: appearance.badge ? 1 : 0,
+        text: appearance.badge || '',
         cursor: 'pointer',
       },
     });
@@ -350,6 +362,7 @@ const RelatedTopologyGraphView = ({
                 height: NODE_HEIGHT,
                 cursor: 'pointer',
                 ...appearance.body,
+                strokeDasharray: appearance.body.strokeDasharray === '4 3' ? '4 3' : 'none',
               },
               image: {
                 'xlink:href': icon,

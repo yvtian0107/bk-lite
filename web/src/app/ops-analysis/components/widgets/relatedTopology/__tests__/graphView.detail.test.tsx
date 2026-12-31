@@ -8,9 +8,28 @@ import { ThemeProvider } from '@/theme';
 import type { RelatedTopologyGraphModel } from '../types';
 import RelatedTopologyGraphView from '../graphView';
 
+type CellAttrs = Record<string, Record<string, unknown>>;
+
+const mergeAttrs = (current: CellAttrs, next: CellAttrs): CellAttrs => {
+  const merged: CellAttrs = { ...current };
+  Object.entries(next).forEach(([selector, attrs]) => {
+    const nextSelector = { ...(merged[selector] || {}) };
+    Object.entries(attrs).forEach(([key, value]) => {
+      if (value !== undefined) {
+        nextSelector[key] = value;
+      }
+    });
+    merged[selector] = nextSelector;
+  });
+  return merged;
+};
+
 const graphState = vi.hoisted(() => ({
   handlers: new Map<string, Array<(payload?: unknown) => void>>(),
-  cells: new Map<string, { setAttrs: (attrs: unknown) => void }>(),
+  cells: new Map<string, {
+    attrs: Record<string, Record<string, unknown>>;
+    setAttrs: (attrs: Record<string, Record<string, unknown>>) => void;
+  }>(),
 }));
 
 const widgetState = vi.hoisted(() => ({
@@ -33,9 +52,15 @@ vi.mock('@antv/x6', () => {
       graphState.handlers.set(event, list);
     }
 
-    addNodes(nodes: Array<{ id: string }>) {
+    addNodes(nodes: Array<{ id: string; attrs?: CellAttrs }>) {
       nodes.forEach((node) => {
-        graphState.cells.set(node.id, { setAttrs: () => undefined });
+        const cell = {
+          attrs: { ...(node.attrs || {}) },
+          setAttrs(attrs: CellAttrs) {
+            cell.attrs = mergeAttrs(cell.attrs, attrs);
+          },
+        };
+        graphState.cells.set(node.id, cell);
       });
     }
 
@@ -115,6 +140,38 @@ const messages = {
   'dashboard.applicationTopologyWidgetUnavailable': '当前环境未提供该信息',
 };
 
+const unmonitoredCenterModel: RelatedTopologyGraphModel = {
+  centerId: 'order-service',
+  empty: false,
+  nodes: [
+    {
+      id: 'order-service',
+      name: '订单服务',
+      modelId: 'application',
+      modelName: '应用',
+      isCenter: true,
+      monitorId: '',
+      alertCount: null,
+      maxLevel: null,
+      x: 0,
+      y: 0,
+    },
+    {
+      id: 'host-01',
+      name: 'host-01',
+      modelId: 'host',
+      modelName: '主机',
+      isCenter: false,
+      monitorId: 'mon-1',
+      alertCount: 0,
+      maxLevel: null,
+      x: 360,
+      y: 0,
+    },
+  ],
+  edges: [],
+};
+
 const model: RelatedTopologyGraphModel = {
   centerId: 'center-1',
   empty: false,
@@ -189,10 +246,13 @@ afterEach(() => {
   };
 });
 
-const renderGraph = (shareMode = false) => render(
+const renderGraph = (
+  shareMode = false,
+  graphModel: RelatedTopologyGraphModel = model,
+) => render(
   <IntlProvider locale="zh" messages={messages}>
     <ThemeProvider>
-      <RelatedTopologyGraphView model={model} shareMode={shareMode} />
+      <RelatedTopologyGraphView model={graphModel} shareMode={shareMode} />
     </ThemeProvider>
   </IntlProvider>,
 );
@@ -259,5 +319,33 @@ describe('related topology node detail drawer', () => {
 
     clickBlank();
     expect(screen.queryByText(/主机 · 严重 · 3/)).toBeNull();
+  });
+
+  it('clears the dashed stroke on an unmonitored center after the drawer closes', async () => {
+    renderGraph(false, unmonitoredCenterModel);
+    const center = () => graphState.cells.get('order-service');
+
+    expect(center()?.attrs.body?.strokeDasharray).toBe('none');
+
+    clickNode('host-01');
+    expect(await screen.findByText('host-01')).toBeTruthy();
+    expect(center()?.attrs.body?.strokeDasharray).toBe('4 3');
+
+    clickBlank();
+    expect(screen.queryByText(/主机 · 正常 · 0/)).toBeNull();
+    expect(center()?.attrs.body?.strokeDasharray).toBe('none');
+  });
+
+  it('keeps the alert badge stroke aligned with the card fill while selection changes', async () => {
+    renderGraph();
+    const center = () => graphState.cells.get('center-1');
+    expect(center()?.attrs.badge?.stroke).toBe(center()?.attrs.body?.fill);
+
+    clickNode('neighbor-1');
+    expect(await screen.findByText('sw-01')).toBeTruthy();
+    expect(center()?.attrs.badge?.stroke).toBe(center()?.attrs.body?.fill);
+
+    clickBlank();
+    expect(center()?.attrs.badge?.stroke).toBe(center()?.attrs.body?.fill);
   });
 });
